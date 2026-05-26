@@ -1,0 +1,11 @@
+"""项目统一异常类型。所有自定义异常继承 AgentError。"""
+
+from __future__ import annotations
+
+
+class AgentError(Exception):
+    """所有 agent_lg 异常的基类。捕获边界一律用这个。"""
+
+
+class ConfigError(AgentError):
+    """配置缺失或非法。env 缺 key、base_url 不是 URL 等。"""

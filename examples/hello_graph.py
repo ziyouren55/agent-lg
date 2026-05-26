@@ -10,21 +10,24 @@
 
 做的事：一个两节点的图。节点 1 用固定 prompt 调 LLM，节点 2 把回复打印出来。
 能看到模型回复就说明环境已就绪。
+
+DI 友好：build_graph(llm=...) 接受可注入 LLM，测试时塞 fake，零环境变量 mock。
 """
 
 from __future__ import annotations
 
-import os
-import sys
+import asyncio
 from typing import Annotated, TypedDict
 
 from dotenv import load_dotenv
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
-from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from rich.console import Console
 from rich.panel import Panel
+
+from agent_lg.llm import create_chat_model
 
 console = Console()
 
@@ -33,36 +36,25 @@ class State(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
 
 
-def _make_llm() -> ChatOpenAI:
-    api_key = os.getenv("LLM_API_KEY")
-    if not api_key:
-        console.print(
-            "[red]LLM_API_KEY not set. Copy .env.example to .env and fill it in.[/red]"
-        )
-        sys.exit(1)
+def build_graph(llm: BaseChatModel | None = None):
+    """构建并编译图。
 
-    return ChatOpenAI(
-        api_key=api_key,
-        base_url=os.getenv("LLM_BASE_URL", "https://api.openai.com/v1"),
-        model=os.getenv("LLM_MODEL_ID", "gpt-4o-mini"),
-        temperature=0.2,
-    )
+    Args:
+        llm: 可注入的 chat model。生产用 None 自动建真模型；
+             测试传入 FakeMessagesListChatModel 等可零环境变量跑通。
+    """
+    chat = llm or create_chat_model()
 
+    async def call_llm(state: State) -> State:
+        reply = await chat.ainvoke(state["messages"])
+        return {"messages": [reply]}
 
-def call_llm(state: State) -> State:
-    llm = _make_llm()
-    reply = llm.invoke(state["messages"])
-    return {"messages": [reply]}
+    async def show_reply(state: State) -> State:
+        last = state["messages"][-1]
+        content = last.content if isinstance(last, AIMessage) else str(last)
+        console.print(Panel.fit(str(content), title="LLM reply", border_style="green"))
+        return {}
 
-
-def show_reply(state: State) -> State:
-    last = state["messages"][-1]
-    content = last.content if isinstance(last, AIMessage) else str(last)
-    console.print(Panel.fit(str(content), title="LLM reply", border_style="green"))
-    return {}
-
-
-def build_graph():
     g = StateGraph(State)
     g.add_node("call_llm", call_llm)
     g.add_node("show_reply", show_reply)
@@ -72,7 +64,7 @@ def build_graph():
     return g.compile()
 
 
-def main() -> None:
+async def main() -> None:
     load_dotenv()
     app = build_graph()
 
@@ -82,8 +74,8 @@ def main() -> None:
     )
     console.print(Panel.fit(prompt, title="prompt", border_style="cyan"))
 
-    app.invoke({"messages": [HumanMessage(content=prompt)]})
+    await app.ainvoke({"messages": [HumanMessage(content=prompt)]})
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())

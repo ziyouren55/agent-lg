@@ -1,0 +1,72 @@
+"""tests for agent_lg.config.settings"""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from agent_lg.config.settings import Settings, get_settings
+from agent_lg.errors.types import ConfigError
+
+
+def _make_settings(**env: str) -> Settings:
+    """绕过 .env 文件加载，从 kwargs 直接构造 Settings。
+
+    pydantic-settings 在显式传 kwargs 时会跳过 env_file 加载（kwargs 优先级最高）。
+    用 _env_file=None 进一步保证不去读磁盘。
+    """
+    return Settings(_env_file=None, **env)  # type: ignore[call-arg]
+
+
+def test_settings_loads_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("LLM_BASE_URL", "https://example.com/v1")
+    monkeypatch.setenv("LLM_MODEL_ID", "test-model")
+
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert s.llm_api_key.get_secret_value() == "sk-test"
+    assert s.llm_base_url == "https://example.com/v1"
+    assert s.llm_model_id == "test-model"
+    assert s.llm_temperature == 0.2  # 默认值
+
+
+def test_settings_missing_api_key_raises_config_error(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """get_settings() 必须把 ValidationError 转成 ConfigError 抛出。"""
+    # 让 get_settings() 内部的 Settings() 不去读 .env 文件
+    monkeypatch.setattr(
+        "agent_lg.config.settings.Settings",
+        lambda **kw: Settings(_env_file=None, **kw),  # type: ignore[call-arg]
+    )
+
+    with pytest.raises(ConfigError) as exc_info:
+        get_settings()
+
+    # 不要让 ValidationError 直接冒到调用方
+    assert not isinstance(exc_info.value, ValidationError)
+    assert "failed to load settings" in str(exc_info.value)
+
+
+def test_settings_secret_str_not_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SecretStr 应避免 api key 出现在 repr/log/exception 里。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-very-secret-12345")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert "sk-very-secret-12345" not in repr(s)
+    assert "sk-very-secret-12345" not in str(s)
+
+
+def test_get_settings_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    """同进程内 get_settings 应返回同一实例（lru_cache）。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setattr(
+        "agent_lg.config.settings.Settings",
+        lambda **kw: Settings(_env_file=None, **kw),  # type: ignore[call-arg]
+    )
+
+    a = get_settings()
+    b = get_settings()
+    assert a is b

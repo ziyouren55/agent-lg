@@ -10,7 +10,7 @@
 ## 下一步（Phase 1 准备）
 
 - [ ] 在 `src/agent_lg/state/` 里草拟 `AgentState` TypedDict
-- [ ] 在 `src/agent_lg/llm/` 里草拟 `LLMClient` 工厂
+- [x] 在 `src/agent_lg/llm/` 里草拟 `LLMClient` 工厂 —— 已实现 `create_chat_model`，直接返回 `BaseChatModel`，不包 Protocol
 - [ ] 选定前 3 个内置工具，写它们的 spec（暂不实现）
 
 ## Backlog
