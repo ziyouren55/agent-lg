@@ -9,3 +9,11 @@ class AgentError(Exception):
 
 class ConfigError(AgentError):
     """配置缺失或非法。env 缺 key、base_url 不是 URL 等。"""
+
+
+class ToolError(AgentError):
+    """工具执行失败的统一边界。
+
+    所有内置工具抛错时统一抛 ToolError。LangGraph 的 ToolNode
+    会捕获并包成 ToolMessage 喂回 LLM，所以这是"礼貌防呆"层。
+    """
