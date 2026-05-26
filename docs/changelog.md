@@ -1,5 +1,39 @@
 # 变更记录
 
+## [2026-05-26] Phase 1 step 2 —— 最小 ReAct 图
+
+### 新增
+- `src/agent_lg/tools/filesystem.py` —— `read_file` 工具（LangChain `@tool` 装饰），含 cwd jail / 200KB 上限 / UTF-8 校验三层防呆，所有失败抛 `ToolError`
+- `src/agent_lg/tools/__init__.py` —— `BUILTIN_TOOLS = [read_file]`
+- `src/agent_lg/graphs/state.py` —— `ReactState` TypedDict（`messages: Annotated[list, add_messages]`）
+- `src/agent_lg/graphs/react.py` —— `build_react_graph(llm, tools)` 工厂；`ToolNode` + `tools_condition` + 回边构成最小 ReAct 循环；`handle_tool_errors=True` 让任意工具异常都包成 `ToolMessage`
+- `src/agent_lg/graphs/__init__.py` —— re-export `ReactState`、`build_react_graph`
+- `examples/react_demo.py` —— `build_demo(llm=None, tools=None)` DI 入口；`tools=None` 默认 `BUILTIN_TOOLS`、`tools=[]` 显式空表（语义不同）
+- `tests/unit/tools/test_filesystem.py` —— 6 条边界（成功 / 跳出 cwd / 不存在 / 目录 / 超大 / 非 UTF-8）
+- `tests/unit/graphs/test_react.py` —— 3 条行为（无 tool_call 立停 / 单轮 tool 后给最终答 / 工具抛 RuntimeError 仍包成 ToolMessage 不中断图）
+- `tests/unit/examples/test_react_demo.py` —— 1 条 DI 入口测试（fake LLM + 空工具表）
+
+### 修改
+- `src/agent_lg/errors/types.py` —— 新增 `ToolError(AgentError)`
+- `src/agent_lg/errors/__init__.py` —— 导出 `ToolError`
+
+### 关键设计
+- 手写 ReAct 图，**不**用 prebuilt `create_react_agent`：保留 plan / research / subgraph 嵌入空间
+- 工具走 LangChain `@tool` + LangGraph `ToolNode`，遵循 OpenAI function calling 协议；不自写 `ToolRegistry / ToolSpec`（HA 教学版的简化）
+- state 只一个 `messages` 字段：tool_calls / ToolMessage 都嵌在 messages 序列里，不需要额外字段
+- 工具错误不中断图：`ToolNode(handle_tool_errors=True)` 把任意异常包成 `ToolMessage` 喂回 LLM
+- 不写 `max_steps`：靠 LangGraph 默认 25 步 `GraphRecursionError` 兜底
+- DI 入口与 `hello_graph` 同模式：`build_demo(llm=None, tools=None)`；测试塞 fake，零联网
+
+### 测试 fake 的小坑（已记录）
+`langchain_core.language_models.fake_chat_models.FakeMessagesListChatModel` 默认 **不实现** `bind_tools`（基类抛 `NotImplementedError`）。`build_react_graph` 内部一定会调 `llm.bind_tools(tools)`，所以测试里需要一个微型子类把 `bind_tools` 覆写为 no-op（fake 本来就脚本化回放，绑不绑工具不影响输出）。`test_react.py` 与 `test_react_demo.py` 都用了这个模式。
+
+### 验证
+- `uv run pytest tests/unit -v` —— 19 passed（< 1s）
+- import 烟测：`from agent_lg.graphs import build_react_graph; from agent_lg.tools import BUILTIN_TOOLS` ok
+- 错误路径：`/tmp` 下 `unset LLM_API_KEY` 跑 `get_settings()` 抛 `ConfigError`（不是 `ValidationError`、不是 `SystemExit`）
+- 真 LLM（LiteLLM + Claude 4.6 Sonnet）：`uv run python examples/react_demo.py` 实际调 `read_file("README.md")`，给出基于文件内容的中文一句话总结，明确点出"基于 LangGraph 构建的 AI Agent"
+
 ## [2026-05-26] Phase 1 step 1 —— LLM 适配层
 
 ### 新增

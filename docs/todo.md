@@ -9,9 +9,17 @@
 
 ## 下一步（Phase 1 准备）
 
-- [ ] 在 `src/agent_lg/state/` 里草拟 `AgentState` TypedDict
+- [x] 在 `src/agent_lg/state/` 里草拟 `AgentState` TypedDict —— 已实现 `agent_lg/graphs/state.py:ReactState`，仅 `messages` 一个字段（OpenAI function calling 协议自带 tool_calls / ToolMessage）。`AgentState` 多字段方案推迟到 Phase 2 plan / research 模式
 - [x] 在 `src/agent_lg/llm/` 里草拟 `LLMClient` 工厂 —— 已实现 `create_chat_model`，直接返回 `BaseChatModel`，不包 Protocol
-- [ ] 选定前 3 个内置工具，写它们的 spec（暂不实现）
+- [x] 选定前 3 个内置工具，写它们的 spec（暂不实现）—— 改为：先做第一个 `read_file`，已实现并测过
+- [x] ToolRegistry + ToolSpec schema —— 实选 LangChain `@tool` + `BaseTool`（事实标准 OpenAI function calling），自写 `ToolSpec` 推迟到 Phase 2 真出现 `kind / auth_level` 需求时再说
+- [x] ReAct 图 —— 已实现 `build_react_graph(llm, tools)`，`ToolNode` + `tools_condition` 最小循环
+
+## Phase 1 step 3（下一步）
+
+- [ ] CLI 入口：`uv run agent-lg "prompt..."` + argparse + streaming 渲染
+- [ ] 第 2 个内置工具：`run_shell`（这时候 `ToolSpec` 的 `kind` / `auth_level` 设计价值才会出来）
+- [ ] 第 3 个内置工具：`web_search`
 
 ## Backlog
 
