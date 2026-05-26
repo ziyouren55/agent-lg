@@ -1,0 +1,30 @@
+[project]
+name = "agent-lg"
+version = "0.1.0"
+description = "Add your description here"
+authors = [
+    { name = "ziyouren55", email = "231250122@smail.nju.edu.cn" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "langchain-core>=1.4.0",
+    "langchain-openai>=1.2.2",
+    "langgraph>=1.2.1",
+    "pydantic>=2.13.4",
+    "python-dotenv>=1.2.2",
+    "rich>=15.0.0",
+]
+
+[project.scripts]
+agent-lg = "agent_lg:main"
+
+[build-system]
+requires = ["uv_build>=0.10.9,<0.11.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3",
+    "pytest-asyncio>=1.4.0",
+    "ruff>=0.15.14",
+]

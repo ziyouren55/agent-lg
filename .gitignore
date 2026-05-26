@@ -1,0 +1,35 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Env / secrets
+.env
+.env.local
+*.local.json
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+
+# 本地不追踪的设计文档（架构思考、个人 notes 等）
+mydocs/
+
+# Runtime artifacts
+logs/
+output/
+workspace/
+.cache/
+
+# Testing
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
