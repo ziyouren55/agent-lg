@@ -1,5 +1,20 @@
 # 变更记录
 
+## [2026-05-28] Fix —— Ctrl+C 真实路径下 traceback 砸终端
+
+### 修改
+- `src/agent_lg/cli/repl.py` —— `run()` 里 `_run_turn` 的 except 改 `(KeyboardInterrupt, asyncio.CancelledError)`。**asyncio.run 下，SIGINT 让事件循环 cancel 主 task，到协程内部抛的是 `CancelledError` 而不是 `KeyboardInterrupt`**——旧版只接 KI 是死代码，真按 Ctrl+C 时 cancel 一路冒到 `asyncio.run`，runner 在收尾时再把它包成 KI 抛给 `main()`，`main()` 没 catch，traceback 砸终端
+- `src/agent_lg/cli/main.py` —— 兜底 `try/except KeyboardInterrupt → SystemExit(130)`。即使 repl 内部消化了 cancel，asyncio runner 仍可能从 SIGINT 信号处理器里 raise KI（Python 3.11 `runners.py:123`）。130 是 Unix `128+SIGINT` 的惯例退出码
+- `tests/unit/cli/test_repl.py` —— 加 `test_repl_first_cancelled_error_during_turn_shows_hint`，模拟真实路径（`_run_turn` 抛 `CancelledError`），断言 REPL 消化 + 给提示。**之前的 `test_repl_first_ctrl_c_during_turn_shows_hint` 是 monkeypatch 抛 KI，欺骗自己**——单测里直接 raise KI 跟 SIGINT 经 asyncio 走过来的 KI 是两条路
+- `tests/unit/cli/test_main.py` —— 加 `test_main_translates_keyboard_interrupt_to_exit_130`，回归保护 main 兜底层
+
+### 验证
+- `uv run pytest tests/unit -q` —— 53 passed（51 + 2 新红→绿）
+- 手工：REPL 里 prompt 输入后跑工具时按 Ctrl+C，应看到 `任务已取消。再按一次 Ctrl+C 退出。` 黄字提示，REPL 不退出；连按两次（< 1 秒）则 bye 退出码 130
+
+### 教训
+- 单测里 `monkeypatch raise KeyboardInterrupt` 不等于真按 Ctrl+C。前者直接命中 `except KI`，后者走 `signal handler → loop.call_soon_threadsafe(task.cancel) → CancelledError`。要真覆盖 Ctrl+C 路径，必须模拟 `CancelledError` 或起 subprocess 发真信号
+
 ## [2026-05-28] Fix —— REPL 中文输入退格残留空格
 
 ### 修改

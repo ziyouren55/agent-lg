@@ -54,11 +54,17 @@ def decide_mode(args: argparse.Namespace) -> Literal["oneshot", "repl"]:
 def main() -> None:
     args = build_parser().parse_args()
     mode = decide_mode(args)
-    if mode == "oneshot":
-        from agent_lg.cli.oneshot import run_oneshot
+    try:
+        if mode == "oneshot":
+            from agent_lg.cli.oneshot import run_oneshot
 
-        asyncio.run(run_oneshot(args))
-    else:
-        from agent_lg.cli.repl import run_repl
+            asyncio.run(run_oneshot(args))
+        else:
+            from agent_lg.cli.repl import run_repl
 
-        asyncio.run(run_repl(args))
+            asyncio.run(run_repl(args))
+    except KeyboardInterrupt:
+        # asyncio.run 在 SIGINT 后会把主 task 的 CancelledError 重新包成 KI
+        # 抛到这里。REPL 内部已经处理了"取消当前轮"的语义，这里只负责给一个
+        # 干净的退出码（130 是 Unix 下 128+SIGINT 的惯例），不再打 traceback。
+        raise SystemExit(130)

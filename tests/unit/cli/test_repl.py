@@ -199,6 +199,34 @@ async def test_repl_first_ctrl_c_during_turn_shows_hint(
     assert "再按一次" in text or "Ctrl+C" in text
 
 
+async def test_repl_first_cancelled_error_during_turn_shows_hint(
+    scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """asyncio.run 下 SIGINT 到协程是 CancelledError 而非 KI。
+
+    回归测试：旧版 except 只接 KI，导致真实 Ctrl+C 路径下 CancelledError
+    一路冒到 asyncio.run，traceback 直接砸到终端。
+    """
+    import asyncio as _asyncio
+
+    scripted_input(["q1", "/exit"])
+    app = _FakeApp()
+    repl, out = _make_repl(app)
+
+    call_count = {"n": 0}
+
+    async def fake_run_turn(prompt: str) -> None:
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            raise _asyncio.CancelledError
+
+    monkeypatch.setattr(repl, "_run_turn", fake_run_turn)
+    await repl.run()  # 不应抛 CancelledError、不应抛 SystemExit
+
+    text = out.getvalue()
+    assert "再按一次" in text or "Ctrl+C" in text
+
+
 async def test_repl_double_ctrl_c_within_window_exits() -> None:
     """1 秒内连按两次 Ctrl+C：第二次抛 SystemExit。"""
     repl, _ = _make_repl(_FakeApp())

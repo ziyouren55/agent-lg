@@ -69,7 +69,10 @@ class Repl:
                 continue
             try:
                 await self._run_turn(line)
-            except KeyboardInterrupt:
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                # SIGINT 在 asyncio.run 下到协程是 CancelledError，不是 KI。
+                # 旧版只接 KI，导致 Ctrl+C 时 cancel 直冲 asyncio.run，把 traceback
+                # 打印到终端。两种都接才覆盖真实路径。
                 try:
                     self._cancel_current_turn()
                 except Exception as e:
