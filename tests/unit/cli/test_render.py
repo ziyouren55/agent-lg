@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from typing import AsyncIterator
 
-import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 from rich.console import Console
 from rich.panel import Panel
