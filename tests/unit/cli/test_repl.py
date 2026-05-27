@@ -274,3 +274,32 @@ async def test_repl_cancel_noop_when_last_is_not_ai_with_tool_calls() -> None:
     repl._cancel_current_turn()
 
     assert fake_app.update_calls == []
+
+
+def test_repl_module_imports_readline_for_input_line_editing() -> None:
+    """repl 模块必须 import readline，让 input() 走行编辑。
+
+    没 import 时 input() 退格按字节删，中文字（UTF-8 3 字节）会"半删"
+    残留空格。这个契约测试不验终端行为本身（单测做不到），只确保未来
+    有人删 import 时立刻挂掉。
+
+    用 AST 而非 sys.modules 检查：sys.modules 受其他测试 / 传递依赖污染，
+    没法反映"repl.py 自己有没有 import"这件事。
+    """
+    import ast
+    from pathlib import Path
+
+    import agent_lg.cli.repl as repl_mod
+
+    source = Path(repl_mod.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    imported = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    }
+    assert "readline" in imported, (
+        "agent_lg.cli.repl 必须直接 `import readline`，否则 input() 在中文"
+        "输入下退格会按字节而非按字符删除（残留空格）"
+    )

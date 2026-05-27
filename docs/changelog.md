@@ -1,5 +1,15 @@
 # 变更记录
 
+## [2026-05-28] Fix —— REPL 中文输入退格残留空格
+
+### 修改
+- `src/agent_lg/cli/repl.py` —— 模块顶部加 `import readline`（标准库，noqa: F401）。`input()` 在没 import readline 的进程里行编辑能力极弱：退格按字节删，中文字（UTF-8 3 字节）被"半删"后残留空格，肉眼看到的 prompt 与实际送给 LLM 的 prompt 不一致（曾观察到 `"我是张三,请记住"` 删一字后变成 `"我是记住"` 送进去）。`import readline` 让 `input()` 接管 GNU readline / libedit，按字符删、方向键、↑↓ 历史全部正常
+- `tests/unit/cli/test_repl.py` —— 加 `test_repl_module_imports_readline_for_input_line_editing` 契约测试。用 AST 扫源文件而非 `sys.modules`（后者被其他测试与传递依赖污染，反映不出"repl.py 自己有没有 import"）
+
+### 验证
+- `uv run pytest tests/unit -q` —— 51 passed（原 50 + 1 新回归）
+- 手工：REPL 里输入中文按 Backspace 一次删一个完整字、左右方向键按字符走、↑ 调出上一条 prompt——全部正常
+
 ## [2026-05-27] Phase 1 step 3 —— CLI 入口
 
 ### 新增

@@ -3,12 +3,16 @@
 
 Ctrl+C 处理：单击取消当前轮（合成 [CANCELLED] ToolMessage 修圆 graph
 状态），1 秒内再按一次退出 REPL；空闲提示符按 Ctrl+C 直接退出。
-"""
+
+行编辑：模块顶部 `import readline` 让 `input()` 走 readline / libedit，
+中文按字符删、方向键、↑↓ 历史都正常工作（不 import 时退格按字节走，
+中文字会"半删"残留空格）。"""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import readline  # noqa: F401  启用 input() 的行编辑（按字符删、方向键、历史）
 import time
 from typing import Any
 from uuid import uuid4
