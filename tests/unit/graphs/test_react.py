@@ -13,6 +13,7 @@ from langchain_core.language_models.fake_chat_models import (
 )
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
+from langgraph.checkpoint.memory import InMemorySaver
 
 from agent_lg.graphs import build_react_graph
 
@@ -111,3 +112,27 @@ async def test_react_tool_error_returned_as_tool_message() -> None:
     final = msgs[-1]
     assert isinstance(final, AIMessage)
     assert final.content == "recovered after error"
+
+
+async def test_react_graph_compiles_with_checkpointer() -> None:
+    """checkpointer 注入后，跨 ainvoke 共享同一 thread_id 的 messages。"""
+    fake = FakeChatModelWithTools(
+        responses=[
+            AIMessage(content="first reply"),
+            AIMessage(content="second reply, sees prior turn"),
+        ]
+    )
+    app = build_react_graph(llm=fake, tools=[echo], checkpointer=InMemorySaver())
+    cfg = {"configurable": {"thread_id": "t1"}}
+
+    # 第一轮
+    r1 = await app.ainvoke({"messages": [HumanMessage(content="hi 1")]}, config=cfg)
+    assert any(isinstance(m, HumanMessage) and m.content == "hi 1" for m in r1["messages"])
+
+    # 第二轮：只传新 HumanMessage，老 messages 应被 checkpointer 自动恢复
+    r2 = await app.ainvoke({"messages": [HumanMessage(content="hi 2")]}, config=cfg)
+    contents = [m.content for m in r2["messages"]]
+    assert "hi 1" in contents
+    assert "hi 2" in contents
+    assert "first reply" in contents
+    assert "second reply, sees prior turn" in contents
