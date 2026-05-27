@@ -1,0 +1,153 @@
+# tests/unit/cli/test_repl.py
+"""REPL 行为测试。
+
+策略：用 _FakeApp + _FakeRenderer 替代真 graph 与渲染器；用一个 _ScriptedInputs
+fixture 把 asyncio.to_thread(input, ...) 替换成"按预设序列吐 lines"。
+不测 Rich 字符级渲染。Ctrl+C 相关测试在 Task 8 / 9 补。
+"""
+
+from __future__ import annotations
+
+from io import StringIO
+from typing import Any, AsyncIterator
+
+import pytest
+from rich.console import Console
+
+from agent_lg.cli.repl import Repl
+from agent_lg.errors import ConfigError
+
+
+class _FakeRenderer:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def render(self, events: AsyncIterator[dict]) -> None:
+        self.calls += 1
+        async for _ in events:
+            pass
+
+
+class _FakeApp:
+    def __init__(self) -> None:
+        self.astream_calls: list[tuple[dict, dict]] = []
+        self.raise_on_next: Exception | None = None
+
+    def astream_events(self, inputs: dict, *, config: dict, version: str) -> AsyncIterator[dict]:
+        self.astream_calls.append((inputs, config))
+        raise_exc = self.raise_on_next
+        self.raise_on_next = None
+
+        async def gen() -> AsyncIterator[dict]:
+            if raise_exc:
+                raise raise_exc
+            return
+            yield  # 让函数变成 async generator
+
+        return gen()
+
+    def get_state(self, config: dict) -> Any:
+        return type("S", (), {"values": {"messages": []}})()
+
+    def update_state(self, config: dict, values: dict) -> None:
+        return None
+
+
+def _make_repl(app: _FakeApp, renderer_factory: Any | None = None) -> tuple[Repl, StringIO]:
+    out = StringIO()
+    console = Console(file=out, force_terminal=False, no_color=True)
+    factory = renderer_factory or (lambda: _FakeRenderer())
+    return Repl(app=app, console=console, renderer_factory=factory), out
+
+
+@pytest.fixture
+def scripted_input(monkeypatch: pytest.MonkeyPatch):
+    """把 asyncio.to_thread(input, ...) 替换成按预设序列吐 lines。
+    用法：scripted_input(["line1", "line2", EOFError()])
+    """
+    import agent_lg.cli.repl as repl_mod
+
+    def install(seq: list[Any]) -> None:
+        it = iter(seq)
+
+        async def fake_to_thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
+            try:
+                v = next(it)
+            except StopIteration as e:
+                raise EOFError() from e
+            if isinstance(v, BaseException):
+                raise v
+            return v
+
+        monkeypatch.setattr(repl_mod.asyncio, "to_thread", fake_to_thread)
+
+    return install
+
+
+async def test_repl_exits_on_slash_exit(scripted_input: Any) -> None:
+    scripted_input(["/exit"])
+    repl, _ = _make_repl(_FakeApp())
+    await repl.run()  # 应正常返回，不抛
+
+
+async def test_repl_exits_on_eof(scripted_input: Any) -> None:
+    scripted_input([EOFError()])
+    repl, out = _make_repl(_FakeApp())
+    await repl.run()
+    assert "bye" in out.getvalue()
+
+
+async def test_repl_skips_blank_lines(scripted_input: Any) -> None:
+    scripted_input(["", "   ", "/exit"])
+    app = _FakeApp()
+    repl, _ = _make_repl(app)
+    await repl.run()
+    assert app.astream_calls == []  # 空行不触发 astream_events
+
+
+async def test_repl_runs_normal_turn(scripted_input: Any) -> None:
+    scripted_input(["hello agent", "/exit"])
+    app = _FakeApp()
+    fake_renderer = _FakeRenderer()
+    repl, _ = _make_repl(app, renderer_factory=lambda: fake_renderer)
+    await repl.run()
+    assert len(app.astream_calls) == 1
+    assert fake_renderer.calls == 1
+
+
+async def test_repl_clear_starts_new_thread_id(scripted_input: Any) -> None:
+    scripted_input(["hi", "/clear", "hi again", "/exit"])
+    app = _FakeApp()
+    repl, _ = _make_repl(app)
+    await repl.run()
+    assert len(app.astream_calls) == 2
+    cfg1 = app.astream_calls[0][1]
+    cfg2 = app.astream_calls[1][1]
+    assert cfg1["configurable"]["thread_id"] != cfg2["configurable"]["thread_id"]
+
+
+async def test_repl_clear_creates_new_renderer_instance(scripted_input: Any) -> None:
+    scripted_input(["/clear", "/exit"])
+    app = _FakeApp()
+    instances: list[_FakeRenderer] = []
+
+    def factory() -> _FakeRenderer:
+        r = _FakeRenderer()
+        instances.append(r)
+        return r
+
+    repl, _ = _make_repl(app, renderer_factory=factory)
+    await repl.run()
+    # 1 个初始 + 1 个 /clear 后
+    assert len(instances) == 2
+    assert instances[0] is not instances[1]
+
+
+async def test_repl_handles_agent_error_with_friendly_panel(scripted_input: Any) -> None:
+    scripted_input(["hi", "/exit"])
+    app = _FakeApp()
+    app.raise_on_next = ConfigError("env missing")
+    repl, out = _make_repl(app)
+    await repl.run()
+    text = out.getvalue()
+    assert "ConfigError" in text or "env missing" in text
