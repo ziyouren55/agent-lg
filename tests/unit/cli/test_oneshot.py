@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 from argparse import Namespace
-from typing import Any, AsyncIterator
+from typing import AsyncIterator, NoReturn
 
 import pytest
 
@@ -57,7 +57,7 @@ async def test_oneshot_runs_to_completion(monkeypatch: pytest.MonkeyPatch) -> No
 async def test_oneshot_propagates_agent_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """决策 #12：单次模式不 catch 任何异常。ConfigError 必须冒泡。"""
 
-    def _boom() -> Any:
+    def _boom() -> NoReturn:
         raise ConfigError("missing LLM_API_KEY")
 
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", _boom)
