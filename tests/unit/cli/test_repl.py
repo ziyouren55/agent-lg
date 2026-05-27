@@ -3,7 +3,7 @@
 
 策略：用 _FakeApp + _FakeRenderer 替代真 graph 与渲染器；用一个 _ScriptedInputs
 fixture 把 asyncio.to_thread(input, ...) 替换成"按预设序列吐 lines"。
-不测 Rich 字符级渲染。Ctrl+C 相关测试在 Task 8 / 9 补。
+不测 Rich 字符级渲染。
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from io import StringIO
 from typing import Any, AsyncIterator
 
 import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from rich.console import Console
 
 from agent_lg.cli.repl import Repl
@@ -52,6 +53,28 @@ class _FakeApp:
 
     def update_state(self, config: dict, values: dict) -> None:
         return None
+
+
+class _StatefulFakeApp:
+    """带 get_state / update_state 的 fake app，模拟 LangGraph 状态。
+
+    state.values["messages"] 是 list[BaseMessage]。
+    update_state 用 add_messages 的追加语义（这里直接 list extend）。
+    """
+
+    def __init__(self, initial_messages: list) -> None:
+        self._messages = list(initial_messages)
+        self.update_calls: list[dict] = []
+
+    def get_state(self, config: dict) -> Any:
+        snap = type("S", (), {})()
+        snap.values = {"messages": list(self._messages)}
+        return snap
+
+    def update_state(self, config: dict, values: dict) -> None:
+        self.update_calls.append(values)
+        new_msgs = values.get("messages", [])
+        self._messages.extend(new_msgs)
 
 
 def _make_repl(app: _FakeApp, renderer_factory: Any | None = None) -> tuple[Repl, StringIO]:
@@ -194,3 +217,60 @@ async def test_repl_double_ctrl_c_outside_window_does_not_exit() -> None:
         repl_mod.DOUBLE_INTERRUPT_WINDOW_SEC + 0.5
     )
     repl._handle_interrupt()  # 不应抛 SystemExit
+
+
+async def test_repl_cancel_appends_synthetic_tool_message_for_unpaired_calls() -> None:
+    """last AIMessage 有 2 个 tool_call、0 个 ToolMessage 配对：
+    应追加 2 条 [CANCELLED] ToolMessage，每个 tool_call_id 对得上。"""
+    ai = AIMessage(
+        content="",
+        tool_calls=[
+            {"id": "call_1", "name": "read_file", "args": {"path": "a.txt"}},
+            {"id": "call_2", "name": "list_dir", "args": {"path": "."}},
+        ],
+    )
+    fake_app = _StatefulFakeApp(initial_messages=[ai])
+    repl, _ = _make_repl(fake_app)
+
+    repl._cancel_current_turn()
+
+    assert len(fake_app.update_calls) == 1
+    appended = fake_app.update_calls[0]["messages"]
+    assert len(appended) == 2
+    ids = {m.tool_call_id for m in appended}
+    assert ids == {"call_1", "call_2"}
+    for m in appended:
+        assert isinstance(m, ToolMessage)
+        assert "[CANCELLED]" in m.content
+
+
+async def test_repl_cancel_skips_already_paired_tool_calls() -> None:
+    """last AIMessage 有 2 个 tool_call，其中 1 个已配对 ToolMessage：
+    只补另一个未配对的。"""
+    ai = AIMessage(
+        content="",
+        tool_calls=[
+            {"id": "call_1", "name": "read_file", "args": {"path": "a.txt"}},
+            {"id": "call_2", "name": "list_dir", "args": {"path": "."}},
+        ],
+    )
+    paired = ToolMessage(content="ok", tool_call_id="call_1")
+    fake_app = _StatefulFakeApp(initial_messages=[ai, paired])
+    repl, _ = _make_repl(fake_app)
+
+    repl._cancel_current_turn()
+
+    assert len(fake_app.update_calls) == 1
+    appended = fake_app.update_calls[0]["messages"]
+    assert len(appended) == 1
+    assert appended[0].tool_call_id == "call_2"
+
+
+async def test_repl_cancel_noop_when_last_is_not_ai_with_tool_calls() -> None:
+    """last 是 HumanMessage 或没 tool_calls 的 AIMessage：不调 update_state。"""
+    fake_app = _StatefulFakeApp(initial_messages=[HumanMessage(content="hi")])
+    repl, _ = _make_repl(fake_app)
+
+    repl._cancel_current_turn()
+
+    assert fake_app.update_calls == []

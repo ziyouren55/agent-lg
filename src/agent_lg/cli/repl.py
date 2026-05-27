@@ -1,8 +1,8 @@
 # src/agent_lg/cli/repl.py
 """REPL 模式：跨轮记忆走 LangGraph InMemorySaver + thread_id (UUID)。
 
-本文件的 Ctrl+C 处理只占位（_run_turn 还没 catch KeyboardInterrupt），
-完整取消语义在 Task 8 / 9 补齐。
+Ctrl+C 处理：单击取消当前轮（合成 [CANCELLED] ToolMessage 修圆 graph
+状态），1 秒内再按一次退出 REPL；空闲提示符按 Ctrl+C 直接退出。
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import Any
 from uuid import uuid4
 
 from dotenv import load_dotenv
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from rich.console import Console
@@ -66,6 +66,12 @@ class Repl:
             try:
                 await self._run_turn(line)
             except KeyboardInterrupt:
+                try:
+                    self._cancel_current_turn()
+                except Exception as e:
+                    self.console.print(
+                        f"[yellow]（清理状态时出错：{type(e).__name__}: {e}）[/yellow]"
+                    )
                 self._handle_interrupt()
 
     async def _read_line(self) -> str:
@@ -78,9 +84,6 @@ class Repl:
                 self.app.astream_events(inputs, config=self.config, version="v2")
             )
             self._last_interrupt_at = 0.0
-        except KeyboardInterrupt:
-            await self._cancel_current_turn()
-            raise
         except AgentError as exc:
             self.console.print(Panel(
                 f"{type(exc).__name__}: {exc}",
@@ -98,13 +101,52 @@ class Repl:
         now = time.monotonic()
         if self._last_interrupt_at != 0.0 and (now - self._last_interrupt_at) < DOUBLE_INTERRUPT_WINDOW_SEC:
             self.console.print("[bold red]bye[/bold red]")
+            self._last_interrupt_at = 0.0  # 干净退出，避免被外层 catch 时残留
             raise SystemExit(0)
         self._last_interrupt_at = now
         self.console.print("[yellow]任务已取消。再按一次 Ctrl+C 退出。[/yellow]")
 
     # Task 9 接手：合成 ToolMessage 修圆 graph 状态
-    async def _cancel_current_turn(self) -> None:
-        pass
+    def _cancel_current_turn(self) -> None:
+        """Ctrl+C 后修圆 graph 状态。
+
+        如果最后一条 AIMessage 含未配对的 tool_calls，给每个补一条
+        [CANCELLED] ToolMessage，避免下一轮 OpenAI 协议报错。
+        """
+        config = {"configurable": {"thread_id": self.thread_id}}
+        snap = self.app.get_state(config)
+        messages = snap.values.get("messages", [])
+        if not messages:
+            return
+
+        last_ai: AIMessage | None = None
+        last_ai_idx = -1
+        for i in range(len(messages) - 1, -1, -1):
+            m = messages[i]
+            if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
+                last_ai = m
+                last_ai_idx = i
+                break
+        if last_ai is None:
+            return
+
+        paired_ids: set[str] = set()
+        for m in messages[last_ai_idx + 1:]:
+            if isinstance(m, ToolMessage):
+                paired_ids.add(m.tool_call_id)
+
+        unpaired = [tc for tc in last_ai.tool_calls if tc["id"] not in paired_ids]
+        if not unpaired:
+            return
+
+        synthetic = [
+            ToolMessage(
+                content="[CANCELLED] User pressed Ctrl+C. This tool call was not executed.",
+                tool_call_id=tc["id"],
+            )
+            for tc in unpaired
+        ]
+        self.app.update_state(config, {"messages": synthetic})
 
     def _print_banner(self) -> None:
         self.console.print(
