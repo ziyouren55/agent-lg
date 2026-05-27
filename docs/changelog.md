@@ -1,5 +1,35 @@
 # 变更记录
 
+## [2026-05-27] Phase 1 step 3 —— CLI 入口
+
+### 新增
+- `src/agent_lg/cli/main.py` —— argparse 入口；不传 prompt 进 REPL，传任意 prompt（含 `""`）走单次模式；懒 import `oneshot` / `repl`，让 `--help` / `--version` 不触发 langgraph / langchain 链式 import
+- `src/agent_lg/cli/oneshot.py` —— `run_oneshot(args)`：跑完即退；**不 catch 任何异常**，让 `agent-lg "..." || echo failed` 能凭退出码检测
+- `src/agent_lg/cli/repl.py` —— `Repl` 类 + `run_repl(args)`；`InMemorySaver` + UUID `thread_id` 跨轮记忆；Ctrl+C 单击取消当前轮（丙方案：扫 last AIMessage 未配对 tool_calls 补 `[CANCELLED]` ToolMessage）；1 秒内连按两次 Ctrl+C 退出；空闲提示符按 Ctrl+C 直接 bye
+- `src/agent_lg/cli/slash.py` —— 斜杠命令注册表 + `dispatch`；初版 `/exit /clear /help`；新命令零侵入（一个 `@_register` 装饰器即可）
+- `src/agent_lg/cli/render.py` —— `Renderer` Protocol + `RendererFactory` + `PanelRenderer`；消费 `astream_events(version="v2")` 流，按 thinking / tool_call / tool_result / answer 四类出 panel
+- `tests/unit/cli/**` —— main 4 条、render 6 条、oneshot 2 条、slash 5 条、repl 13 条 = 30 条新增
+
+### 修改
+- `src/agent_lg/graphs/react.py` —— `build_react_graph` 加可选 `checkpointer: BaseCheckpointSaver | None`；REPL 注入 `InMemorySaver`，单次模式不传（无状态一次性）
+- `src/agent_lg/__init__.py` —— `from agent_lg.cli.main import main`，让 `[project.scripts] agent-lg = "agent_lg:main"` 真正接到 CLI
+- `tests/unit/graphs/test_react.py` —— 加 1 条 checkpointer 跨轮记忆测试
+
+### 关键设计
+- **单次 vs REPL 共享 graph 工厂**：两条路径都走 `build_react_graph`，区别只在 REPL 套 `InMemorySaver` checkpointer。单次模式 = 无记忆 REPL 的一次循环
+- **Renderer Protocol 与 graph 解耦**：`PanelRenderer` 只是默认实现，未来加 `JsonRenderer` / `LogRenderer` 实现同一 Protocol 即可
+- **Ctrl+C 取消的丙方案**：中断后扫 last AIMessage 未配对 tool_calls，每个补一条 `[CANCELLED] User pressed Ctrl+C ...` ToolMessage 走 `app.update_state` 追加（Task 1 spike 已验证 `add_messages` reducer 走 append 语义）。LLM 下一轮看得见"上次任务被用户取消"，行为可解释、不崩 OpenAI 协议
+- **slash 命令注册式**：`_COMMANDS` / `_HELP_TEXT` 模块级 dict + `@_register` 装饰器，加新命令只动 `slash.py` 一处，REPL 主循环不动
+- **不 catch 任何异常的单次模式**：oneshot 严格让 `ConfigError` / 其他异常自然冒泡，脚本化 `agent-lg "..." || echo failed` 才能用退出码区分成功/失败
+
+### 验证
+- `uv run pytest tests/unit -v` —— 50 passed（< 1s）
+- `uv run agent-lg --version` → `agent-lg 0.1.0`
+- `uv run agent-lg --help` → argparse usage 正常
+- 懒 import：`import agent_lg` 不拉 `langgraph` / `langchain`（`--help` / `--version` 路径快）
+- 错误路径：`unset LLM_API_KEY` 跑 `agent-lg "hi"` 抛 `ConfigError`，退出码非零（不是 ValidationError、不是 SystemExit）
+- 真机端到端（需 `.env` + 交互终端）由用户跑：spec § 9 的 4.5（REPL 多轮记忆 + `/clear`）、4.6（未知 slash）、4.7（Ctrl+C 单击取消）、4.8（Ctrl+C 双击退出）
+
 ## [2026-05-26] Phase 1 step 2 —— 最小 ReAct 图
 
 ### 新增

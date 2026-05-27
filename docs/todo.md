@@ -15,11 +15,17 @@
 - [x] ToolRegistry + ToolSpec schema —— 实选 LangChain `@tool` + `BaseTool`（事实标准 OpenAI function calling），自写 `ToolSpec` 推迟到 Phase 2 真出现 `kind / auth_level` 需求时再说
 - [x] ReAct 图 —— 已实现 `build_react_graph(llm, tools)`，`ToolNode` + `tools_condition` 最小循环
 
-## Phase 1 step 3（下一步）
+## Phase 1 step 3（已完成）
 
-- [ ] CLI 入口：`uv run agent-lg "prompt..."` + argparse + streaming 渲染
+- [x] CLI 入口：`uv run agent-lg "prompt..."` + argparse + streaming 渲染 —— 已实现 `agent_lg/cli/{main,oneshot,repl,slash,render}.py`，含 REPL 跨轮记忆 + Ctrl+C 双击退出 + 取消时合成 [CANCELLED] ToolMessage
 - [ ] 第 2 个内置工具：`run_shell`（这时候 `ToolSpec` 的 `kind` / `auth_level` 设计价值才会出来）
 - [ ] 第 3 个内置工具：`web_search`
+
+## Phase 1 step 4（下一步）
+
+- [ ] 工具集扩展：补 `write_file` / `glob_search` / `run_shell` / `web_search` 等核心工具
+- [ ] CLI：把硬编码的 `BUILTIN_TOOLS` 切到 `ToolRegistry`（一旦后者落地）
+- [ ] CLI：考虑加 `--tools` 白名单参数控制本次开放给 LLM 的工具集
 
 ## Backlog
 
