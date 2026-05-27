@@ -54,7 +54,8 @@ def dispatch(line: str, repl: "Repl") -> bool:
     Returns:
         True 表示让 REPL run() 退出；False 表示继续下一轮输入。
     """
-    name = line[1:].strip().split()[0] if len(line) > 1 else ""
+    parts = line[1:].strip().split()
+    name = parts[0] if parts else ""
     cmd = _COMMANDS.get(name)
     if cmd is None:
         repl.console.print(f"[red]未知命令：/{name}[/red]（输入 /help 看可用命令）")

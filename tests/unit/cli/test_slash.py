@@ -57,3 +57,11 @@ def test_dispatch_unknown_prints_error() -> None:
     result = dispatch("/foo", repl)
     assert result is False
     assert "未知命令" in repl.out.getvalue()
+
+
+def test_dispatch_slash_with_only_whitespace_does_not_crash() -> None:
+    """`/   ` 不应让 REPL 崩——应该走未知命令分支。"""
+    repl = _StubRepl()
+    result = dispatch("/   ", repl)
+    assert result is False
+    assert "未知命令" in repl.out.getvalue()
