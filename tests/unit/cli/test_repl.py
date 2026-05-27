@@ -8,6 +8,7 @@ fixture 把 asyncio.to_thread(input, ...) 替换成"按预设序列吐 lines"。
 
 from __future__ import annotations
 
+import time
 from io import StringIO
 from typing import Any, AsyncIterator
 
@@ -151,3 +152,45 @@ async def test_repl_handles_agent_error_with_friendly_panel(scripted_input: Any)
     await repl.run()
     text = out.getvalue()
     assert "ConfigError" in text or "env missing" in text
+
+
+async def test_repl_first_ctrl_c_during_turn_shows_hint(
+    scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """单次 Ctrl+C 在 _run_turn 中：should 触发 _handle_interrupt 提示但不退出。"""
+    scripted_input(["q1", "/exit"])
+    app = _FakeApp()
+    repl, out = _make_repl(app)
+
+    call_count = {"n": 0}
+
+    async def fake_run_turn(prompt: str) -> None:
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(repl, "_run_turn", fake_run_turn)
+    await repl.run()  # 不应抛 SystemExit
+
+    text = out.getvalue()
+    assert "再按一次" in text or "Ctrl+C" in text
+
+
+async def test_repl_double_ctrl_c_within_window_exits() -> None:
+    """1 秒内连按两次 Ctrl+C：第二次抛 SystemExit。"""
+    repl, _ = _make_repl(_FakeApp())
+    repl._handle_interrupt()  # 第一次：记录时间戳
+    with pytest.raises(SystemExit):
+        repl._handle_interrupt()  # 第二次（立即）：退出
+
+
+async def test_repl_double_ctrl_c_outside_window_does_not_exit() -> None:
+    """两次 Ctrl+C 间隔超过窗口：仍只提示。"""
+    from agent_lg.cli import repl as repl_mod
+
+    repl, _ = _make_repl(_FakeApp())
+    repl._handle_interrupt()
+    repl._last_interrupt_at = time.monotonic() - (
+        repl_mod.DOUBLE_INTERRUPT_WINDOW_SEC + 0.5
+    )
+    repl._handle_interrupt()  # 不应抛 SystemExit

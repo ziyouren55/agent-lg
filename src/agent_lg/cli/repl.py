@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import time
 from typing import Any
 from uuid import uuid4
 
@@ -62,7 +63,10 @@ class Repl:
                 if should_exit:
                     return
                 continue
-            await self._run_turn(line)
+            try:
+                await self._run_turn(line)
+            except KeyboardInterrupt:
+                self._handle_interrupt()
 
     async def _read_line(self) -> str:
         return await asyncio.to_thread(input, "> ")
@@ -74,6 +78,9 @@ class Repl:
                 self.app.astream_events(inputs, config=self.config, version="v2")
             )
             self._last_interrupt_at = 0.0
+        except KeyboardInterrupt:
+            await self._cancel_current_turn()
+            raise
         except AgentError as exc:
             self.console.print(Panel(
                 f"{type(exc).__name__}: {exc}",
@@ -86,6 +93,18 @@ class Repl:
                 title="意外错误",
                 border_style="red",
             ))
+
+    def _handle_interrupt(self) -> None:
+        now = time.monotonic()
+        if self._last_interrupt_at != 0.0 and (now - self._last_interrupt_at) < DOUBLE_INTERRUPT_WINDOW_SEC:
+            self.console.print("[bold red]bye[/bold red]")
+            raise SystemExit(0)
+        self._last_interrupt_at = now
+        self.console.print("[yellow]任务已取消。再按一次 Ctrl+C 退出。[/yellow]")
+
+    # Task 9 接手：合成 ToolMessage 修圆 graph 状态
+    async def _cancel_current_turn(self) -> None:
+        pass
 
     def _print_banner(self) -> None:
         self.console.print(
