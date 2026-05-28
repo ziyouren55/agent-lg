@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from agent_lg.errors import ToolError
-from agent_lg.tools.filesystem import read_file
+from agent_lg.tools.filesystem import read_file, write_file
 
 
 def test_read_file_returns_text(tmp_path, monkeypatch):
@@ -71,3 +71,73 @@ def test_read_file_rejects_non_utf8(tmp_path, monkeypatch):
         read_file.invoke({"path": "bin.dat"})
 
     assert "not utf-8" in str(exc.value)
+
+
+def test_write_file_creates_new_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    result = write_file.invoke({"path": "out.txt", "content": "hello"})
+
+    assert (tmp_path / "out.txt").read_text(encoding="utf-8") == "hello"
+    assert "wrote" in result and "out.txt" in result
+
+
+def test_write_file_overwrites_existing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    f = tmp_path / "out.txt"
+    f.write_text("old", encoding="utf-8")
+
+    write_file.invoke({"path": "out.txt", "content": "new"})
+
+    assert f.read_text(encoding="utf-8") == "new"
+
+
+def test_write_file_creates_parent_dirs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    write_file.invoke({"path": "a/b/c.txt", "content": "x"})
+
+    assert (tmp_path / "a" / "b" / "c.txt").read_text(encoding="utf-8") == "x"
+
+
+def test_write_file_rejects_path_escape(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ToolError) as exc:
+        write_file.invoke({"path": "../escape.txt", "content": "x"})
+
+    assert "escapes working directory" in str(exc.value)
+    assert not (tmp_path.parent / "escape.txt").exists()
+
+
+def test_write_file_rejects_oversize(tmp_path, monkeypatch):
+    """先校验 size 后 mkdir：超大内容失败时不该留下空目录。"""
+    monkeypatch.chdir(tmp_path)
+    big_content = "x" * 200_001
+
+    with pytest.raises(ToolError) as exc:
+        write_file.invoke({"path": "deep/nested/big.txt", "content": big_content})
+
+    assert "content too large" in str(exc.value)
+    assert not (tmp_path / "deep").exists()
+
+
+def test_write_file_rejects_directory_target(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    sub = tmp_path / "subdir"
+    sub.mkdir()
+
+    with pytest.raises(ToolError) as exc:
+        write_file.invoke({"path": "subdir", "content": "x"})
+
+    assert "is a directory" in str(exc.value)
+    assert sub.is_dir()
+
+
+def test_write_file_writes_unicode(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    text = "你好 🌍 emoji 中文"
+
+    write_file.invoke({"path": "u.txt", "content": text})
+
+    assert (tmp_path / "u.txt").read_text(encoding="utf-8") == text
