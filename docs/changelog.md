@@ -1,5 +1,25 @@
 # 变更记录
 
+## [2026-05-28] Tools —— 加 write_file 与 glob_search 凑齐"读改找"闭环
+
+### 新增
+- `src/agent_lg/tools/filesystem.py` —— `write_file(path, content)`：cwd jail / 200KB 上限 / 总是覆盖 / 自动 mkdir -p / 目标是目录则拒。失败顺序：先 jail → 后 size → 后 dir 检查 → 最后 mkdir + write，超大失败不留空目录
+- `src/agent_lg/tools/filesystem.py` —— `glob_search(pattern)`：基于 `Path.cwd().glob`，pattern 显式以 `.` 起头才命中 dotfile（pathlib glob 不区分 dotfile，故在结果上做后置过滤实现"默认跳"）。pattern 含 `..` 或绝对路径直接 ToolError；只返文件、相对 POSIX；累计 1000 条截断，末尾追加 `... (truncated, showing first 1000 matches)`
+- `tests/unit/tools/test_filesystem.py` —— 14 条新边界（write 7 + glob 7）
+
+### 修改
+- `src/agent_lg/tools/__init__.py` —— `BUILTIN_TOOLS = [read_file, write_file, glob_search]`
+
+### 关键设计
+- 三工具同放 `filesystem.py` 复用 `_MAX_BYTES`，cwd jail 校验内联不抽 helper —— 工具体量太小，提前抽象增加读路成本
+- glob 走标准库 `Path.glob` 而非 os.walk + fnmatch：`**` 递归 / `[abc]` 字符类是免费的标准库行为；dotfile 过滤在结果层做后置（pathlib 实际不天然跳 dotfile，spec 假设有误，已在实现注释里写清楚）
+- `write_file` 操作顺序保证"失败不留副作用"：超大内容会被拒但不会创建空中间目录（专项测试 `test_write_file_rejects_oversize` 验证）
+
+### 验证
+- `uv run pytest tests/unit -q` —— 此前用例 + 14 条新增全过（67 passed）
+- `uv run pytest --run-e2e -q` —— 不退化（69 passed）
+- import 烟测：`from agent_lg.tools import BUILTIN_TOOLS` 长度为 3
+
 ## [2026-05-28] UX —— Ctrl+C 语义反转：任务期单击取消，空闲双击才退出
 
 ### 修改
