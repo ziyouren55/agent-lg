@@ -10,6 +10,7 @@ dependencies = [
     "langchain-core>=1.4.0",
     "langchain-openai>=1.2.2",
     "langgraph>=1.2.1",
+    "prompt-toolkit>=3.0",
     "pydantic>=2.13.4",
     "pydantic-settings>=2.14.1",
     "python-dotenv>=1.2.2",
@@ -33,3 +34,6 @@ dev = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = [
+    "e2e: end-to-end tests requiring subprocess / signals (default skipped, use --run-e2e to enable)",
+]

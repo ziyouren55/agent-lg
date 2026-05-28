@@ -26,3 +26,25 @@ def clean_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """清空所有 LLM_* 环境变量。模拟"用户什么都没配"的场景。"""
     for key in ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL_ID", "LLM_TEMPERATURE"):
         monkeypatch.delenv(key, raising=False)
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """加 --run-e2e flag。e2e 测试默认跳过（subprocess + 信号，慢且对环境敏感）。"""
+    parser.addoption(
+        "--run-e2e",
+        action="store_true",
+        default=False,
+        help="run e2e tests (subprocess + signals); slow",
+    )
+
+
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    """没传 --run-e2e 时，给所有 @pytest.mark.e2e 测试加 skip 标记。"""
+    if config.getoption("--run-e2e"):
+        return
+    skip_e2e = pytest.mark.skip(reason="e2e disabled (use --run-e2e to enable)")
+    for item in items:
+        if "e2e" in item.keywords:
+            item.add_marker(skip_e2e)
