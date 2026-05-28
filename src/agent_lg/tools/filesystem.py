@@ -87,9 +87,14 @@ def glob_search(pattern: str) -> str:
     if pattern.startswith("/") or ".." in Path(pattern).parts:
         raise ToolError(f"pattern must be cwd-relative, got: {pattern!r}")
     cwd = Path.cwd().resolve()
-    # pathlib 3.11 的 glob("*") 会命中 dotfile，本工具契约是默认跳过；
-    # 仅当 pattern 字面包含以 "." 起头的段（如 ".env" / "**/.config/*"）时才放行。
+    # pathlib 的 glob 不区分 dotfile：`*` 会命中 .env，`**` 会下降进 .git/ 这类
+    # 目录。本工具契约是默认全段跳过 dot-prefixed 路径段，只有当 pattern 字面里
+    # 写出了 dot 段时才放行（见 spec §"工具契约 → glob_search"）。
     allow_dotfiles = any(seg.startswith(".") for seg in Path(pattern).parts)
+    # 注：这个 OR 启发式偏粗放——理论上 pattern `.config/*` 会令 allow_dotfiles
+    # 整体 True，但 cwd.glob(".config/*") 本身只展开 .config/ 子树，不会越界匹配
+    # 到 .git/ 等其他 dotfile 目录，故实践中安全。后人想"收紧"前请先在 spec
+    # §"工具契约 → glob_search" 里把语义重新定义。
     results: list[str] = []
     truncated = False
     for p in cwd.glob(pattern):

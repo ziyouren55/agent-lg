@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from agent_lg.errors import ToolError
-from agent_lg.tools.filesystem import glob_search, read_file, write_file
+from agent_lg.tools.filesystem import _MAX_GLOB_RESULTS, glob_search, read_file, write_file
 
 
 def test_read_file_returns_text(tmp_path, monkeypatch):
@@ -200,15 +200,15 @@ def test_glob_search_returns_no_matches_on_empty(tmp_path, monkeypatch):
 
 def test_glob_search_truncates_at_limit(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    for i in range(1001):
+    for i in range(_MAX_GLOB_RESULTS + 1):
         (tmp_path / f"f{i:04d}.dat").write_text("", encoding="utf-8")
 
     result = glob_search.invoke({"pattern": "*.dat"})
 
     lines = result.splitlines()
-    # 1000 条命中 + 1 条截断标注
-    assert len(lines) == 1001
-    assert lines[-1] == "... (truncated, showing first 1000 matches)"
+    assert len(lines) == _MAX_GLOB_RESULTS + 1
+    assert lines[-1].startswith("... (truncated, showing first ")
+    assert all(line.endswith(".dat") for line in lines[:-1])
 
 
 @pytest.mark.parametrize("bad", ["/etc/*", "../**/*"])
