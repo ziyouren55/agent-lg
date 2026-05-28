@@ -72,14 +72,17 @@ def _run_async(coro: Coroutine[Any, Any, Any]) -> Any:
     try:
         return loop.run_until_complete(coro)
     finally:
-        pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
-        if pending:
-            for t in pending:
-                t.cancel()
-            loop.run_until_complete(
-                asyncio.gather(*pending, return_exceptions=True)
-            )
-        loop.close()
+        try:
+            pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+            if pending:
+                for t in pending:
+                    t.cancel()
+                loop.run_until_complete(
+                    asyncio.gather(*pending, return_exceptions=True)
+                )
+        finally:
+            asyncio.set_event_loop(None)
+            loop.close()
 
 
 def main() -> None:
