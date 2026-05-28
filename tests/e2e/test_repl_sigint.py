@@ -30,18 +30,25 @@ BANNER_TEXT = "agent-lg REPL"
 BANNER_TIMEOUT_SEC = 15.0  # 子进程冷启动 + langchain 等链式 import 可能慢
 
 
-def _start_driver() -> subprocess.Popen:
+def _start_driver(slow: bool = False) -> subprocess.Popen:
     """起 driver 子进程，自己一个 process group。
 
     start_new_session=True 让子进程独立成新 session（也就是新 pgid），
     我们用 os.kill(pid, SIGINT) 精准发给 driver，不会误打到 pytest 自己。
+
+    slow=True 通过 AGENT_LG_DRIVER_SLOW=1 env var 让 driver 用 _FakeSlowApp，
+    任务执行期 sleep 2s，给我们窗口期发任务期 SIGINT。
     """
+    env = os.environ.copy()
+    if slow:
+        env["AGENT_LG_DRIVER_SLOW"] = "1"
     return subprocess.Popen(
         [sys.executable, str(DRIVER)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
+        env=env,
     )
 
 
@@ -149,3 +156,60 @@ def test_sigint_during_idle_prompt_does_not_exit_on_single_press() -> None:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=2)
+
+
+@pytest.mark.e2e
+def test_three_sigints_during_tasks_no_traceback() -> None:
+    """3 次任务期 Ctrl+C 不出 runners.py:157 traceback。
+
+    回归网：旧版 asyncio.run 路径下，第 3 次必崩。新路径下应每次都干净取消。
+    """
+    proc = _start_driver(slow=True)
+    pre_stdout = b""
+    try:
+        pre_stdout = _wait_for_banner(proc)
+
+        for i in range(3):
+            # 起一个慢任务
+            assert proc.stdin is not None
+            proc.stdin.write(f"task-{i}\n".encode())
+            proc.stdin.flush()
+            # 等 task 真起来（renderer 可能没输出，靠固定 sleep 等到 sleep(2) 在跑）
+            time.sleep(0.5)
+            # 任务期发 SIGINT
+            os.kill(proc.pid, signal.SIGINT)
+            # 等 cancel 路径走完回到提示符
+            time.sleep(0.6)
+
+        # 第 4 次发 EOF 让 REPL 退
+        proc.stdin.close()
+        proc.stdin = None  # 让 communicate 跳过 flush（stdin 已关）
+        try:
+            rest_stdout_b, stderr_b = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            rest_stdout_b, stderr_b = proc.communicate()
+            raise AssertionError(
+                f"REPL did not exit within 5s after EOF; "
+                f"stdout={(pre_stdout + rest_stdout_b)!r}; stderr={stderr_b!r}"
+            )
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+    stdout = (pre_stdout + rest_stdout_b).decode("utf-8", errors="replace")
+    stderr = stderr_b.decode("utf-8", errors="replace")
+
+    assert "Traceback" not in stdout, (
+        f"unexpected Traceback in stdout:\n{stdout}"
+    )
+    assert "Traceback" not in stderr, (
+        f"unexpected Traceback in stderr:\n{stderr}"
+    )
+    assert "runners.py" not in stderr, (
+        f"asyncio runners.py leak in stderr:\n{stderr}"
+    )
+    assert proc.returncode in (0, -signal.SIGINT), (
+        f"unexpected returncode: {proc.returncode}"
+    )

@@ -45,9 +45,35 @@ class _NoOpApp:
         return None
 
 
+class _FakeSlowApp:
+    """astream_events 内 sleep 2s，模拟可被 cancel 的长任务。
+
+    其余 protocol 方法照抄 _NoOpApp。
+    """
+
+    async def astream_events(self, *_args, **_kwargs):
+        await asyncio.sleep(2)
+        # 让 generator 协议成立，永远到不了这里（任务期 Ctrl+C 会先 cancel）
+        if False:  # pragma: no cover
+            yield None
+
+    def get_state(self, *_args, **_kwargs):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(values={"messages": []})
+
+    def update_state(self, *_args, **_kwargs):
+        return None
+
+
 async def _main() -> None:
+    import os as _os
+
     console = Console()
-    app = _NoOpApp()
+    if _os.environ.get("AGENT_LG_DRIVER_SLOW") == "1":
+        app = _FakeSlowApp()
+    else:
+        app = _NoOpApp()
     repl = Repl(app=app, console=console, renderer_factory=default_renderer_factory(console))  # type: ignore[arg-type]
     await repl.run()
 
