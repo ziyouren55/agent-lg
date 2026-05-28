@@ -182,32 +182,6 @@ async def test_repl_handles_agent_error_with_friendly_panel(scripted_input: Any)
     assert "ConfigError" in text or "env missing" in text
 
 
-async def test_repl_ctrl_c_during_turn_cancels_and_returns_to_prompt(
-    scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """任务执行期 Ctrl+C：单击就够。打印"任务已取消"，回到提示符，REPL 不退出，
-    且**不进入空闲双击退出窗口**——任务取消是明确意图，不该被算作"想退出 CLI 的第一击"。
-    """
-    scripted_input(["q1", "/exit"])
-    app = _FakeApp()
-    repl, out = _make_repl(app)
-
-    call_count = {"n": 0}
-
-    async def fake_run_turn(prompt: str) -> None:
-        call_count["n"] += 1
-        if call_count["n"] == 1:
-            raise KeyboardInterrupt
-
-    monkeypatch.setattr(repl, "_run_turn", fake_run_turn)
-    await repl.run()  # 不应抛 SystemExit
-
-    text = out.getvalue()
-    assert "任务已取消" in text
-    # 取消任务不该进入双击窗口
-    assert repl._last_interrupt_at == 0.0
-
-
 async def test_repl_cancelled_error_during_turn_cancels_and_returns_to_prompt(
     scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -103,7 +103,7 @@ class Repl:
                     continue
                 try:
                     self._current_turn_task = asyncio.create_task(
-                        self._run_turn_safe(line),
+                        self._run_turn(line),
                         name="repl-turn",
                     )
                     await self._current_turn_task
@@ -156,21 +156,6 @@ class Repl:
                 title="意外错误",
                 border_style="red",
             ))
-
-    async def _run_turn_safe(self, prompt: str) -> None:
-        """create_task 的入口：把 _run_turn 内可能逃逸的 KeyboardInterrupt
-        转成 CancelledError。
-
-        Python 3.11 asyncio Task 内部裸抛 KI/SystemExit 会绕过 awaiter 的
-        except 直接终结整个 loop（runners.py:_run_once 的硬性行为）。真实
-        SIGINT 路径走的是 handler 的 t.cancel() → CancelledError，不会触
-        发本分支；这里只为单测里直接 `raise KeyboardInterrupt` 的人造场
-        景兜底。
-        """
-        try:
-            await self._run_turn(prompt)
-        except KeyboardInterrupt as e:
-            raise asyncio.CancelledError() from e
 
     def _handle_idle_interrupt(self) -> None:
         """空闲提示符按 Ctrl+C：双击窗口内退出，否则只提示。
