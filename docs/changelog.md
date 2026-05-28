@@ -1,5 +1,66 @@
 # 变更记录
 
+## [2026-05-28] Fix —— 用 prompt_toolkit 替换 input() 解决 Ctrl+C 卡线程根因
+
+### 修改
+- `src/agent_lg/cli/repl.py` —— `_read_line` 从 `await asyncio.to_thread(input, "> ")` 改为 `await self._session.prompt_async("> ")`；`Repl.__init__` 多一个 `self._session: PromptSession[str] = PromptSession()`（一个 REPL 实例一个 session，自动维护内存历史，按↑能调出本次会话之前的 prompt）。**`/clear` 不重置 session**——它只换 thread_id 与 renderer，不动输入历史
+- `src/agent_lg/cli/repl.py` —— 同一处 `_read_line` catch `asyncio.CancelledError` 并 `raise KeyboardInterrupt from e`：prompt_toolkit 的 Application 内部用 asyncio task，SIGINT 取消时 CancelledError 会逃逸出 `prompt_async`，统一翻译成 KI 让上层 `run()` 的 `except (EOFError, KeyboardInterrupt)` 走同一条干净退出路
+- `src/agent_lg/cli/repl.py` —— **删** `import readline`：行编辑现在由 prompt_toolkit 原生提供（按字符删、左右光标、↑↓ 历史），readline 是冗余
+- `src/agent_lg/cli/main.py` —— **删** `try/except KeyboardInterrupt → raise SystemExit(130)` 兜底。prompt_toolkit 不卡线程，`asyncio.run` 不会再二次抛 KI，main 不需要兜底
+- `tests/unit/cli/test_repl.py` —— `scripted_input` fixture 把 patch 目标从 `asyncio.to_thread` 切到 `PromptSession.prompt_async`（fake 函数签名带 `self`，因为 `prompt_async` 是实例方法）；13 条用此 fixture 的测试调用方完全不变。**删** `test_repl_module_imports_readline_for_input_line_editing`（契约不再适用）
+- `tests/unit/cli/test_main.py` —— **删** `test_main_translates_keyboard_interrupt_to_exit_130`（main 不再有 KI 兜底）
+- `pyproject.toml` —— 加依赖 `prompt-toolkit>=3.0`；加 pytest marker `e2e: end-to-end tests requiring subprocess / signals (default skipped, use --run-e2e to enable)`
+- `tests/conftest.py` —— 加 `pytest_addoption("--run-e2e")` + `pytest_collection_modifyitems` 默认跳过 `@pytest.mark.e2e`
+
+### 新增
+- `tests/e2e/_repl_driver.py` —— 最小 driver 子进程，构造 `_NoOpApp` stub 喂 `Repl`，让 prompt_toolkit 在 stdin 等输入。**无 langgraph 推理路径**，启动 < 1s
+- `tests/e2e/test_repl_sigint.py` —— `subprocess.Popen + start_new_session=True` 起独立 pgid，`select` 轮询 stdout 等到 banner 再发信号（避免 driver 还在 import 时就被打断），`os.kill(pid, SIGINT)` 发真信号。两条用例：
+  - `test_double_sigint_exits_cleanly_without_threading_traceback`：双 SIGINT 干净退出，stderr **不含** `"Exception ignored in <module 'threading'>"`——这就是旧版 `input + asyncio.to_thread` 路径在第 2 次 Ctrl+C 时的特征 traceback，本测试是它的回归网
+  - `test_sigint_during_idle_prompt_exits_zero_or_sigint_code`：单 SIGINT 空闲提示符 `returncode in (0, -SIGINT)`
+
+### 真链路（旧）
+```
+asyncio.to_thread(input, "> ")
+  └─ ThreadPoolExecutor 起工作线程跑 input()
+       └─ input() 阻塞在 read(2) 系统调用，不可 cancel
+
+[第 1 次 Ctrl+C]
+  └─ asyncio.run 清理时无法 join 输入线程
+  └─ runner 把 cancel 重新包成 KI 抛出
+  └─ main.py 的 except KI 接住转 SystemExit(130) → 进程 abort
+       （这是症状性修复——SystemExit 跳过优雅 shutdown 让人觉得"看上去正常退了"）
+
+[第 2 次 Ctrl+C]
+  └─ 进程已在 atexit / threading._shutdown 阶段
+  └─ KI 命中 t.join() → "Exception ignored in <module 'threading'>"
+```
+
+### 新链路
+```
+PromptSession.prompt_async("> ")
+  └─ 直接在事件循环里 add_reader(stdin)
+  └─ 无工作线程，SIGINT 路径干净
+
+[Ctrl+C]
+  └─ prompt_toolkit Application task 被 cancel → CancelledError 出 prompt_async
+  └─ _read_line catch 后 raise KeyboardInterrupt
+  └─ run() 的 except (EOFError, KeyboardInterrupt) 接住 → "bye" + return → 干净退出
+```
+
+### 验证
+- `uv run pytest -q` —— 51 passed, 2 skipped（日常 / CI 默认）
+- `uv run pytest --run-e2e -q` —— 53 passed（含真 SIGINT e2e）
+- 手测路径（用户跑）：
+  - 空闲提示符按 Ctrl+C → 立刻 bye，`echo $?` 是 0 或 130
+  - 跑工具时按一次 Ctrl+C → "任务已取消"黄字提示，REPL 不退出
+  - 跑工具时连按两次 Ctrl+C（< 1 秒）→ 红字 bye 退出
+  - 输入中文按 Backspace → 一次删一个完整字（验证 prompt_toolkit 接管那条线）
+  - ↑ 能调出上一条 prompt
+
+### 教训
+- 上一次的 main.py KI 兜底是**症状性修复**：SystemExit 让 Python 跳过优雅 shutdown，所以"看上去第一次 Ctrl+C 正常退出"，但根因（input 工作线程不可中断）一直在，第二次 Ctrl+C 立刻暴露成 `Exception ignored in threading`。要遵循 superpowers 纪律 "trace effects to root causes, don't patch symptoms"
+- 单测里 `monkeypatch raise KeyboardInterrupt` ≠ 真按 Ctrl+C。前者直接命中 `except KI`；后者走 `signal handler → loop.call_soon_threadsafe(task.cancel) → CancelledError`，再被 prompt_toolkit 内部包装。要真覆盖 Ctrl+C 路径，必须 subprocess + os.kill 发真信号
+
 ## [2026-05-28] Fix —— Ctrl+C 真实路径下 traceback 砸终端
 
 ### 修改
