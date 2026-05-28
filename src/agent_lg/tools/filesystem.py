@@ -16,6 +16,7 @@ from langchain_core.tools import tool
 from agent_lg.errors import ToolError
 
 _MAX_BYTES = 200_000
+_MAX_GLOB_RESULTS = 1000
 
 
 @tool
@@ -66,3 +67,48 @@ def write_file(path: str, content: str) -> str:
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8")
     return f"wrote {n} bytes to {path}"
+
+
+@tool
+def glob_search(pattern: str) -> str:
+    """按 glob pattern 在工作目录下查找文件，返回相对路径列表。
+
+    支持 *、**、?、[abc] 等 glob 元字符。pattern 默认不命中以 . 开头的
+    路径段（dotfile）；要找 .env 之类需在 pattern 里显式写出（如 ".env"
+    或 "**/.config/*"）。
+
+    Args:
+        pattern: 相对 cwd 的 glob pattern。不能含 ".." 或以 "/" 开头。
+
+    Returns:
+        换行连接的相对路径列表（POSIX 分隔）；空命中返回 "no matches"；
+        超过 1000 条截断并在末尾标注。
+    """
+    if pattern.startswith("/") or ".." in Path(pattern).parts:
+        raise ToolError(f"pattern must be cwd-relative, got: {pattern!r}")
+    cwd = Path.cwd().resolve()
+    # pathlib 3.11 的 glob("*") 会命中 dotfile，本工具契约是默认跳过；
+    # 仅当 pattern 字面包含以 "." 起头的段（如 ".env" / "**/.config/*"）时才放行。
+    allow_dotfiles = any(seg.startswith(".") for seg in Path(pattern).parts)
+    results: list[str] = []
+    truncated = False
+    for p in cwd.glob(pattern):
+        if not p.is_file():
+            continue
+        try:
+            if not p.resolve().is_relative_to(cwd):
+                continue
+        except OSError:
+            continue
+        rel = p.relative_to(cwd)
+        if not allow_dotfiles and any(seg.startswith(".") for seg in rel.parts):
+            continue
+        results.append(rel.as_posix())
+        if len(results) >= _MAX_GLOB_RESULTS:
+            truncated = True
+            break
+    if not results:
+        return "no matches"
+    if truncated:
+        results.append(f"... (truncated, showing first {_MAX_GLOB_RESULTS} matches)")
+    return "\n".join(results)

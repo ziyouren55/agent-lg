@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from agent_lg.errors import ToolError
-from agent_lg.tools.filesystem import read_file, write_file
+from agent_lg.tools.filesystem import glob_search, read_file, write_file
 
 
 def test_read_file_returns_text(tmp_path, monkeypatch):
@@ -141,3 +141,81 @@ def test_write_file_writes_unicode(tmp_path, monkeypatch):
     write_file.invoke({"path": "u.txt", "content": text})
 
     assert (tmp_path / "u.txt").read_text(encoding="utf-8") == text
+
+
+def test_glob_search_matches_simple_pattern(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.py").write_text("", encoding="utf-8")
+    (tmp_path / "b.py").write_text("", encoding="utf-8")
+    (tmp_path / "c.txt").write_text("", encoding="utf-8")
+
+    result = glob_search.invoke({"pattern": "*.py"})
+
+    lines = set(result.splitlines())
+    assert lines == {"a.py", "b.py"}
+
+
+def test_glob_search_recursive_pattern(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "top.md").write_text("", encoding="utf-8")
+    nested = tmp_path / "docs" / "deep"
+    nested.mkdir(parents=True)
+    (nested / "deep.md").write_text("", encoding="utf-8")
+
+    result = glob_search.invoke({"pattern": "**/*.md"})
+
+    lines = set(result.splitlines())
+    assert "top.md" in lines
+    assert "docs/deep/deep.md" in lines
+
+
+def test_glob_search_skips_dotfiles_by_default(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    (tmp_path / "a.py").write_text("", encoding="utf-8")
+
+    result = glob_search.invoke({"pattern": "*"})
+
+    lines = set(result.splitlines())
+    assert lines == {"a.py"}
+
+
+def test_glob_search_includes_dotfiles_when_explicit(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    (tmp_path / "a.py").write_text("", encoding="utf-8")
+
+    result = glob_search.invoke({"pattern": ".env"})
+
+    assert result.strip() == ".env"
+
+
+def test_glob_search_returns_no_matches_on_empty(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    result = glob_search.invoke({"pattern": "*.nonexistent"})
+
+    assert result == "no matches"
+
+
+def test_glob_search_truncates_at_limit(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for i in range(1001):
+        (tmp_path / f"f{i:04d}.dat").write_text("", encoding="utf-8")
+
+    result = glob_search.invoke({"pattern": "*.dat"})
+
+    lines = result.splitlines()
+    # 1000 条命中 + 1 条截断标注
+    assert len(lines) == 1001
+    assert lines[-1] == "... (truncated, showing first 1000 matches)"
+
+
+@pytest.mark.parametrize("bad", ["/etc/*", "../**/*"])
+def test_glob_search_rejects_absolute_or_dotdot_pattern(tmp_path, monkeypatch, bad):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ToolError) as exc:
+        glob_search.invoke({"pattern": bad})
+
+    assert "must be cwd-relative" in str(exc.value)
