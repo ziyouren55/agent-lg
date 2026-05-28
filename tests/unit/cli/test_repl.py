@@ -182,10 +182,12 @@ async def test_repl_handles_agent_error_with_friendly_panel(scripted_input: Any)
     assert "ConfigError" in text or "env missing" in text
 
 
-async def test_repl_first_ctrl_c_during_turn_shows_hint(
+async def test_repl_ctrl_c_during_turn_cancels_and_returns_to_prompt(
     scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """单次 Ctrl+C 在 _run_turn 中：should 触发 _handle_interrupt 提示但不退出。"""
+    """任务执行期 Ctrl+C：单击就够。打印"任务已取消"，回到提示符，REPL 不退出，
+    且**不进入空闲双击退出窗口**——任务取消是明确意图，不该被算作"想退出 CLI 的第一击"。
+    """
     scripted_input(["q1", "/exit"])
     app = _FakeApp()
     repl, out = _make_repl(app)
@@ -201,10 +203,12 @@ async def test_repl_first_ctrl_c_during_turn_shows_hint(
     await repl.run()  # 不应抛 SystemExit
 
     text = out.getvalue()
-    assert "再按一次" in text or "Ctrl+C" in text
+    assert "任务已取消" in text
+    # 取消任务不该进入双击窗口
+    assert repl._last_interrupt_at == 0.0
 
 
-async def test_repl_first_cancelled_error_during_turn_shows_hint(
+async def test_repl_cancelled_error_during_turn_cancels_and_returns_to_prompt(
     scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """asyncio.run 下 SIGINT 到协程是 CancelledError 而非 KI。
@@ -229,27 +233,44 @@ async def test_repl_first_cancelled_error_during_turn_shows_hint(
     await repl.run()  # 不应抛 CancelledError、不应抛 SystemExit
 
     text = out.getvalue()
-    assert "再按一次" in text or "Ctrl+C" in text
+    assert "任务已取消" in text
 
 
-async def test_repl_double_ctrl_c_within_window_exits() -> None:
-    """1 秒内连按两次 Ctrl+C：第二次抛 SystemExit。"""
-    repl, _ = _make_repl(_FakeApp())
-    repl._handle_interrupt()  # 第一次：记录时间戳
+async def test_repl_idle_first_ctrl_c_does_not_exit(
+    scripted_input: Any,
+) -> None:
+    """空闲提示符单击 Ctrl+C：不退出，只提示"再按一次退出"。
+
+    防误触：单次手抖 Ctrl+C 不应让用户丢掉 REPL 会话与跨轮记忆。
+    """
+    scripted_input([KeyboardInterrupt(), "/exit"])
+    repl, out = _make_repl(_FakeApp())
+    await repl.run()  # 不应抛 SystemExit
+    text = out.getvalue()
+    assert "再按一次" in text
+
+
+async def test_repl_idle_double_ctrl_c_within_window_exits(
+    scripted_input: Any,
+) -> None:
+    """空闲提示符 1 秒内连按两次 Ctrl+C：退出。"""
+    scripted_input([KeyboardInterrupt(), KeyboardInterrupt()])
+    repl, out = _make_repl(_FakeApp())
     with pytest.raises(SystemExit):
-        repl._handle_interrupt()  # 第二次（立即）：退出
+        await repl.run()
+    assert "bye" in out.getvalue()
 
 
-async def test_repl_double_ctrl_c_outside_window_does_not_exit() -> None:
-    """两次 Ctrl+C 间隔超过窗口：仍只提示。"""
+async def test_repl_idle_double_ctrl_c_outside_window_does_not_exit() -> None:
+    """空闲提示符两次 Ctrl+C 间隔超过窗口：仍只提示，不退出。"""
     from agent_lg.cli import repl as repl_mod
 
     repl, _ = _make_repl(_FakeApp())
-    repl._handle_interrupt()
+    repl._handle_idle_interrupt()
     repl._last_interrupt_at = time.monotonic() - (
         repl_mod.DOUBLE_INTERRUPT_WINDOW_SEC + 0.5
     )
-    repl._handle_interrupt()  # 不应抛 SystemExit
+    repl._handle_idle_interrupt()  # 不应抛 SystemExit
 
 
 async def test_repl_cancel_appends_synthetic_tool_message_for_unpaired_calls() -> None:

@@ -1,8 +1,13 @@
 # src/agent_lg/cli/repl.py
 """REPL 模式：跨轮记忆走 LangGraph InMemorySaver + thread_id (UUID)。
 
-Ctrl+C 处理：单击取消当前轮（合成 [CANCELLED] ToolMessage 修圆 graph
-状态），1 秒内再按一次退出 REPL；空闲提示符按 Ctrl+C 直接退出。
+Ctrl+C 处理：
+- 任务执行期：单击取消任务回到提示符（合成 [CANCELLED] ToolMessage 修圆
+  graph 状态），不进入双击退出窗口——用户在跑任务时按 Ctrl+C 是明确的
+  "取消任务"意图，不该把它算作"想退出 CLI 的第一击"
+- 空闲提示符：1 秒内连按两次才退出 CLI；单击只提示。这样防误触，避免
+  单次手抖丢掉 REPL 会话与跨轮记忆
+- Ctrl+D：直接 bye（显式 EOF，无误触风险）
 
 行编辑与输入：用 `prompt_toolkit.PromptSession.prompt_async` 替代
 `asyncio.to_thread(input, ...)`。prompt_toolkit 直接在事件循环里读
@@ -63,9 +68,15 @@ class Repl:
         while True:
             try:
                 line = await self._read_line()
-            except (EOFError, KeyboardInterrupt):
+            except EOFError:
+                # Ctrl+D：显式 EOF，直接 bye（无误触风险）
                 self.console.print("\nbye")
                 return
+            except KeyboardInterrupt:
+                # 空闲提示符按 Ctrl+C：避免误触，走双击窗口才真退出，
+                # 第一次只提示
+                self._handle_idle_interrupt()
+                continue
             if not line.strip():
                 continue
             if line.startswith("/"):
@@ -75,17 +86,22 @@ class Repl:
                 continue
             try:
                 await self._run_turn(line)
+                # 一轮正常跑完，清空空闲提示符的双击窗口（用户明显在用）
+                self._last_interrupt_at = 0.0
             except (KeyboardInterrupt, asyncio.CancelledError):
-                # SIGINT 在 asyncio.run 下到协程是 CancelledError，不是 KI。
-                # 旧版只接 KI，导致 Ctrl+C 时 cancel 直冲 asyncio.run，把 traceback
-                # 打印到终端。两种都接才覆盖真实路径。
+                # 任务执行期 Ctrl+C：单击就够，取消任务回到提示符。
+                # SIGINT 在 asyncio.run 下到协程是 CancelledError，不是 KI；
+                # 两种都接才覆盖真实路径。
                 try:
                     self._cancel_current_turn()
                 except Exception as e:
                     self.console.print(
                         f"[yellow]（清理状态时出错：{type(e).__name__}: {e}）[/yellow]"
                     )
-                self._handle_interrupt()
+                self.console.print("[yellow]任务已取消。[/yellow]")
+                # 不进双击窗口：用户在跑任务时按 Ctrl+C 是明确的"取消任务"
+                # 意图，不该把它算作"想退出 CLI 的第一击"
+                self._last_interrupt_at = 0.0
 
     async def _read_line(self) -> str:
         # prompt_toolkit 在 SIGINT 抛 KeyboardInterrupt、EOF 抛 EOFError，
@@ -103,7 +119,6 @@ class Repl:
             await self.renderer.render(
                 self.app.astream_events(inputs, config=self.config, version="v2")
             )
-            self._last_interrupt_at = 0.0
         except AgentError as exc:
             self.console.print(Panel(
                 f"{type(exc).__name__}: {exc}",
@@ -117,14 +132,20 @@ class Repl:
                 border_style="red",
             ))
 
-    def _handle_interrupt(self) -> None:
+    def _handle_idle_interrupt(self) -> None:
+        """空闲提示符按 Ctrl+C：双击窗口内退出，否则只提示。
+
+        防误触：单次 Ctrl+C 不应让用户丢掉 REPL 会话和跨轮记忆。
+        """
         now = time.monotonic()
         if self._last_interrupt_at != 0.0 and (now - self._last_interrupt_at) < DOUBLE_INTERRUPT_WINDOW_SEC:
             self.console.print("[bold red]bye[/bold red]")
-            self._last_interrupt_at = 0.0  # 干净退出，避免被外层 catch 时残留
+            self._last_interrupt_at = 0.0
             raise SystemExit(0)
         self._last_interrupt_at = now
-        self.console.print("[yellow]任务已取消。再按一次 Ctrl+C 退出。[/yellow]")
+        self.console.print(
+            "[yellow]再按一次 Ctrl+C 退出（或输入 /exit）。[/yellow]"
+        )
 
     # Task 9 接手：合成 ToolMessage 修圆 graph 状态
     def _cancel_current_turn(self) -> None:
@@ -171,7 +192,7 @@ class Repl:
     def _print_banner(self) -> None:
         self.console.print(
             "[bold]agent-lg REPL[/bold]  "
-            "(输入 /help 看命令；Ctrl+C 取消任务，连按两次退出)"
+            "(输入 /help 看命令；任务执行中 Ctrl+C 取消，空闲时连按两次 Ctrl+C 退出)"
         )
 
 

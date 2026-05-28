@@ -1,5 +1,31 @@
 # 变更记录
 
+## [2026-05-28] UX —— Ctrl+C 语义反转：任务期单击取消，空闲双击才退出
+
+### 修改
+- `src/agent_lg/cli/repl.py` —— `run()` 把 `_read_line` 抛 `KeyboardInterrupt` 单独 catch，走新方法 `_handle_idle_interrupt`：双击窗口（1 秒）内退出，单击只提示"再按一次 Ctrl+C 退出"。`EOFError`（Ctrl+D）保持单击直接 bye 不变（显式 EOF 无误触风险）
+- `src/agent_lg/cli/repl.py` —— 任务执行期 `(KeyboardInterrupt, asyncio.CancelledError)` 的 except 改成"打印'任务已取消'后清零 `_last_interrupt_at`"——任务取消是明确意图，不该把它算作"想退出 CLI 的第一击"。删掉旧的"再按一次 Ctrl+C 退出"提示
+- `src/agent_lg/cli/repl.py` —— 旧 `_handle_interrupt` 改名为 `_handle_idle_interrupt`，专责空闲提示符防误触。banner 文字与模块 docstring 同步改写
+- `tests/unit/cli/test_repl.py` —— 旧 `test_repl_first_ctrl_c_during_turn_shows_hint` / `test_repl_first_cancelled_error_during_turn_shows_hint` 重写：断言文本改为"任务已取消"且 `_last_interrupt_at == 0.0`；旧 `test_repl_double_ctrl_c_within_window_exits` / `_outside_window_does_not_exit` 改名加 `idle_` 前缀，走 `_handle_idle_interrupt`；新增 `test_repl_idle_first_ctrl_c_does_not_exit` 验证空闲单击不退出
+- `tests/e2e/test_repl_sigint.py` —— 旧 `test_sigint_during_idle_prompt_exits_zero_or_sigint_code` 改写为 `test_sigint_during_idle_prompt_does_not_exit_on_single_press`：发一次 SIGINT 后断言 `proc.poll() is None`（进程还活着）+ stdout 含"再按一次"。收尾用 `wait` 而非 `communicate`（关 stdin 后 communicate 会 flush → ValueError）
+
+### 动机
+原来"任务期双击退出 / 空闲单击退出"的语义反着：**误触代价不对称**。空闲单击直接退出 → 一次手抖丢掉整个 REPL 会话和跨轮记忆，代价大；任务期单击只是取消任务、不会丢会话，代价小。新语义对齐 ipython / python REPL 的常用体验：单次 Ctrl+C 取消当前事，连按两次才能离开。
+
+### 行为对比
+
+| 场景 | 旧 | 新 |
+|---|---|---|
+| 跑工具时按 1 次 Ctrl+C | "任务已取消。再按一次 Ctrl+C 退出。" + 进入双击窗口 | "任务已取消。" + 回提示符（不进窗口） |
+| 跑工具时连按 2 次（< 1s） | bye 退出 | （任务已取消后 1s 内）空闲提示符按 Ctrl+C 触发"再按一次"提示，再按才 bye |
+| 空闲提示符按 1 次 Ctrl+C | bye 直接退出 | "再按一次 Ctrl+C 退出。"（不退） |
+| 空闲提示符连按 2 次（< 1s） | （第一次已退）—— | bye 退出 |
+| Ctrl+D（任意时刻） | bye | bye（不变） |
+
+### 验证
+- `uv run pytest -q` —— 52 passed, 2 skipped（unit 比上一版多 1 条新增测试）
+- `uv run pytest --run-e2e -q` —— 54 passed
+
 ## [2026-05-28] Fix —— 用 prompt_toolkit 替换 input() 解决 Ctrl+C 卡线程根因
 
 ### 修改

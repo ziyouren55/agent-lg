@@ -108,21 +108,44 @@ def test_double_sigint_exits_cleanly_without_threading_traceback() -> None:
 
 
 @pytest.mark.e2e
-def test_sigint_during_idle_prompt_exits_zero_or_sigint_code() -> None:
-    """空闲提示符按一次 Ctrl+C：returncode 是 0（run() return）或 -SIGINT。"""
-    proc = _start_driver()
-    try:
-        _wait_for_banner(proc)
-        os.kill(proc.pid, signal.SIGINT)
-        stdout_b, stderr_b = proc.communicate(timeout=5)
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.communicate(timeout=2)
+def test_sigint_during_idle_prompt_does_not_exit_on_single_press() -> None:
+    """空闲提示符按一次 Ctrl+C：**不退出**，只提示"再按一次"。
 
-    # 0 = run() 正常 return；-SIGINT = 进程被信号本身终结（也可接受）
-    assert proc.returncode in (0, -signal.SIGINT), (
-        f"非预期 returncode={proc.returncode}\n"
-        f"stdout:\n{stdout_b.decode('utf-8', errors='replace')}\n"
-        f"stderr:\n{stderr_b.decode('utf-8', errors='replace')}"
-    )
+    防误触语义：单次手抖 Ctrl+C 不应让用户丢掉 REPL 会话与跨轮记忆。
+    """
+    proc = _start_driver()
+    pre_stdout = b""
+    try:
+        pre_stdout = _wait_for_banner(proc)
+        os.kill(proc.pid, signal.SIGINT)
+        # 给 REPL 一点时间打印提示
+        time.sleep(0.5)
+        # 关键断言：进程必须还活着（poll() 返回 None）
+        assert proc.poll() is None, (
+            f"单次 Ctrl+C 不应退出 REPL，但进程已退 (rc={proc.returncode})"
+        )
+        # 再读一波 stdout 看提示
+        fd = proc.stdout.fileno()  # type: ignore[union-attr]
+        os.set_blocking(fd, False)
+        try:
+            extra = os.read(fd, 4096) or b""
+        except BlockingIOError:
+            extra = b""
+        os.set_blocking(fd, True)
+        text = (pre_stdout + extra).decode("utf-8", errors="replace")
+        assert "再按一次" in text, (
+            f"应看到'再按一次'提示。\nstdout:\n{text}"
+        )
+    finally:
+        # 收尾：关 stdin 让 prompt_async 拿到 EOF 走干净退出。
+        # 此时不能再用 communicate（它会 flush 已关 stdin → ValueError），
+        # 直接 wait 收死。
+        try:
+            proc.stdin.close()  # type: ignore[union-attr]
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2)
