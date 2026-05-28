@@ -20,6 +20,14 @@ uv run python examples/hello_graph.py
 
 如果 `hello_graph.py` 打印出模型回复，说明环境就绪。
 
+## 平台支持
+
+- **macOS / Linux**：一等公民，全部功能（含 REPL 跨轮 Ctrl+C 取消）经过测试
+- **Windows**：oneshot 模式（`agent-lg "prompt..."`）可用；REPL 模式未经测试
+  - 推荐：通过 WSL 使用，效果等同 Linux
+  - 直接 Windows 启动 REPL 仍可工作，但任务期反复 Ctrl+C 可能出 traceback
+- **WSL**：等同 Linux，无任何限制
+
 ## 目录结构
 
 ```
