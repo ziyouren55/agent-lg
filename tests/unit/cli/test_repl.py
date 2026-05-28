@@ -328,3 +328,27 @@ async def test_repl_cancel_noop_when_last_is_not_ai_with_tool_calls() -> None:
     repl._cancel_current_turn()
 
     assert fake_app.update_calls == []
+
+
+def test_install_sigint_guard_windows_stub_warns(monkeypatch):
+    """Windows 平台走 stub，打 RuntimeWarning 且返回 no-op (reinstall, cleanup)。"""
+    import warnings
+    from agent_lg.cli.repl import _install_sigint_guard
+
+    monkeypatch.setattr("sys.platform", "win32")
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        reinstall, cleanup = _install_sigint_guard(
+            loop=None,  # stub 不用
+            get_current_task=lambda: None,
+        )
+
+    assert any(
+        issubclass(w.category, RuntimeWarning) and "REPL" in str(w.message)
+        for w in caught
+    ), f"expected RuntimeWarning about REPL, got: {[str(w.message) for w in caught]}"
+
+    # 调用应不抛
+    reinstall()
+    cleanup()

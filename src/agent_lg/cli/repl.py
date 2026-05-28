@@ -19,7 +19,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
+import signal
+import sys
 import time
+from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
 
@@ -194,6 +198,103 @@ class Repl:
             "[bold]agent-lg REPL[/bold]  "
             "(输入 /help 看命令；任务执行中 Ctrl+C 取消，空闲时连按两次 Ctrl+C 退出)"
         )
+
+
+SigintGuard = tuple[Callable[[], None], Callable[[], None]]
+"""SIGINT 哨兵句柄：(reinstall, cleanup)。
+
+- reinstall(): 每次 prompt_async 退出后调，重装 signal.signal + set_wakeup_fd。
+  prompt_toolkit 在 prompt_async 期间会 push 自己的 SIGINT handler 并在退出时
+  pop——但它 pop 时不会还原 wakeup_fd 链，必须我们自己在 prompt 退出后重装一遍。
+- cleanup(): 退出 REPL 时调，restore 旧 handler/旧 wakeup_fd、关 pipe。
+"""
+
+
+def _install_sigint_guard(
+    loop: asyncio.AbstractEventLoop | None,
+    get_current_task: Callable[[], asyncio.Task[Any] | None],
+) -> SigintGuard:
+    """装 SIGINT 哨兵。Windows 走 stub（警告 + no-op），Unix 走真实现。"""
+    if sys.platform == "win32":
+        return _install_sigint_guard_windows_stub()
+    assert loop is not None, "unix path requires a running loop"
+    return _install_sigint_guard_unix(loop, get_current_task)
+
+
+def _install_sigint_guard_unix(
+    loop: asyncio.AbstractEventLoop,
+    get_current_task: Callable[[], asyncio.Task[Any] | None],
+) -> SigintGuard:
+    """Unix 实现：signal.signal + set_wakeup_fd + loop.add_reader 三件套。
+
+    与 loop.add_signal_handler 不同，signal.signal 与 prompt_toolkit 在同一层
+    API 共享资源——prompt_toolkit 进 prompt push 自己的 handler，退出时 restore
+    我们装的；任务期我们的 handler 在岗，把 cancel 派给当前 turn task。
+    """
+    rfd, wfd = os.pipe()
+    os.set_blocking(rfd, False)
+    os.set_blocking(wfd, False)
+
+    old_handler = signal.getsignal(signal.SIGINT)
+    old_wakeup_fd = signal.set_wakeup_fd(wfd)
+
+    def handler(_signum: int, _frame: Any) -> None:
+        t = get_current_task()
+        if t is not None and not t.done():
+            loop.call_soon_threadsafe(t.cancel)
+
+    def reinstall() -> None:
+        signal.signal(signal.SIGINT, handler)
+        signal.set_wakeup_fd(wfd)
+
+    reinstall()
+
+    def drain(fd: int) -> None:
+        try:
+            os.read(fd, 4096)
+        except BlockingIOError:
+            pass
+
+    loop.add_reader(rfd, drain, rfd)
+
+    def cleanup() -> None:
+        try:
+            loop.remove_reader(rfd)
+        except Exception:
+            pass
+        try:
+            signal.set_wakeup_fd(old_wakeup_fd)
+        except (ValueError, OSError):
+            pass
+        try:
+            signal.signal(signal.SIGINT, old_handler)
+        except (TypeError, ValueError):
+            pass
+        for fd in (rfd, wfd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    return reinstall, cleanup
+
+
+def _install_sigint_guard_windows_stub() -> SigintGuard:
+    """Windows stub：打 RuntimeWarning 不装。
+
+    真支持需要 socket.socketpair() 替 pipe、SelectorEventLoop 替 ProactorEventLoop、
+    并重新验证 prompt_toolkit Windows 后端的 SIGINT 接管行为。属独立课题。
+    """
+    import warnings
+
+    warnings.warn(
+        "agent-lg REPL 的 SIGINT 守护当前仅在 Unix（macOS / Linux）下完整可用。"
+        "已知限制：任务期反复 Ctrl+C 可能触发 asyncio 内部累加并出 traceback。"
+        "建议使用 WSL 或单次模式。",
+        RuntimeWarning,
+        stacklevel=3,
+    )
+    return (lambda: None), (lambda: None)
 
 
 async def run_repl(args: argparse.Namespace) -> None:
