@@ -30,7 +30,7 @@
 
 ## Backlog
 
-- [ ] 取消机制最终方案（见 `mydocs/architecture.md` § 横切关注点）
+- [ ] 取消机制最终方案（见 `mydocs/architecture.md` § 横切关注点）—— SIGINT 路径已收口，参 changelog 2026-05-28 Fix；剩余 work 归 langgraph 节点级 cancel
 - [ ] Logger 选型（stdlib `logging` / structlog / rich.console）
 - [ ] 配置加载策略 —— env 与 pyproject 的合并方式
 - [ ] UX：用户回车后到 LLM 第一个 panel 之间没有"收到"提示，体感像卡死。候选方向：进 LLM 前先 `console.print("[dim]思考中…[/dim]")` 一行兜底；或用 rich `Live` 起 spinner 至第一个事件到达。取消后再发问的"消化 [CANCELLED] ToolMessage"延迟也属于这同一类问题

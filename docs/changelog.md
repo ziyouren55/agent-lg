@@ -1,5 +1,41 @@
 # 变更记录
 
+## [2026-05-28] Fix —— SIGINT 守护：根治第 3 次任务期 Ctrl+C 必崩
+
+### 修改
+- `src/agent_lg/cli/main.py` —— `asyncio.run` 换 `_run_async`：自起 `new_event_loop` + `loop.run_until_complete`，finally 段先 cancel + gather pending task 再 close。**绕开 `asyncio.run` 的 `Runner._on_sigint`**——后者 `_interrupt_count` 第 2 次起从 signal handler 栈帧抛 `KeyboardInterrupt`，协程层 try/except 接不住、整 Runner 生命周期累加无重置 API，与 REPL "消化 Ctrl+C 继续运行"语义根本冲突
+- `src/agent_lg/cli/main.py` —— `main()` 顶部 Windows 警告：未经测试，建议 WSL 或 oneshot
+- `src/agent_lg/cli/repl.py` —— 新增 `_install_sigint_guard*`：Unix 走 `signal.signal` + `signal.set_wakeup_fd` + `loop.add_reader` 三件套（**不是** `loop.add_signal_handler`，后者与 prompt_toolkit `prompt_async` 不能共存——已实证否决）；返回 `(reinstall, cleanup)` 二元组
+- `src/agent_lg/cli/repl.py` —— `Repl.__init__` 加 `_current_turn_task` 字段；`Repl.run()` 装哨兵、每个 turn 单独 `create_task`、handler 通过 closure 只 cancel 当前 turn；`prompt_async` 三种退出路径（EOFError 除外）后都 `reinstall()` —— prompt_toolkit pop 不还原 wakeup_fd 链，必须自己重装；finally 段 `cleanup()` restore 旧 handler/wakeup_fd、关 pipe
+- `src/agent_lg/cli/repl.py` —— hotfix：handler 在没活 turn task 时回退到 `signal.default_int_handler` 抛 KI。原版只 `t.cancel()`，空闲态 `current_turn_task is None` → no-op，单击 Ctrl+C 被吞，"再按一次"提示与双击退出全部失效。e2e `test_sigint_during_idle_prompt_does_not_exit_on_single_press` 在子进程 pipe 模式下复现命中
+- `src/agent_lg/cli/repl.py` —— Windows stub `_install_sigint_guard_windows_stub`：`RuntimeWarning` + no-op (reinstall, cleanup)。真支持需 `socket.socketpair` + `SelectorEventLoop` + 重新评估 prompt_toolkit Windows 后端，预计 ~16-24h，作为独立课题
+- `tests/unit/cli/test_repl.py` —— 3 条新增：windows stub warns / install + cleanup 调用次数 / reinstall 在每次 prompt 退出后被调
+- `tests/e2e/_repl_driver.py` —— 加 `_FakeSlowApp` 模式，env var `AGENT_LG_DRIVER_SLOW=1` 切换
+- `tests/e2e/test_repl_sigint.py` —— `test_three_sigints_during_tasks_no_traceback`：subprocess + `start_new_session=True` 独立 pgid + 真 SIGINT × 3，断言 stdout/stderr 不含 `Traceback` / `runners.py`
+- `README.md` —— 加"平台支持"段：macOS/Linux 一等公民、Windows REPL 未经测试建议 WSL
+
+### 关键设计
+- **handler 不直接 raise（任务期）**：`signal.signal` handler 内调 `loop.call_soon_threadsafe(t.cancel)` 把 cancel 派给 loop。raise 路径会从信号栈帧抛、绕过协程 try/except，是旧版 `asyncio.run` 第 3 次必崩的同款病灶
+- **handler 在空闲态必须 raise**：当前没 turn task 可 cancel 时，handler 必须抛 KI（调 `signal.default_int_handler`），让 `_read_line` 的 `except KeyboardInterrupt` 走双击窗口；否则 SIGINT 在空闲态变 no-op。这是初版漏掉的边角，e2e 才捞出来
+- **wakeup_fd 是 select 唤醒的唯一路径**：Python signal handler 在 select 阻塞时不会被 dispatch，必须靠 `set_wakeup_fd` 写一字节让 selector 醒；`loop.add_reader(rfd, drain)` 注册成 read-ready 让 loop 走一次循环、把 cancel 派出去
+- **每次 prompt 后 reinstall 是关键补丁**：prompt_toolkit `prompt_async` push/pop 自己的 SIGINT handler，pop 时不还原 wakeup_fd 链——这是 S1（loop.add_signal_handler）失败的根因。S1' 用 signal.signal 在同一层 API 共存，但仍要每次 prompt 退出后重装，否则下一次任务期 SIGINT 走的是 prompt_toolkit 残留链
+- **per-turn create_task**：handler 只 cancel `self._current_turn_task`，不动 prompt_toolkit Application 的 task。逐 turn 替换字段不需要重装 handler，因为 closure 读的是属性当前值
+- **不动既有逻辑**：双击退出窗口、`_run_turn` try/except、`_handle_idle_interrupt`、`_cancel_current_turn`（合成 `[CANCELLED]` ToolMessage）全部保留
+
+### 验证
+- `uv run pytest -q` —— 69 单测全过（含 3 条新增）
+- `uv run pytest --run-e2e -q` —— 72 测全过（含 3 个 SIGINT e2e）
+
+### 教训
+- `asyncio.run` 是为"一次性脚本"设计的，不适合"长生命周期 + 反复中断不退出"的 REPL 场景。`_interrupt_count` 在 Runner 生命周期累加且无公开重置 API，与 REPL 设计契约根本冲突
+- `loop.add_signal_handler` 与 prompt_toolkit `prompt_async` 不能共存：prompt_toolkit push/pop 抹掉 loop 的 wakeup_fd 链，loop callback 永不被调度。这是栈级别的事实约束，不是版本 bug
+- handler 内**任务期**禁止 raise：必须只 `call_soon_threadsafe`，让 cancel 在协程 await 点抛 `CancelledError` 而不是从信号栈帧抛 KI
+- 但**空闲态**反过来：必须 raise 才能让 `_read_line` 的 KI 路径接管，否则 SIGINT 被吞。两态分开是初版漏点
+
+### 关联文档
+- 设计文档：`mydocs/specs/2026-05-28-sigint-guard-design.md`
+- 施工计划：`mydocs/plans/2026-05-28-sigint-guard-plan.md`
+
 ## [2026-05-28] Tools —— 加 write_file 与 glob_search 凑齐"读改找"闭环
 
 ### 新增
