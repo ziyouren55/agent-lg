@@ -2,7 +2,7 @@
 """REPL 行为测试。
 
 策略：用 _FakeApp + _FakeRenderer 替代真 graph 与渲染器；用一个 _ScriptedInputs
-fixture 把 asyncio.to_thread(input, ...) 替换成"按预设序列吐 lines"。
+fixture 把 PromptSession.prompt_async 替换成"按预设序列吐 lines"。
 不测 Rich 字符级渲染。
 """
 
@@ -86,15 +86,17 @@ def _make_repl(app: _FakeApp, renderer_factory: Any | None = None) -> tuple[Repl
 
 @pytest.fixture
 def scripted_input(monkeypatch: pytest.MonkeyPatch):
-    """把 asyncio.to_thread(input, ...) 替换成按预设序列吐 lines。
+    """把 PromptSession.prompt_async 替换成按预设序列吐 lines。
     用法：scripted_input(["line1", "line2", EOFError()])
+
+    注意：patch 的是 PromptSession.prompt_async 这个 unbound method。
+    fake 函数签名带 self，因为 prompt_async 是实例方法。
     """
-    import agent_lg.cli.repl as repl_mod
 
     def install(seq: list[Any]) -> None:
         it = iter(seq)
 
-        async def fake_to_thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        async def fake_prompt_async(self: Any, *args: Any, **kwargs: Any) -> Any:
             try:
                 v = next(it)
             except StopIteration as e:
@@ -103,7 +105,10 @@ def scripted_input(monkeypatch: pytest.MonkeyPatch):
                 raise v
             return v
 
-        monkeypatch.setattr(repl_mod.asyncio, "to_thread", fake_to_thread)
+        monkeypatch.setattr(
+            "prompt_toolkit.PromptSession.prompt_async",
+            fake_prompt_async,
+        )
 
     return install
 
@@ -302,32 +307,3 @@ async def test_repl_cancel_noop_when_last_is_not_ai_with_tool_calls() -> None:
     repl._cancel_current_turn()
 
     assert fake_app.update_calls == []
-
-
-def test_repl_module_imports_readline_for_input_line_editing() -> None:
-    """repl 模块必须 import readline，让 input() 走行编辑。
-
-    没 import 时 input() 退格按字节删，中文字（UTF-8 3 字节）会"半删"
-    残留空格。这个契约测试不验终端行为本身（单测做不到），只确保未来
-    有人删 import 时立刻挂掉。
-
-    用 AST 而非 sys.modules 检查：sys.modules 受其他测试 / 传递依赖污染，
-    没法反映"repl.py 自己有没有 import"这件事。
-    """
-    import ast
-    from pathlib import Path
-
-    import agent_lg.cli.repl as repl_mod
-
-    source = Path(repl_mod.__file__).read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    imported = {
-        alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Import)
-        for alias in node.names
-    }
-    assert "readline" in imported, (
-        "agent_lg.cli.repl 必须直接 `import readline`，否则 input() 在中文"
-        "输入下退格会按字节而非按字符删除（残留空格）"
-    )

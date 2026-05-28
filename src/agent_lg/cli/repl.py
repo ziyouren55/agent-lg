@@ -4,15 +4,16 @@
 Ctrl+C 处理：单击取消当前轮（合成 [CANCELLED] ToolMessage 修圆 graph
 状态），1 秒内再按一次退出 REPL；空闲提示符按 Ctrl+C 直接退出。
 
-行编辑：模块顶部 `import readline` 让 `input()` 走 readline / libedit，
-中文按字符删、方向键、↑↓ 历史都正常工作（不 import 时退格按字节走，
-中文字会"半删"残留空格）。"""
+行编辑与输入：用 `prompt_toolkit.PromptSession.prompt_async` 替代
+`asyncio.to_thread(input, ...)`。prompt_toolkit 直接在事件循环里读
+stdin，**不起工作线程**——彻底消除"input 工作线程卡 read(2) 导致 SIGINT
+后 asyncio.run 无法 join、第二次 Ctrl+C 砸 threading 模块"的问题。
+顺带免费拿到：中文按字符删、左右光标、↑↓ 内存历史。"""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import readline  # noqa: F401  启用 input() 的行编辑（按字符删、方向键、历史）
 import time
 from typing import Any
 from uuid import uuid4
@@ -21,6 +22,7 @@ from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
+from prompt_toolkit import PromptSession
 from rich.console import Console
 from rich.panel import Panel
 
@@ -47,6 +49,10 @@ class Repl:
         self.renderer: Renderer = renderer_factory()
         self.thread_id = uuid4().hex
         self._last_interrupt_at = 0.0
+        # 一个 REPL 实例一个 session，自动维护内存历史（用户在本次会话里
+        # 按↑能调出之前的 prompt）。/clear 不重置 session：它只换 thread_id
+        # 与 renderer，不动输入历史——用户要复用之前的 prompt 字面量。
+        self._session: PromptSession[str] = PromptSession()
 
     @property
     def config(self) -> dict[str, Any]:
@@ -82,7 +88,9 @@ class Repl:
                 self._handle_interrupt()
 
     async def _read_line(self) -> str:
-        return await asyncio.to_thread(input, "> ")
+        # prompt_toolkit 在 SIGINT 抛 KeyboardInterrupt、EOF 抛 EOFError，
+        # 与 input() 一致；上层 run() 的 except 不需要改。
+        return await self._session.prompt_async("> ")
 
     async def _run_turn(self, prompt: str) -> None:
         try:
