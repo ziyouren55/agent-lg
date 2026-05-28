@@ -33,3 +33,4 @@ workspace/
 .ruff_cache/
 .coverage
 htmlcov/
+test_dir
