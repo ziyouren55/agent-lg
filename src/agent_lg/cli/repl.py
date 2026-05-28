@@ -259,10 +259,15 @@ def _install_sigint_guard_unix(
     old_handler = signal.getsignal(signal.SIGINT)
     old_wakeup_fd = signal.set_wakeup_fd(wfd)
 
-    def handler(_signum: int, _frame: Any) -> None:
+    def handler(signum: int, frame: Any) -> None:
         t = get_current_task()
         if t is not None and not t.done():
             loop.call_soon_threadsafe(t.cancel)
+            return
+        # 空闲态没 turn task 可 cancel：回退到默认语义抛 KI，让
+        # _read_line 的 except KeyboardInterrupt 路径接管走双击窗口。
+        # 不退则 SIGINT 在空闲态变 no-op，单击 Ctrl+C 退不了 REPL。
+        signal.default_int_handler(signum, frame)
 
     def reinstall() -> None:
         signal.signal(signal.SIGINT, handler)
