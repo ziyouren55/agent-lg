@@ -352,3 +352,70 @@ def test_install_sigint_guard_windows_stub_warns(monkeypatch):
     # 调用应不抛
     reinstall()
     cleanup()
+
+
+async def test_repl_run_installs_and_cleans_up_sigint_guard(
+    monkeypatch: pytest.MonkeyPatch, scripted_input: Any,
+) -> None:
+    """Repl.run() 应装哨兵、退出时 cleanup。
+
+    模拟 /exit 路径——读到 "/exit" 后正常返回，cleanup 必被调一次。
+    """
+    from agent_lg.cli import repl as repl_module
+
+    install_calls: list[str] = []
+    reinstall_calls: list[str] = []
+    cleanup_calls: list[str] = []
+
+    def fake_install(loop: Any, get_current_task: Any) -> Any:
+        install_calls.append("called")
+
+        def reinstall() -> None:
+            reinstall_calls.append("called")
+
+        def cleanup() -> None:
+            cleanup_calls.append("called")
+
+        return reinstall, cleanup
+
+    monkeypatch.setattr(repl_module, "_install_sigint_guard", fake_install)
+    scripted_input(["/exit"])
+
+    repl, _ = _make_repl(_FakeApp())
+    await repl.run()
+
+    assert install_calls == ["called"], "guard should be installed exactly once"
+    assert cleanup_calls == ["called"], "cleanup should run on normal exit"
+
+
+async def test_repl_run_reinstalls_after_each_prompt(
+    monkeypatch: pytest.MonkeyPatch, scripted_input: Any,
+) -> None:
+    """每次 prompt_async 退出（含 KeyboardInterrupt 与正常返回）后都应 reinstall。
+
+    脚本：先一次 KeyboardInterrupt（空闲 Ctrl+C，会被 _handle_idle_interrupt 消化），
+    再 "/exit" 正常返回。两次 prompt 退出 → 两次 reinstall。
+    """
+    from agent_lg.cli import repl as repl_module
+
+    reinstall_calls: list[str] = []
+
+    def fake_install(loop: Any, get_current_task: Any) -> Any:
+        def reinstall() -> None:
+            reinstall_calls.append("called")
+
+        def cleanup() -> None:
+            pass
+
+        return reinstall, cleanup
+
+    monkeypatch.setattr(repl_module, "_install_sigint_guard", fake_install)
+    scripted_input([KeyboardInterrupt(), "/exit"])
+
+    repl, _ = _make_repl(_FakeApp())
+    await repl.run()
+
+    assert len(reinstall_calls) == 2, (
+        f"expected 2 reinstalls (after idle KI + after /exit prompt), "
+        f"got {len(reinstall_calls)}"
+    )

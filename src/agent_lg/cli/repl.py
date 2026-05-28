@@ -62,6 +62,9 @@ class Repl:
         # 按↑能调出之前的 prompt）。/clear 不重置 session：它只换 thread_id
         # 与 renderer，不动输入历史——用户要复用之前的 prompt 字面量。
         self._session: PromptSession[str] = PromptSession()
+        # 当前 turn 的 task。SIGINT handler 通过 closure 拿到这个引用，
+        # 任务期 Ctrl+C 时 cancel 它（仅它），不动 loop 上其他 task。
+        self._current_turn_task: asyncio.Task[Any] | None = None
 
     @property
     def config(self) -> dict[str, Any]:
@@ -69,43 +72,61 @@ class Repl:
 
     async def run(self) -> None:
         self._print_banner()
-        while True:
-            try:
-                line = await self._read_line()
-            except EOFError:
-                # Ctrl+D：显式 EOF，直接 bye（无误触风险）
-                self.console.print("\nbye")
-                return
-            except KeyboardInterrupt:
-                # 空闲提示符按 Ctrl+C：避免误触，走双击窗口才真退出，
-                # 第一次只提示
-                self._handle_idle_interrupt()
-                continue
-            if not line.strip():
-                continue
-            if line.startswith("/"):
-                should_exit = dispatch(line, self)
-                if should_exit:
-                    return
-                continue
-            try:
-                await self._run_turn(line)
-                # 一轮正常跑完，清空空闲提示符的双击窗口（用户明显在用）
-                self._last_interrupt_at = 0.0
-            except (KeyboardInterrupt, asyncio.CancelledError):
-                # 任务执行期 Ctrl+C：单击就够，取消任务回到提示符。
-                # SIGINT 在 asyncio.run 下到协程是 CancelledError，不是 KI；
-                # 两种都接才覆盖真实路径。
+        loop = asyncio.get_running_loop()
+        reinstall, cleanup = _install_sigint_guard(
+            loop,
+            get_current_task=lambda: self._current_turn_task,
+        )
+        try:
+            while True:
                 try:
-                    self._cancel_current_turn()
-                except Exception as e:
-                    self.console.print(
-                        f"[yellow]（清理状态时出错：{type(e).__name__}: {e}）[/yellow]"
+                    line = await self._read_line()
+                except EOFError:
+                    # Ctrl+D：显式 EOF，直接 bye（无误触风险）
+                    self.console.print("\nbye")
+                    return
+                except KeyboardInterrupt:
+                    # 空闲提示符按 Ctrl+C：避免误触，走双击窗口才真退出，
+                    # 第一次只提示
+                    reinstall()
+                    self._handle_idle_interrupt()
+                    continue
+                # prompt_async 正常返回也要重装：prompt_toolkit pop 时
+                # 不还原 wakeup_fd 链
+                reinstall()
+                if not line.strip():
+                    continue
+                if line.startswith("/"):
+                    should_exit = dispatch(line, self)
+                    if should_exit:
+                        return
+                    continue
+                try:
+                    self._current_turn_task = asyncio.create_task(
+                        self._run_turn_safe(line),
+                        name="repl-turn",
                     )
-                self.console.print("[yellow]任务已取消。[/yellow]")
-                # 不进双击窗口：用户在跑任务时按 Ctrl+C 是明确的"取消任务"
-                # 意图，不该把它算作"想退出 CLI 的第一击"
-                self._last_interrupt_at = 0.0
+                    await self._current_turn_task
+                    # 一轮正常跑完，清空空闲提示符的双击窗口（用户明显在用）
+                    self._last_interrupt_at = 0.0
+                except (KeyboardInterrupt, asyncio.CancelledError):
+                    # 任务执行期 Ctrl+C：单击就够，取消任务回到提示符。
+                    # SIGINT 在 asyncio.run 下到协程是 CancelledError，不是 KI；
+                    # 两种都接才覆盖真实路径。
+                    try:
+                        self._cancel_current_turn()
+                    except Exception as e:
+                        self.console.print(
+                            f"[yellow]（清理状态时出错：{type(e).__name__}: {e}）[/yellow]"
+                        )
+                    self.console.print("[yellow]任务已取消。[/yellow]")
+                    # 不进双击窗口：用户在跑任务时按 Ctrl+C 是明确的"取消任务"
+                    # 意图，不该把它算作"想退出 CLI 的第一击"
+                    self._last_interrupt_at = 0.0
+                finally:
+                    self._current_turn_task = None
+        finally:
+            cleanup()
 
     async def _read_line(self) -> str:
         # prompt_toolkit 在 SIGINT 抛 KeyboardInterrupt、EOF 抛 EOFError，
@@ -135,6 +156,21 @@ class Repl:
                 title="意外错误",
                 border_style="red",
             ))
+
+    async def _run_turn_safe(self, prompt: str) -> None:
+        """create_task 的入口：把 _run_turn 内可能逃逸的 KeyboardInterrupt
+        转成 CancelledError。
+
+        Python 3.11 asyncio Task 内部裸抛 KI/SystemExit 会绕过 awaiter 的
+        except 直接终结整个 loop（runners.py:_run_once 的硬性行为）。真实
+        SIGINT 路径走的是 handler 的 t.cancel() → CancelledError，不会触
+        发本分支；这里只为单测里直接 `raise KeyboardInterrupt` 的人造场
+        景兜底。
+        """
+        try:
+            await self._run_turn(prompt)
+        except KeyboardInterrupt as e:
+            raise asyncio.CancelledError() from e
 
     def _handle_idle_interrupt(self) -> None:
         """空闲提示符按 Ctrl+C：双击窗口内退出，否则只提示。
