@@ -90,7 +90,12 @@ class Repl:
     async def _read_line(self) -> str:
         # prompt_toolkit 在 SIGINT 抛 KeyboardInterrupt、EOF 抛 EOFError，
         # 与 input() 一致；上层 run() 的 except 不需要改。
-        return await self._session.prompt_async("> ")
+        # 但 prompt_toolkit 内部的 Application 用 asyncio task，被 SIGINT
+        # 取消时可能逃逸成 CancelledError——统一翻译成 KI，让 run() 走同一条路。
+        try:
+            return await self._session.prompt_async("> ")
+        except asyncio.CancelledError as e:
+            raise KeyboardInterrupt from e
 
     async def _run_turn(self, prompt: str) -> None:
         try:

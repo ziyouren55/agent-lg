@@ -1,0 +1,56 @@
+"""最小 REPL 子进程驱动，用于真 SIGINT e2e 测试。
+
+不拉 langgraph / langchain：构造一个 _NoOpApp stub 喂给 Repl，让 prompt_toolkit
+在 stdin 等输入。这样子进程 < 1s 启动，可发真 SIGINT 验证：
+- 第 1 次 SIGINT：空闲提示符 → 抛 KI → run() catch → "bye" + return → 进程退出
+- 第 2 次 SIGINT（如适用）：进程应已结束，不该有 threading traceback
+
+用法：tests/e2e/test_repl_sigint.py 用 subprocess.Popen 起这个文件，
+然后 os.kill(pid, SIGINT)。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, AsyncIterator
+
+from rich.console import Console
+
+from agent_lg.cli.render import default_renderer_factory
+from agent_lg.cli.repl import Repl
+
+
+class _NoOpApp:
+    """最小 LangGraph CompiledStateGraph stub。
+
+    本 e2e 测的是输入侧（prompt_async + SIGINT），不会触发 astream_events
+    和状态相关方法——但提供 stub 以防 /clear 之类的副路径走到。
+    """
+
+    def astream_events(
+        self, inputs: dict, *, config: dict, version: str
+    ) -> AsyncIterator[dict]:
+        async def gen() -> AsyncIterator[dict]:
+            return
+            yield  # 让 gen 成为 async generator
+
+        return gen()
+
+    def get_state(self, config: dict) -> Any:
+        snap = type("S", (), {})()
+        snap.values = {"messages": []}
+        return snap
+
+    def update_state(self, config: dict, values: dict) -> None:
+        return None
+
+
+async def _main() -> None:
+    console = Console()
+    app = _NoOpApp()
+    repl = Repl(app=app, console=console, renderer_factory=default_renderer_factory(console))  # type: ignore[arg-type]
+    await repl.run()
+
+
+if __name__ == "__main__":
+    asyncio.run(_main())

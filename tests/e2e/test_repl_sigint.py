@@ -1,0 +1,128 @@
+"""真 SIGINT 子进程回归测试。
+
+之前所有 Ctrl+C 测试都是单测里 monkeypatch raise KeyboardInterrupt，
+但这 *不等于* 真按 Ctrl+C：真信号走 signal handler → loop.call_soon_threadsafe
+→ task.cancel → CancelledError，与直接 raise KI 是不同路径。
+
+这里起一个最小 driver 子进程（无 langgraph 依赖），用 os.kill 发真 SIGINT，
+断言：
+1. 进程能干净退出（returncode 是 0 或 -SIGINT）
+2. stderr 不含 "Exception ignored in <module 'threading'>"
+   —— 这就是旧版 input + asyncio.to_thread 路径在第 2 次 Ctrl+C 时的特征 traceback
+
+默认跳过（subprocess + 信号慢）；本地 / CI 跑用 `pytest --run-e2e`。
+"""
+
+from __future__ import annotations
+
+import os
+import select
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+DRIVER = Path(__file__).parent / "_repl_driver.py"
+BANNER_TEXT = "agent-lg REPL"
+BANNER_TIMEOUT_SEC = 15.0  # 子进程冷启动 + langchain 等链式 import 可能慢
+
+
+def _start_driver() -> subprocess.Popen:
+    """起 driver 子进程，自己一个 process group。
+
+    start_new_session=True 让子进程独立成新 session（也就是新 pgid），
+    我们用 os.kill(pid, SIGINT) 精准发给 driver，不会误打到 pytest 自己。
+    """
+    return subprocess.Popen(
+        [sys.executable, str(DRIVER)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+
+
+def _wait_for_banner(proc: subprocess.Popen, timeout: float = BANNER_TIMEOUT_SEC) -> bytes:
+    """轮询读 stdout 直到看到 banner，避免在 driver 还在 import 时发信号。
+
+    返回已读到的 stdout 缓冲，方便最终断言时拼回来。
+    """
+    deadline = time.monotonic() + timeout
+    buf = b""
+    fd = proc.stdout.fileno()  # type: ignore[union-attr]
+    os.set_blocking(fd, False)
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(
+                f"driver 在出 banner 前就退了，returncode={proc.returncode}, "
+                f"stdout 已读: {buf!r}"
+            )
+        ready, _, _ = select.select([fd], [], [], 0.2)
+        if ready:
+            chunk = os.read(fd, 4096)
+            if chunk:
+                buf += chunk
+                if BANNER_TEXT.encode() in buf:
+                    os.set_blocking(fd, True)
+                    return buf
+    os.set_blocking(fd, True)
+    raise RuntimeError(f"等 banner 超时（{timeout}s），已读: {buf!r}")
+
+
+@pytest.mark.e2e
+def test_double_sigint_exits_cleanly_without_threading_traceback() -> None:
+    """连发两次 SIGINT，进程应干净退出，stderr 不含 threading traceback。"""
+    proc = _start_driver()
+    pre_stdout = b""
+    try:
+        pre_stdout = _wait_for_banner(proc)
+        # banner 已出，prompt_toolkit 此时已接管 stdin
+        os.kill(proc.pid, signal.SIGINT)
+        time.sleep(0.3)
+        if proc.poll() is None:
+            # 进程还活着（race）：补一刀确认双击路径不留 traceback
+            os.kill(proc.pid, signal.SIGINT)
+        rest_stdout, stderr_b = proc.communicate(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate(timeout=2)
+
+    stdout = (pre_stdout + rest_stdout).decode("utf-8", errors="replace")
+    stderr = stderr_b.decode("utf-8", errors="replace")
+
+    # 关键断言：旧版 input + asyncio.to_thread 路径下第 2 次 Ctrl+C 命中
+    # threading._shutdown 时的特征 traceback
+    assert "Exception ignored in <module 'threading'>" not in stderr, (
+        f"出现 threading traceback，说明输入线程在 SIGINT 后没干净退。\n"
+        f"stderr:\n{stderr}\n"
+        f"stdout:\n{stdout}"
+    )
+    # 应该看到 "bye"（run() 接住 KI 后 console.print 的）
+    assert "bye" in stdout, (
+        f"预期看到 'bye' 输出。\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    )
+
+
+@pytest.mark.e2e
+def test_sigint_during_idle_prompt_exits_zero_or_sigint_code() -> None:
+    """空闲提示符按一次 Ctrl+C：returncode 是 0（run() return）或 -SIGINT。"""
+    proc = _start_driver()
+    try:
+        _wait_for_banner(proc)
+        os.kill(proc.pid, signal.SIGINT)
+        stdout_b, stderr_b = proc.communicate(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate(timeout=2)
+
+    # 0 = run() 正常 return；-SIGINT = 进程被信号本身终结（也可接受）
+    assert proc.returncode in (0, -signal.SIGINT), (
+        f"非预期 returncode={proc.returncode}\n"
+        f"stdout:\n{stdout_b.decode('utf-8', errors='replace')}\n"
+        f"stderr:\n{stderr_b.decode('utf-8', errors='replace')}"
+    )
