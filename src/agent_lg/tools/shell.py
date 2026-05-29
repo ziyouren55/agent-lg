@@ -55,4 +55,70 @@ async def run_shell(command: str, timeout_seconds: int = 30) -> str:
             f"timeout_seconds 必须在 {_TIMEOUT_MIN}~{_TIMEOUT_MAX} 之间，得到 {timeout_seconds}"
         )
 
-    raise NotImplementedError("subprocess 路径在 Task 2 实现")
+    proc = await asyncio.create_subprocess_shell(
+        command,
+        cwd=str(Path.cwd()),
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    # 自起 read_task 读全部 stdout（不限长）。
+    # 不用 wait_for(communicate())：超时被 cancel 时已读到的部分会丢。
+    # 截断在 _format_output 里按字节数做，这里不限制读取量：
+    # 若限制读取量（如 read(N+1)），子进程还有未读 bytes 时 pipe 写端会阻塞，
+    # 子进程挂死无法关闭 pipe，read_task 和进程形成死锁。
+    assert proc.stdout is not None  # PIPE 已声明
+    read_task = asyncio.create_task(proc.stdout.read())
+    try:
+        try:
+            stdout_b = await asyncio.wait_for(
+                asyncio.shield(read_task), timeout=timeout_seconds
+            )
+            await proc.wait()
+            return _format_output(proc.returncode or 0, stdout_b)
+        except asyncio.TimeoutError:
+            stdout_b = await _terminate_and_collect(proc, read_task)
+            return _format_output(proc.returncode or -1, stdout_b, timed_out=True)
+    except asyncio.CancelledError:
+        # 重要：cancel 时清进程后再 re-raise，配合 REPL SIGINT 守护
+        await _terminate_and_collect(proc, read_task)
+        raise
+
+
+async def _terminate_and_collect(
+    proc: asyncio.subprocess.Process, read_task: asyncio.Task[bytes]
+) -> bytes:
+    """SIGTERM → 5s grace → SIGKILL → 收 read_task 已读到的输出。"""
+    if proc.returncode is None:
+        try:
+            proc.terminate()
+        except ProcessLookupError:
+            pass
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=_GRACE_SEC)
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+    # 进程已死，stdout EOF，read_task 自然返回已积攒的 bytes
+    try:
+        return await read_task
+    except (asyncio.CancelledError, Exception):
+        return b""
+
+
+def _format_output(
+    exit_code: int, stdout_b: bytes, *, timed_out: bool = False
+) -> str:
+    truncated = False
+    if len(stdout_b) > _MAX_BYTES:
+        stdout_b = stdout_b[:_MAX_BYTES]
+        truncated = True
+    text = stdout_b.decode("utf-8", errors="replace")
+    if truncated:
+        text += f"\n[output truncated, showing first {_MAX_BYTES} bytes]"
+    if timed_out:
+        text += "\n[timeout: process killed]"
+    return f"exit code: {exit_code}\n{text}"

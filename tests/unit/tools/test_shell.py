@@ -49,3 +49,64 @@ async def test_run_shell_raises_on_windows(tmp_path, monkeypatch):
     with pytest.raises(ToolError) as exc:
         await run_shell.ainvoke({"command": "true"})
     assert "Unix" in str(exc.value)
+
+
+async def test_run_shell_returns_stdout_and_exit_code(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = await run_shell.ainvoke({"command": "echo hello"})
+    assert result.startswith("exit code: 0\n")
+    assert "hello" in result
+
+
+async def test_run_shell_merges_stderr_into_stdout(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = await run_shell.ainvoke({"command": "echo err 1>&2"})
+    assert result.startswith("exit code: 0\n")
+    assert "err" in result
+
+
+async def test_run_shell_propagates_nonzero_exit(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = await run_shell.ainvoke({"command": "false"})
+    assert result.startswith("exit code: 1\n")
+
+
+async def test_run_shell_command_not_found_returns_nonzero_not_raise(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    # sh 找不到命令返回 127
+    result = await run_shell.ainvoke({"command": "nosuchcmd_xyz_12345"})
+    assert "exit code: 127\n" in result or "exit code: 126\n" in result
+
+
+async def test_run_shell_supports_pipes_and_redirects(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = await run_shell.ainvoke({"command": "echo a | tr a-z A-Z"})
+    assert "A" in result
+    assert result.startswith("exit code: 0\n")
+
+
+async def test_run_shell_cwd_is_caller_cwd(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = await run_shell.ainvoke({"command": "pwd"})
+    # macOS 的 tmp_path 可能走 /private/var/... 软链；resolve 一下两边都拍平
+    assert str(tmp_path.resolve()) in result
+
+
+async def test_run_shell_stdin_is_closed(tmp_path, monkeypatch):
+    """cat 没 stdin 应立即 EOF 返回，不挂。整体 < 5s 跑完。"""
+    monkeypatch.chdir(tmp_path)
+    result = await asyncio.wait_for(
+        run_shell.ainvoke({"command": "cat"}), timeout=5
+    )
+    assert result.startswith("exit code: 0\n")
+
+
+async def test_run_shell_truncates_huge_output(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    # 产 ~1MB 输出，应被截到 200KB
+    result = await run_shell.ainvoke(
+        {"command": "python3 -c \"print('x'*1000000)\""}
+    )
+    assert "[output truncated" in result
+    # exit code 行 + 200KB body + 标记，整体长度该小于 1MB
+    assert len(result) < 300_000
