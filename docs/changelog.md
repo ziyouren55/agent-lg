@@ -1,5 +1,37 @@
 # 变更记录
 
+## [2026-05-29] Feature —— `run_shell` 内置工具（最小可用）
+
+LLM 经 `/bin/sh -c` 跑 shell 命令、看结果、再决策。
+
+**取舍**：phase 1 故意做最小化——不持久化 session、不流式回传、不后台模式。
+对标 Claude Code Bash tool 的增强项已落 `docs/todo.md` § Backlog。工具不是
+agent 核心；接下来重心转 agent 推理模式。
+
+**接口**：`run_shell(command: str, timeout_seconds: int = 30) -> str`
+返回 `"exit code: N\n<stderr 合流到 stdout>"`，超 200KB 截断，超时 / cancel 走
+SIGTERM(15) → 5s grace → SIGKILL(9) 清理。CancelledError 不吞，配合 REPL
+SIGINT 守护合成 [CANCELLED] ToolMessage。
+
+**约束**：
+- cwd 锁 `Path.cwd()`，跨目录写 `cd x && cmd`
+- stdin 始终 DEVNULL，避免交互式挂死
+- 仅 Unix；Windows 直接抛 ToolError，不静默降级
+
+**关键实现细节**：用自起 `read_task`（`proc.stdout.read()` 读全部）+ `asyncio.shield`
+替代 `wait_for(proc.communicate())`——后者超时被 cancel 时会丢已收到的 stdout；
+同时 `read(N)` 限长读会在输出超限时导致 pipe 死锁（子进程写端阻塞），改为读全部后
+在 `_format_output` 截断。
+
+**涉及文件**：
+- 新建 `src/agent_lg/tools/shell.py`（~120 行）
+- 修改 `src/agent_lg/tools/__init__.py`（注册到 BUILTIN_TOOLS）
+- 新建 `tests/unit/tools/test_shell.py`（18 个 case：参数校验 / 主路径 /
+  pipes / cwd / stdin / 截断 / 超时 / cancel / 注册）
+
+**Spec / Plan**：`mydocs/specs/2026-05-29-run-shell-tool-design.md`、
+`mydocs/plans/2026-05-29-run-shell-tool-plan.md`
+
 ## [2026-05-28] Fix —— SIGINT 守护：根治第 3 次任务期 Ctrl+C 必崩
 
 ### 修改

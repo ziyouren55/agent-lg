@@ -18,13 +18,14 @@
 ## Phase 1 step 3（已完成）
 
 - [x] CLI 入口：`uv run agent-lg "prompt..."` + argparse + streaming 渲染 —— 已实现 `agent_lg/cli/{main,oneshot,repl,slash,render}.py`，含 REPL 跨轮记忆 + Ctrl+C 双击退出 + 取消时合成 [CANCELLED] ToolMessage
-- [ ] 第 2 个内置工具：`run_shell`（这时候 `ToolSpec` 的 `kind` / `auth_level` 设计价值才会出来）
+- [x] 第 2 个内置工具：`run_shell` —— 见 changelog 2026-05-29（最小化，增强项见 Backlog）
 - [ ] 第 3 个内置工具：`web_search`
 
 ## Phase 1 step 4（下一步）
 
 - [x] 工具集扩展（part 1）：`write_file` / `glob_search`
-- [ ] 工具集扩展（part 2）：`run_shell` / `web_search`
+- [x] 工具集扩展（part 2）：`run_shell` —— 已实现（最小化，增强项见 Backlog）
+- [ ] 工具集扩展（part 2）：`web_search`
 - [ ] CLI：把硬编码的 `BUILTIN_TOOLS` 切到 `ToolRegistry`（一旦后者落地）
 - [ ] CLI：考虑加 `--tools` 白名单参数控制本次开放给 LLM 的工具集
 
