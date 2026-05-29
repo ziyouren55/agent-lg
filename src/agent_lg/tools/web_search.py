@@ -61,8 +61,15 @@ async def web_search(query: str, max_results: int = 5) -> str:
             f"max_results 必须在 {_MAX_RESULTS_MIN}~{_MAX_RESULTS_MAX} 之间，得到 {max_results}"
         )
 
-    _get_client()  # key 缺失时在此抛 ToolError
-    raise NotImplementedError("Tavily 调用路径在 Task 2 实现")
+    client = _get_client()
+    response = await asyncio.to_thread(
+        client.search,
+        query=query,
+        max_results=max_results,
+        search_depth="basic",
+        include_answer=True,
+    )
+    return _format_response(query, response)
 
 
 def _format_response(query: str, response: dict) -> str:
