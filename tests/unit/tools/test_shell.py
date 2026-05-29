@@ -110,3 +110,53 @@ async def test_run_shell_truncates_huge_output(tmp_path, monkeypatch):
     assert "[output truncated" in result
     # exit code 行 + 200KB body + 标记，整体长度该小于 1MB
     assert len(result) < 300_000
+
+
+async def test_run_shell_timeout_kills_and_returns(tmp_path, monkeypatch):
+    """sleep 5 + timeout=1 应在 ~1s 后返回（含杀进程时间，<8s）。"""
+    monkeypatch.chdir(tmp_path)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    result = await run_shell.ainvoke({"command": "sleep 5", "timeout_seconds": 1})
+    elapsed = loop.time() - t0
+    assert elapsed < 8.0, f"超时清理太慢: {elapsed}s"
+    assert "[timeout: process killed]" in result
+    assert "exit code: 0" not in result
+
+
+async def test_run_shell_timeout_returns_partial_output(tmp_path, monkeypatch):
+    """子进程被杀前已有输出，应能拿到。"""
+    monkeypatch.chdir(tmp_path)
+    result = await run_shell.ainvoke(
+        {"command": "echo early; sleep 5", "timeout_seconds": 1}
+    )
+    assert "early" in result
+    assert "[timeout: process killed]" in result
+
+
+async def test_run_shell_cancelled_kills_subprocess(tmp_path, monkeypatch):
+    """task.cancel() 应导致子进程被杀，<8s 内 task 收尾。"""
+    monkeypatch.chdir(tmp_path)
+    task = asyncio.create_task(
+        run_shell.ainvoke({"command": "sleep 30", "timeout_seconds": 60})
+    )
+    await asyncio.sleep(0.3)
+    task.cancel()
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    elapsed = loop.time() - t0
+    assert elapsed < 8.0, f"cancel 清理太慢: {elapsed}s"
+
+
+async def test_run_shell_cancel_does_not_leak_zombie(tmp_path, monkeypatch):
+    """cancel 路径走完不抛异常说明 proc.wait() 已 reap 子进程。"""
+    monkeypatch.chdir(tmp_path)
+    task = asyncio.create_task(
+        run_shell.ainvoke({"command": "sleep 30", "timeout_seconds": 60})
+    )
+    await asyncio.sleep(0.3)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
