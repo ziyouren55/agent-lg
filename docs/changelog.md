@@ -1,5 +1,21 @@
 # 变更记录
 
+## [2026-05-29] Feature —— `web_search` 内置工具
+
+LLM 经 Tavily API 搜索实时网页信息，摘要模式 + AI 直接答案。
+
+**接口**：`web_search(query: str, max_results: int = 5) -> str`
+返回编号摘要列表；如有 AI 直接答案放首行。
+需配置 `TAVILY_API_KEY`，缺失时抛 `ToolError`。
+
+**涉及文件**：
+- 新建 `src/agent_lg/tools/web_search.py`（~70 行）
+- 修改 `src/agent_lg/tools/__init__.py`（注册到 BUILTIN_TOOLS）
+- 新建 `tests/unit/tools/test_web_search.py`（10 个 case，全 mock）
+
+**Spec / Plan**：`mydocs/specs/2026-05-29-web-search-tool-design.md`、
+`mydocs/plans/2026-05-29-web-search-tool-plan.md`
+
 ## [2026-05-29] Feature —— `run_shell` 内置工具（最小可用）
 
 LLM 经 `/bin/sh -c` 跑 shell 命令、看结果、再决策。

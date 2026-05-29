@@ -19,13 +19,13 @@
 
 - [x] CLI 入口：`uv run agent-lg "prompt..."` + argparse + streaming 渲染 —— 已实现 `agent_lg/cli/{main,oneshot,repl,slash,render}.py`，含 REPL 跨轮记忆 + Ctrl+C 双击退出 + 取消时合成 [CANCELLED] ToolMessage
 - [x] 第 2 个内置工具：`run_shell` —— 见 changelog 2026-05-29（最小化，增强项见 Backlog）
-- [ ] 第 3 个内置工具：`web_search`
+- [x] 第 3 个内置工具：`web_search` —— 见 changelog 2026-05-29
 
 ## Phase 1 step 4（下一步）
 
 - [x] 工具集扩展（part 1）：`write_file` / `glob_search`
 - [x] 工具集扩展（part 2）：`run_shell` —— 已实现（最小化，增强项见 Backlog）
-- [ ] 工具集扩展（part 2）：`web_search`
+- [x] 工具集扩展（part 2）：`web_search` —— 已实现，见 changelog 2026-05-29
 - [ ] CLI：把硬编码的 `BUILTIN_TOOLS` 切到 `ToolRegistry`（一旦后者落地）
 - [ ] CLI：考虑加 `--tools` 白名单参数控制本次开放给 LLM 的工具集
 
@@ -44,3 +44,8 @@
   - **shell 选择**：当前固定 `/bin/sh`；可选项是允许走 `bash` / `zsh`（如要保 brace expansion / `[[ ]]` 等 bash 特性）
   - **危险命令拦截 / 白名单**：当前全开放，靠 cwd jail + 用户审批兜；如果接入真实生产环境再考虑
   - **Windows 适配**：当前仅 Unix；Windows 上要换 cmd.exe / pwsh.exe 路径，且 SIGTERM/SIGKILL 信号语义不同
+- [ ] `web_search` 增强项（phase 1 故意不做）：
+  - **多搜索源 fallback**：Tavily 不可用时降级 SerpApi / DuckDuckGo
+  - **全文模式**：`fetch_full_page=True`，配合未来的 `web_fetch` 工具
+  - **搜索语言 / 地区参数**：`gl` / `hl` 控制结果语言
+  - **结果缓存**：同一 query 短时间内不重复调 API（TTL cache）
