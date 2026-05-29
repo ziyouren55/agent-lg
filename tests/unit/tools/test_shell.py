@@ -160,3 +160,10 @@ async def test_run_shell_cancel_does_not_leak_zombie(tmp_path, monkeypatch):
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
+
+
+def test_run_shell_in_builtin_tools():
+    from agent_lg.tools import BUILTIN_TOOLS
+
+    names = [t.name for t in BUILTIN_TOOLS]
+    assert "run_shell" in names
