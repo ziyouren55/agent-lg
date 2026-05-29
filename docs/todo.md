@@ -35,3 +35,11 @@
 - [ ] 配置加载策略 —— env 与 pyproject 的合并方式
 - [ ] UX：用户回车后到 LLM 第一个 panel 之间没有"收到"提示，体感像卡死。候选方向：进 LLM 前先 `console.print("[dim]思考中…[/dim]")` 一行兜底；或用 rich `Live` 起 spinner 至第一个事件到达。取消后再发问的"消化 [CANCELLED] ToolMessage"延迟也属于这同一类问题
 - [ ] 工具契约：`write_file` 对空 content 的语义。手测发现让 LLM 写 100KB 大字符串时，模型一次输出不下，会反复发空 content 的 write_file 自陷循环（schema validation 在当前 ChatOpenAI 路径下宽松，没拦下来）。候选：write_file 拒空 content 抛 ToolError 让模型早死心；或 docstring 里加"分段拼接后一次性写入"的强 hint。需要决定到底允不允许写 0 字节文件
+- [ ] `run_shell` 增强项（phase 1 故意不做，留待真出现需求时再上）：
+  - **持久化 shell session**：跨调用持续 `cd` 与环境变量（对标 Claude Code Bash tool 行为）。需要起 master shell + PTY/pipe 长连接 + prompt 边界探测，是大工程，不在 phase 1 范围
+  - **后台模式**：`run_in_background=true` 跑长任务，配套 `BashOutput`-类工具读增量
+  - **流式输出**：实时回传 stdout 而非攒到结束才一次性返回，需先做 streaming renderer
+  - **stdin 输入**：当前总是 DEVNULL；如果出现真实 case（交互式 prompt 等），加 `input` 参数
+  - **shell 选择**：当前固定 `/bin/sh`；可选项是允许走 `bash` / `zsh`（如要保 brace expansion / `[[ ]]` 等 bash 特性）
+  - **危险命令拦截 / 白名单**：当前全开放，靠 cwd jail + 用户审批兜；如果接入真实生产环境再考虑
+  - **Windows 适配**：当前仅 Unix；Windows 上要换 cmd.exe / pwsh.exe 路径，且 SIGTERM/SIGKILL 信号语义不同
