@@ -11,7 +11,7 @@ from typing import Any, Sequence
 from langchain_core.language_models.fake_chat_models import (
     FakeMessagesListChatModel,
 )
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
@@ -27,6 +27,21 @@ class FakeChatModelWithTools(FakeMessagesListChatModel):
 
     def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> "FakeChatModelWithTools":
         return self
+
+
+class _CapturingFake(FakeChatModelWithTools):
+    """记录每次 _agenerate 收到的 messages，便于断言 system prompt 装配。
+
+    pydantic v2 模型默认不允许动态属性赋值，用 object.__setattr__ 绕过。
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        object.__setattr__(self, "captured_messages", [])
+
+    async def _agenerate(self, messages, *args, **kwargs):  # type: ignore[override]
+        self.captured_messages.append(list(messages))
+        return await super()._agenerate(messages, *args, **kwargs)
 
 
 @tool
@@ -136,3 +151,59 @@ async def test_react_graph_compiles_with_checkpointer() -> None:
     assert "hi 2" in contents
     assert "first reply" in contents
     assert "second reply, sees prior turn" in contents
+
+
+async def test_build_react_graph_uses_default_system_prompt() -> None:
+    from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
+
+    fake = _CapturingFake(responses=[AIMessage(content="ok")])
+    app = build_react_graph(llm=fake, tools=[echo])
+
+    await app.ainvoke({"messages": [HumanMessage(content="hi")]})
+
+    assert len(fake.captured_messages) == 1
+    first_call_msgs = fake.captured_messages[0]
+    assert isinstance(first_call_msgs[0], SystemMessage)
+    assert first_call_msgs[0].content == DEFAULT_REACT_SYSTEM_PROMPT
+
+
+async def test_build_react_graph_accepts_custom_system_prompt() -> None:
+    fake = _CapturingFake(responses=[AIMessage(content="ok")])
+    app = build_react_graph(
+        llm=fake, tools=[echo], system_prompt="你只会回 ok"
+    )
+
+    await app.ainvoke({"messages": [HumanMessage(content="hi")]})
+
+    first_call_msgs = fake.captured_messages[0]
+    assert isinstance(first_call_msgs[0], SystemMessage)
+    assert first_call_msgs[0].content == "你只会回 ok"
+
+
+async def test_build_react_graph_empty_string_falls_back_to_default() -> None:
+    """脚枪保护：拼字符串拼出空串不应静默禁掉 prompt。"""
+    from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
+
+    fake = _CapturingFake(responses=[AIMessage(content="ok")])
+    app = build_react_graph(llm=fake, tools=[echo], system_prompt="")
+
+    await app.ainvoke({"messages": [HumanMessage(content="hi")]})
+
+    first_call_msgs = fake.captured_messages[0]
+    assert isinstance(first_call_msgs[0], SystemMessage)
+    assert first_call_msgs[0].content == DEFAULT_REACT_SYSTEM_PROMPT
+
+
+async def test_system_message_not_persisted_in_state() -> None:
+    """SystemMessage 是图的固有属性，不该出现在 final state 的 messages 里。"""
+    fake = _CapturingFake(responses=[AIMessage(content="answer")])
+    app = build_react_graph(llm=fake, tools=[echo])
+
+    result = await app.ainvoke({"messages": [HumanMessage(content="hi")]})
+
+    msgs = result["messages"]
+    assert all(not isinstance(m, SystemMessage) for m in msgs)
+    # 仍然只有 Human + AI 两条
+    assert len(msgs) == 2
+    assert isinstance(msgs[0], HumanMessage)
+    assert isinstance(msgs[1], AIMessage)

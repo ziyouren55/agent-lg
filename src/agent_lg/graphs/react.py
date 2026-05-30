@@ -7,11 +7,15 @@
 
 LLM 自决循环何时停（不输出 tool_calls 即停）。
 LangGraph 默认 25 步 GraphRecursionError 兜底，不写 max_steps。
+
+system_prompt 经 build 时注入；每次 call_llm 临时 prepend SystemMessage，
+不进 state、不进 checkpoint——这样改 prompt 不会影响老 checkpoint。
 """
 
 from __future__ import annotations
 
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import SystemMessage
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -19,12 +23,14 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from agent_lg.graphs.state import ReactState
+from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
 
 
 def build_react_graph(
     llm: BaseChatModel,
     tools: list[BaseTool],
     checkpointer: BaseCheckpointSaver | None = None,
+    system_prompt: str | None = None,
 ) -> CompiledStateGraph:
     """构建并编译最小 ReAct 图。
 
@@ -34,14 +40,20 @@ def build_react_graph(
                tools_condition 永远走 END，第一轮直接 finish。
         checkpointer: 可选状态持久化。REPL 模式传 InMemorySaver()，
             单次模式传 None（无状态一次性）。
+        system_prompt: 可选 system prompt 覆写。None 或空串 "" 时用
+            DEFAULT_REACT_SYSTEM_PROMPT。空串也走默认是为了防脚枪：
+            拼字符串时拼出空串而静默禁掉 prompt。
 
     Returns:
         编译好的 graph，调 .ainvoke({"messages": [HumanMessage(...)]}) 启动。
     """
     chat = llm.bind_tools(tools)
+    prompt_text = system_prompt or DEFAULT_REACT_SYSTEM_PROMPT
 
     async def call_llm(state: ReactState) -> dict:
-        reply = await chat.ainvoke(state["messages"])
+        reply = await chat.ainvoke(
+            [SystemMessage(prompt_text), *state["messages"]]
+        )
         return {"messages": [reply]}
 
     g = StateGraph(ReactState)
