@@ -74,15 +74,15 @@ def test_consecutive_tool_failures_triggers() -> None:
 
 
 def test_consecutive_tool_failures_requires_at_least_two() -> None:
-    """只有一条失败 → 不触发该规则。"""
+    """只有一条失败 → 不触发任何规则。"""
     msgs = [
         HumanMessage(content="读 x"),
         _ai_with_tool("read_file", {"path": "x"}, "1"),
         _tool_error("not found", "1"),
     ]
     triggered, rule = should_reflect(_state(msgs))
-    # 单条失败不触发 consecutive_tool_failures；其它规则也不应触发
-    assert rule != "consecutive_tool_failures"
+    assert triggered is False
+    assert rule is None
 
 
 def test_repeated_tool_args_triggers_on_three_identical() -> None:
@@ -102,7 +102,7 @@ def test_repeated_tool_args_triggers_on_three_identical() -> None:
 
 
 def test_repeated_tool_args_ignores_different_args() -> None:
-    """args 不同 → 不触发 repeated_tool_args。"""
+    """args 不同 → 不触发任何规则。"""
     msgs = [
         _ai_with_tool("read_file", {"path": "a"}, "1"),
         _tool_ok("ok", "1"),
@@ -112,7 +112,8 @@ def test_repeated_tool_args_ignores_different_args() -> None:
         _tool_ok("ok", "3"),
     ]
     triggered, rule = should_reflect(_state(msgs))
-    assert rule != "repeated_tool_args"
+    assert triggered is False
+    assert rule is None
 
 
 def test_near_recursion_limit_triggers_at_threshold() -> None:
@@ -144,7 +145,7 @@ def test_finishing_with_unfinished_tasks_triggers() -> None:
 
 
 def test_finishing_with_unfinished_tasks_skips_when_all_done() -> None:
-    """全 completed → 不触发该规则。"""
+    """全 completed → 不触发任何规则。"""
     msgs = [
         _ai_with_tool(
             "task_write",
@@ -158,7 +159,8 @@ def test_finishing_with_unfinished_tasks_skips_when_all_done() -> None:
         _ai_no_tools("done"),
     ]
     triggered, rule = should_reflect(_state(msgs))
-    assert rule != "finishing_with_unfinished_tasks"
+    assert triggered is False
+    assert rule is None
 
 
 def test_finishing_after_recent_failures_triggers() -> None:

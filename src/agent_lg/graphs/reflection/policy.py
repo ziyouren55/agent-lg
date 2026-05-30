@@ -65,6 +65,7 @@ def _repeated_tool_args(state: dict) -> bool:
     ]
     if len(ai_with_calls) < REPEATED_ARGS_THRESHOLD:
         return False
+    # 简化：只看每条 AIMessage 的首个 tool_call；并行调用暂不展开比对。
     sigs = [
         _tool_call_signature(m.tool_calls[0])
         for m in ai_with_calls[:REPEATED_ARGS_THRESHOLD]
