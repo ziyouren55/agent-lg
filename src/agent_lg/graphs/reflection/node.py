@@ -46,9 +46,10 @@ def make_reflect_node(reflect_llm: BaseChatModel) -> ReflectNode:
             "reflection_events": [event],
         }
 
-        if verdict.suggested_action == "inject_hint" and verdict.hint_message:
+        if verdict.suggested_action == "inject_hint":
+            # 模型说要 inject 但没给 hint：仍写一条占位提示，避免 reflection 静默失踪
             update["messages"] = [SystemMessage(
-                content=verdict.hint_message,
+                content=verdict.hint_message or "[reflection: 建议调整但未提供 hint]",
                 additional_kwargs={"source": "reflection"},
             )]
         elif verdict.suggested_action == "force_finish":

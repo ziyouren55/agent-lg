@@ -28,9 +28,6 @@ class FakeWithStructured(FakeMessagesListChatModel):
         super().__init__(*args, **kwargs)
         object.__setattr__(self, "_structured_responses", list(structured_responses or []))
 
-    def bind_tools(self, tools: Any, **kwargs: Any) -> "FakeWithStructured":  # noqa: ARG002
-        return self
-
     def with_structured_output(self, schema: Any, **kwargs: Any) -> Runnable:  # noqa: ARG002
         responses = self._structured_responses
 
@@ -66,7 +63,7 @@ def _tool_error(content: str, tool_call_id: str, name: str = "read_file") -> Too
 def _make_node(verdict: ReflectionVerdict):
     """工厂助手：起一个 reflect_node，stub LLM 返回指定 verdict。"""
     fake = FakeWithStructured(
-        responses=[AIMessage(content="dummy")],  # 不会用到，with_structured_output 走 stub
+        responses=[],  # ainvoke 走 with_structured_output stub，原始 responses 不会被消费
         structured_responses=[verdict],
     )
     return make_reflect_node(fake)
@@ -145,8 +142,32 @@ async def test_reflect_node_force_finish_appends_ai_message_no_tool_calls() -> N
     am = new_msgs[0]
     assert isinstance(am, AIMessage)
     assert not am.tool_calls
-    assert "答案" in am.content
+    assert am.content == "基于现有信息已能给出答案"
     assert am.additional_kwargs.get("source") == "reflection-finish"
+
+
+async def test_reflect_node_inject_hint_without_hint_message_falls_back() -> None:
+    """模型说要 inject_hint 但没给 hint_message：仍写一条占位 SystemMessage，
+    避免 reflection 静默失踪。"""
+    node = _make_node(ReflectionVerdict(
+        judgment="stuck",
+        reasoning="x",
+        suggested_action="inject_hint",
+        hint_message=None,
+    ))
+    msgs = [
+        _ai_with_tool("read_file", {"path": "x"}, "1"),
+        _tool_error("not found", "1"),
+        _ai_with_tool("read_file", {"path": "x"}, "2"),
+        _tool_error("not found", "2"),
+    ]
+    update = await node(_state(msgs))
+    new_msgs = update["messages"]
+    assert len(new_msgs) == 1
+    sm = new_msgs[0]
+    assert isinstance(sm, SystemMessage)
+    assert sm.content == "[reflection: 建议调整但未提供 hint]"
+    assert sm.additional_kwargs.get("source") == "reflection"
 
 
 async def test_reflect_node_continue_does_not_touch_messages() -> None:
