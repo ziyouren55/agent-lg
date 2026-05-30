@@ -379,11 +379,11 @@ async def test_full_loop_with_reflection_inject_hint() -> None:
 
 
 async def test_full_loop_force_finish_terminates() -> None:
-    """force_finish 路径：reflect 给 force_finish → 写无 tool_calls AIMessage。
+    """force_finish 路径：reflect 给 force_finish → 写带 source=reflection-finish 标记
+    的无 tool_calls AIMessage → route_after_reflect 直接走 END。
 
-    force_finish 之后 router 看到末尾 AI 无 tool_calls，但 finishing_after_recent_failures
-    仍可能命中（recent[-5:] 含历史 boom error），会再触发一次 reflect 直到
-    reflection_count >= REFLECTION_HARD_LIMIT=2。所以备 2 条 verdict。
+    一次 reflect 就终止——不会再回 call_llm 让 LLM 重写答案，也不会触发第二轮 reflect。
+    这条边是 spec § 路由设计 第 3 项的"force_finish → END"显式落地。
     """
     fake = FakeWithStructured(
         responses=[
@@ -397,11 +397,39 @@ async def test_full_loop_force_finish_terminates() -> None:
                 suggested_action="force_finish",
                 hint_message="放弃使用工具，直接回答原问题",
             ),
+        ],
+    )
+    app = build_react_graph(llm=fake, tools=[boom])
+    result = await app.ainvoke({
+        "messages": [HumanMessage(content="x")],
+        "reflection_count": 0,
+        "reflection_events": [],
+    })
+    # 一次 reflect 即终止，不再回 call_llm
+    assert result["reflection_count"] == 1
+    last = result["messages"][-1]
+    assert isinstance(last, AIMessage)
+    assert not last.tool_calls
+    assert last.content == "放弃使用工具，直接回答原问题"
+    assert last.additional_kwargs.get("source") == "reflection-finish"
+
+
+async def test_force_finish_without_hint_still_terminates() -> None:
+    """边界：reflect 给 force_finish 但 hint_message=None → node 写占位 AIMessage
+    （仍带 source=reflection-finish），route_after_reflect 仍走 END。
+
+    防回归：终止条件只看 source 标记，不依赖 content 非空。"""
+    fake = FakeWithStructured(
+        responses=[
+            _ai_with_tool_call("boom", {"x": "a"}, call_id="c1"),
+            _ai_with_tool_call("boom", {"x": "b"}, call_id="c2"),
+        ],
+        structured_responses=[
             ReflectionVerdict(
                 judgment="should_finish",
-                reasoning="还是放弃",
+                reasoning="放弃",
                 suggested_action="force_finish",
-                hint_message="同上",
+                hint_message=None,
             ),
         ],
     )
@@ -411,8 +439,7 @@ async def test_full_loop_force_finish_terminates() -> None:
         "reflection_count": 0,
         "reflection_events": [],
     })
-    # finishing_after_recent_failures 每轮都命中，HARD_LIMIT=2 后才 END
-    assert result["reflection_count"] == REFLECTION_HARD_LIMIT
+    assert result["reflection_count"] == 1
     last = result["messages"][-1]
     assert isinstance(last, AIMessage)
-    assert not last.tool_calls
+    assert last.additional_kwargs.get("source") == "reflection-finish"

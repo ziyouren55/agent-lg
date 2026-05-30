@@ -4,10 +4,13 @@
     START -> call_llm
     call_llm --(route_after_agent)--> tools | reflect | END
     tools -> call_llm
-    reflect -> call_llm
+    reflect --(route_after_reflect)--> call_llm | END
 
 route_after_agent 替掉 LangGraph 内置 tools_condition 的二选一，
-变三选一。判断逻辑全在 reflection.policy 里，router 只做分流。
+变三选一。route_after_reflect 让 force_finish 直达 END，避免
+inject_hint/continue 共用的回 call_llm 边把 force_finish 也带回去
+反复触发 reflect 直到 HARD_LIMIT。判断逻辑全在 reflection.policy
+和 reflect 节点写出的 source 标记上，router 只做分流。
 
 system_prompt 经 build 时注入；每次 call_llm 临时 prepend SystemMessage，
 不进 state、不进 checkpoint——这样改 prompt 不会影响老 checkpoint。
@@ -49,6 +52,26 @@ def route_after_agent(state: ReactState) -> str:
     if triggered:
         return "reflect"
     return END
+
+
+def route_after_reflect(state: ReactState) -> str:
+    """reflect 后路由：force_finish → END，其余 → call_llm。
+
+    判别条件：reflect 节点对 force_finish 写出的 AIMessage 上挂了
+    `additional_kwargs["source"] == "reflection-finish"` 标记，这条路由
+    只读这个标记——不重判 verdict、不再调 LLM。
+
+    inject_hint / continue 都回 call_llm 让 LLM 再决策一次。
+    """
+    msgs = state["messages"]
+    last = msgs[-1] if msgs else None
+    if (
+        isinstance(last, AIMessage)
+        and not last.tool_calls
+        and last.additional_kwargs.get("source") == "reflection-finish"
+    ):
+        return END
+    return "call_llm"
 
 
 def build_react_graph(
@@ -107,6 +130,10 @@ def build_react_graph(
         {"tools": "tools", "reflect": "reflect", END: END},
     )
     g.add_edge("tools", "call_llm")
-    g.add_edge("reflect", "call_llm")
+    g.add_conditional_edges(
+        "reflect",
+        route_after_reflect,
+        {"call_llm": "call_llm", END: END},
+    )
 
     return g.compile(checkpointer=checkpointer)
