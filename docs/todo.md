@@ -28,15 +28,8 @@
 
 施工前要先有 spec。先列设计待办，不写施工任务。
 
-- [ ] 写 `mydocs/specs/YYYY-MM-DD-reflection-design.md`，覆盖：
-  - 触发分类：硬信号（同工具同参数 N 次失败 → 注入 hint，0 LLM call）vs 软信号（无进展 / 任务漂移 / 临近 recursion limit → reflect 节点 LLM 自评）
-  - `ReflectionVerdict` 结构化 schema：`judgment / reasoning / suggested_action / hint_message`
-  - 触发阈值（同工具同参数几次算硬信号？周期性触发间隔多少步？同轮 reflect 上限？）
-  - 图结构：`agent → [stuck_detector] → tools / reflect / END`，reflect 自身回 agent
-  - 状态：是否加 `reflection_count` 字段（or 用 messages 末段重算，纯函数）
-  - 渲染：默认隐藏 vs `--debug` 显示（要不要让用户看到 agent 的"自省"对体感有正面价值？）
-  - slash command `/reflect` 是否做（用户主动触发）
-- [ ] 完成 `递归限制兜底` 与 reflection 联动设计（临近 recursion limit 强制走 reflect 节点决定收尾还是继续）
+- [x] 写 `mydocs/specs/2026-05-30-reflection-design.md` —— 已落 spec + plan，施工已完成（见 changelog）
+- [x] 递归限制兜底 + reflection 联动 —— 已落实 `policy._near_recursion_limit`（step ≥20 触发）
 
 ## Backlog
 

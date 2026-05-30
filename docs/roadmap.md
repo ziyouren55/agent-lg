@@ -42,15 +42,17 @@ Phase 1 的 ReAct 循环靠 LLM 自觉跳出，缺**元认知**与**任务委派
 Phase 2 拆成两个子阶段，2A / 2B 都是主线；做完 Phase 2 即视为 agent 部分阶段性完成，
 切换到 Phase 3 上下文工程。
 
-### Phase 2A —— Reflection 节点
+### Phase 2A —— Reflection 节点（已完成）
 
-补 Phase 1 漏掉的"agent 卡住自检"能力。**关键设计点**（实施前还要写专门的 spec）：
+补 Phase 1 漏掉的"agent 卡住自检"能力。spec 已落 `mydocs/specs/2026-05-30-reflection-design.md`（本仓不追踪），施工见 changelog 2026-05-30。
 
-- 触发分两类：**规则可判的硬信号**（同工具同参数连续失败 N 次 → 直接注入 hint message，0 LLM call）与**语义判断的软信号**（无进展徘徊、任务漂移、临近 recursion limit → reflect 节点 LLM 自评，结构化输出 verdict）
-- LLM reflect 节点用 `with_structured_output(ReflectionVerdict)`，verdict 含 `judgment / reasoning / suggested_action / hint_message`，根据 `suggested_action` 走 `continue / inject_hint / force_finish` 三个分支
-- 默认隐藏 reflection 输出（agent 内部独白），`--debug` flag 才渲染成 dim 颜色 panel
-- reflect 节点自身要有 hard limit（同一轮最多触发 N 次），防 reflect → agent → reflect 循环
-- slash command `/reflect` 让用户在 REPL 里手动触发（可选）
+**实际落地形态**（设计讨论后跟最初草稿有出入，以这版为准）：
+
+- 触发：纯事件 5 条规则（连续工具失败 / 重复 args / 临近 recursion limit / 准备 final 但有未完成 task / 准备 final 但近期失败）—— 周期触发被废
+- verdict：`with_structured_output(ReflectionVerdict)`，4 字段（judgment / reasoning / suggested_action / hint_message）
+- 死循环防护：state 加 `reflection_count` 字段，同轮上限 N=2
+- 渲染：reflect 节点 100% 纯函数写 `reflection_events` 到 state，PanelRenderer 在 `--debug` 模式监听 `on_chain_end` 渲染 dim panel
+- `/reflect` slash command：不做（推到 backlog）
 
 ### Phase 2B —— Subagent / Task 委派
 

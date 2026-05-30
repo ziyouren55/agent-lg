@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2026-05-30 — Phase 2A reflection 节点
+
+- 给 ReAct 图加 "agent 卡住自检" 能力：5 条事件触发规则 + LLM reflect 节点 + 结构化 verdict。
+- 触发规则（policy 纯函数）：连续工具失败 / 重复 args / 临近 recursion limit / 准备 final 但有未完成 task / 准备 final 但近期失败。
+- 替掉 LangGraph 内置 `tools_condition` 为 `route_after_agent`（tools / reflect / END 三选一）。
+- ReactState 新增 `reflection_count` / `reflection_events` 字段（Phase 2A 唯一 state 形态变化）。
+- CLI 加 `--debug` flag，PanelRenderer 在 debug 模式下渲染 reflection panel；默认安静。
+- 新增 30 条测试（schema 5 / policy 11 / node 6 / react 集成 5 / render 3）。
+- 设计：`mydocs/specs/2026-05-30-reflection-design.md`；施工：`mydocs/plans/2026-05-30-reflection-plan.md`。
+- 涉及文件：`src/agent_lg/graphs/reflection/{__init__,schema,policy,node}.py`、`src/agent_lg/graphs/state.py`、`src/agent_lg/graphs/react.py`、`src/agent_lg/cli/{main,oneshot,repl,render}.py`。
+
 ## [2026-05-30] Feature —— task_write 工具：LLM 自管长任务步骤清单
 
 新增 `task_write` 工具让 LLM 在长任务里自管步骤清单（对标 CC 的 TodoWrite）。
