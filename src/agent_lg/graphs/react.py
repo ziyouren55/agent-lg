@@ -1,29 +1,53 @@
-"""最小 ReAct 图工厂。
+"""最小 ReAct 图工厂（Phase 2A：加 reflection 节点）。
 
 图结构：
     START -> call_llm
-    call_llm --(tools_condition)--> tools | END
+    call_llm --(route_after_agent)--> tools | reflect | END
     tools -> call_llm
+    reflect -> call_llm
 
-LLM 自决循环何时停（不输出 tool_calls 即停）。
-LangGraph 默认 25 步 GraphRecursionError 兜底，不写 max_steps。
+route_after_agent 替掉 LangGraph 内置 tools_condition 的二选一，
+变三选一。判断逻辑全在 reflection.policy 里，router 只做分流。
 
 system_prompt 经 build 时注入；每次 call_llm 临时 prepend SystemMessage，
 不进 state、不进 checkpoint——这样改 prompt 不会影响老 checkpoint。
+
+详细设计见 mydocs/specs/2026-05-30-reflection-design.md。
 """
 
 from __future__ import annotations
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import AIMessage, SystemMessage
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.prebuilt import ToolNode
 
+from agent_lg.graphs.reflection import make_reflect_node, should_reflect
 from agent_lg.graphs.state import ReactState
 from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
+
+
+def route_after_agent(state: ReactState) -> str:
+    """三选一路由：tools / reflect / END。
+
+    判断顺序：
+    1. 末尾 AIMessage 有 tool_calls → tools
+    2. policy.should_reflect 命中规则 → reflect
+    3. 否则 → END
+
+    router 严格只做分流，不做业务判断；规则全在 reflection.policy。
+    """
+    msgs = state["messages"]
+    last = msgs[-1] if msgs else None
+    if isinstance(last, AIMessage) and last.tool_calls:
+        return "tools"
+    triggered, _rule = should_reflect(state)
+    if triggered:
+        return "reflect"
+    return END
 
 
 def build_react_graph(
@@ -32,12 +56,14 @@ def build_react_graph(
     checkpointer: BaseCheckpointSaver | None = None,
     system_prompt: str | None = None,
 ) -> CompiledStateGraph:
-    """构建并编译最小 ReAct 图。
+    """构建并编译 ReAct + reflection 图。
 
     Args:
-        llm: 已就绪的 chat model。调用方负责构造（DI）。
+        llm: 已就绪的 chat model。同时用作 agent llm 和 reflect llm
+            （reflect 走 with_structured_output(ReflectionVerdict)，
+            因此传未 bind tools 的原始 llm；node 内部不会再 bind tools）。
         tools: 工具列表。空表合法 —— LLM 永远拿不到 tool schema，
-               tools_condition 永远走 END，第一轮直接 finish。
+               router 第一轮直接 finish。
         checkpointer: 可选状态持久化。REPL 模式传 InMemorySaver()，
             单次模式传 None（无状态一次性）。
         system_prompt: 可选 system prompt 覆写。None 或空串 "" 时用
@@ -45,7 +71,9 @@ def build_react_graph(
             拼字符串时拼出空串而静默禁掉 prompt。
 
     Returns:
-        编译好的 graph，调 .ainvoke({"messages": [HumanMessage(...)]}) 启动。
+        编译好的 graph。调用方调
+        `app.ainvoke({"messages": [...], "reflection_count": 0, "reflection_events": []})`
+        启动。
     """
     chat = llm.bind_tools(tools)
     prompt_text = system_prompt or DEFAULT_REACT_SYSTEM_PROMPT
@@ -56,14 +84,22 @@ def build_react_graph(
         )
         return {"messages": [reply]}
 
+    reflect_node = make_reflect_node(llm)
+
     g = StateGraph(ReactState)
     g.add_node("call_llm", call_llm)
     # handle_tool_errors=True：工具抛任意异常都包成 ToolMessage 喂回 LLM，
     # 不让图本身崩。LLM 看到错误后自己决定是放弃还是改参重试。
     g.add_node("tools", ToolNode(tools, handle_tool_errors=True))
+    g.add_node("reflect", reflect_node)
+
     g.add_edge(START, "call_llm")
     g.add_conditional_edges(
-        "call_llm", tools_condition, {"tools": "tools", END: END}
+        "call_llm",
+        route_after_agent,
+        {"tools": "tools", "reflect": "reflect", END: END},
     )
     g.add_edge("tools", "call_llm")
+    g.add_edge("reflect", "call_llm")
+
     return g.compile(checkpointer=checkpointer)
