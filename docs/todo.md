@@ -53,3 +53,27 @@
 - [ ] Reflection 节点：检测连续无进展（同样的工具调用、同样的失败）触发自检
 - [ ] 递归限制兜底：捕获 GraphRecursionError 包成友好消息
 - [ ] 动态 system prompt：把 cwd / git status / CLAUDE.md 拼到 prompt 头部
+
+## 长期架构约束（"基础型 Agent" 红线）
+
+> 项目目标是做基础型 Agent —— 核心层通用，领域能力靠 prompt + 工具表 + profile 切换实现。
+> 现在不做 profile 系统（YAGNI），但所有新特性都不能引入新的领域绑定，否则未来转型成本会累积。
+
+**核心层（`src/agent_lg/{graphs,prompts,tools,state}`）禁止引入领域专用字段或硬编码：**
+
+- **state 字段必须是通用的**（messages / todos / memory / ...）—— 不能有 `code_changes`、`tickets`、`documents` 等领域字段
+- **工具 schema 的参数必须是通用类型**（str / list[str] / int / ...）—— 不能有 `target_file`、`customer_id` 等领域语义参数
+- **prompt 内容可以是领域特定的**（当前 `prompts/react.py` 偏 code agent），但 **prompt 文件本身可替换**（`build_react_graph(system_prompt=...)` 已支持）
+- **图节点不能 `import` 具体工具** —— 工具通过 `tools` 参数注入（已就位）
+- **CLI 等入口层可以绑定具体 profile**（如 `cli/oneshot.py` 直接 import `BUILTIN_TOOLS`），这是入口层职责，不是核心层污染
+
+**已知的轻度绑定，不必现在还，做对应特性时顺手清掉：**
+
+- `prompts/react.py` 硬编码 5 个工具名 —— 等做"动态 system prompt 拼装"时根据 `tools` 参数生成工具段，自动解决
+- `cli/oneshot.py:20` 硬编码 `BUILTIN_TOOLS` —— 等真有第二个 profile 需求时加 `--profile` 参数
+
+**触发"领域插件化"的真实信号（出现任一即可启动 profile 系统设计）：**
+
+- 出现第二组工具集（非代码场景，如客服 / 研究 / 数据分析）
+- 出现需要领域专用 state 字段的特性（一时拼不进 messages / todos / memory）
+- 用户明确要求跨领域复用同一份核心代码
