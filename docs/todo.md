@@ -29,6 +29,7 @@
 - [ ] CLI：把硬编码的 `BUILTIN_TOOLS` 切到 `ToolRegistry`（一旦后者落地）
 - [ ] CLI：考虑加 `--tools` 白名单参数控制本次开放给 LLM 的工具集
 - [x] ReAct 图接入 system prompt —— 见 changelog 2026-05-30
+- [x] task_write 工具：LLM 自管长任务步骤清单 —— 见 changelog 2026-05-30
 
 ## Backlog
 

@@ -1,5 +1,37 @@
 # 变更记录
 
+## [2026-05-30] Feature —— task_write 工具：LLM 自管长任务步骤清单
+
+新增 `task_write` 工具让 LLM 在长任务里自管步骤清单（对标 CC 的 TodoWrite）。
+schema：`tasks: list[{content: str, status: "pending"|"in_progress"|"completed"}]`，
+全量覆写式调用，"最新一次 ToolMessage 即真理"。
+
+**架构原则**：守"基础型 agent 红线"——不动 state schema、不动 ReAct 图、不动节点；
+task_write 是普通 `@tool`，数据自然落在 `state["messages"]` 的 ToolMessage 里。
+
+**接口**：`task_write(tasks: list[TaskItem])` —— 抛 ToolError 拒绝空列表 / 多项 in_progress。
+
+**CLI 渲染**：
+- task_write 工具结果走青色 `📋 任务清单` 面板（普通工具仍走黄色 tool_result）
+- 每轮结束（oneshot 单次 / REPL 一轮）调 `Renderer.finalize()`：TTY 下折叠本轮
+  task_write 面板（ANSI cursor up + erase）并打分隔线；非 TTY 仅打分隔线
+
+**Prompt 改动**：
+- 工具列表追加 task_write 一行
+- "任务节奏"段重写：教 LLM 何时调（复杂任务才调）+ 状态机推进规则
+
+**涉及文件**：
+- 新建 `src/agent_lg/tools/task_write.py`、`tests/unit/tools/test_task_write.py`
+- 修改 `src/agent_lg/tools/__init__.py`（加进 BUILTIN_TOOLS）
+- 修改 `src/agent_lg/prompts/react.py`（任务节奏段重写）
+- 修改 `src/agent_lg/cli/render.py`（task_write 面板 + finalize 折叠）
+- 修改 `src/agent_lg/cli/oneshot.py`、`src/agent_lg/cli/repl.py`（调用 finalize）
+- 修改 `tests/unit/cli/test_render.py`（追加 6 个新 case）
+- 修改 `tests/unit/cli/test_oneshot.py`、`tests/unit/cli/test_repl.py`（FakeRenderer 跟进 Renderer Protocol）
+
+**Spec / Plan**：`mydocs/specs/2026-05-30-task-write-tool-design.md`、
+`mydocs/plans/2026-05-30-task-write-tool-plan.md`
+
 ## [2026-05-30] Feature —— ReAct 图接入 system prompt
 
 给 `build_react_graph` 加 `system_prompt: str | None = None` 参数，None 或空串走默认；
