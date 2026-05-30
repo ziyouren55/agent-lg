@@ -277,3 +277,80 @@ async def test_finalize_resets_state_for_next_turn() -> None:
     # finalize 应该把上一轮记录清空，本轮只记录了 1 个面板
     assert len(r._task_write_panel_lines) == 1
     assert r._task_write_panel_lines[0] > 0
+
+
+def test_renderer_dispatches_reflection_event_in_debug() -> None:
+    r, _ = _make_renderer_with_console(force_terminal=True)
+    r.debug = True
+    r.step = 5
+    event = {
+        "event": "on_chain_end",
+        "name": "reflect",
+        "data": {
+            "output": {
+                "reflection_events": [
+                    {
+                        "judgment": "stuck",
+                        "reasoning": "工具反复失败",
+                        "suggested_action": "inject_hint",
+                        "hint_message": "改用 glob_search",
+                        "triggered_by": "consecutive_tool_failures",
+                    }
+                ]
+            }
+        },
+    }
+    panels = r._dispatch(event)
+    assert len(panels) == 1
+    assert "reflection" in str(panels[0].title)
+
+
+def test_renderer_skips_reflection_in_non_debug() -> None:
+    r, _ = _make_renderer_with_console(force_terminal=True)
+    r.debug = False
+    event = {
+        "event": "on_chain_end",
+        "name": "reflect",
+        "data": {
+            "output": {
+                "reflection_events": [
+                    {
+                        "judgment": "stuck",
+                        "reasoning": "x",
+                        "suggested_action": "continue",
+                        "hint_message": None,
+                        "triggered_by": "near_recursion_limit",
+                    }
+                ]
+            }
+        },
+    }
+    panels = r._dispatch(event)
+    assert panels == []
+
+
+def test_renderer_reflection_panel_includes_hint_when_present() -> None:
+    r, buf = _make_renderer_with_console(force_terminal=False)
+    r.debug = True
+    r.step = 3
+    event = {
+        "event": "on_chain_end",
+        "name": "reflect",
+        "data": {
+            "output": {
+                "reflection_events": [
+                    {
+                        "judgment": "stuck",
+                        "reasoning": "x",
+                        "suggested_action": "inject_hint",
+                        "hint_message": "改用 glob_search 找文件",
+                        "triggered_by": "consecutive_tool_failures",
+                    }
+                ]
+            }
+        },
+    }
+    panels = r._dispatch(event)
+    r.console.print(panels[0])
+    out = buf.getvalue()
+    assert "改用 glob_search 找文件" in out

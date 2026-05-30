@@ -113,7 +113,32 @@ class PanelRenderer:
             # ToolMessage.name 是兜底（测试 fixture 也设了）
             tool_name = event.get("name") or getattr(output, "name", "") or ""
             return self._render_tool(output, tool_name)
+        if kind == "on_chain_end" and self.debug:
+            return self._render_reflection_if_any(event)
         return []
+
+    def _render_reflection_if_any(self, event: dict) -> list[Panel]:
+        """LangGraph 节点结束事件里，只有 name=='reflect' 的节点输出我们关心。"""
+        if event.get("name") != "reflect":
+            return []
+        output = event.get("data", {}).get("output") or {}
+        events: list[dict] = output.get("reflection_events", []) or []
+        return [self._render_reflection_panel(ev) for ev in events]
+
+    def _render_reflection_panel(self, ev: dict) -> Panel:
+        body_lines = [
+            f"[dim]judgment[/dim]:  {ev['judgment']}",
+            f"[dim]reason[/dim]:    {ev['reasoning']}",
+            f"[dim]action[/dim]:    {ev['suggested_action']}",
+            f"[dim]trigger[/dim]:   {ev['triggered_by']}",
+        ]
+        if ev.get("hint_message"):
+            body_lines.append(f"[dim]hint[/dim]:      {ev['hint_message']}")
+        return Panel(
+            "\n".join(body_lines),
+            title=f"step {self.step} · reflection",
+            border_style="dim",
+        )
 
     def _render_ai(self, msg: AIMessage) -> list[Panel]:
         panels: list[Panel] = []
