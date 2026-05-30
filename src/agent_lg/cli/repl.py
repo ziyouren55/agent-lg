@@ -140,7 +140,11 @@ class Repl:
 
     async def _run_turn(self, prompt: str) -> None:
         try:
-            inputs = {"messages": [HumanMessage(content=prompt)]}
+            inputs = {
+                "messages": [HumanMessage(content=prompt)],
+                "reflection_count": 0,
+                "reflection_events": [],
+            }
             await self.renderer.render(
                 self.app.astream_events(inputs, config=self.config, version="v2")
             )
@@ -336,5 +340,5 @@ async def run_repl(args: argparse.Namespace) -> None:
         tools=BUILTIN_TOOLS,
         checkpointer=InMemorySaver(),
     )
-    repl = Repl(app, console, default_renderer_factory(console))
+    repl = Repl(app, console, default_renderer_factory(console, debug=args.debug))
     await repl.run()

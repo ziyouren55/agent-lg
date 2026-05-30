@@ -51,8 +51,9 @@ class PanelRenderer:
     ANSWER_BORDER = "green"
     TASK_WRITE_BORDER = "cyan"
 
-    def __init__(self, console: Console) -> None:
+    def __init__(self, console: Console, debug: bool = False) -> None:
         self.console = console
+        self.debug = debug
         self.step = 0
         # 本轮（finalize 之前）渲染过的每个 task_write 面板的行高，用于 ANSI 折叠
         self._task_write_panel_lines: list[int] = []
@@ -158,6 +159,6 @@ class PanelRenderer:
         return json.dumps(args, ensure_ascii=False, indent=2)
 
 
-def default_renderer_factory(console: Console) -> RendererFactory:
+def default_renderer_factory(console: Console, debug: bool = False) -> RendererFactory:
     """返回一个零参工厂，每次调都产出新 PanelRenderer 实例（step 自然归零）。"""
-    return lambda: PanelRenderer(console)
+    return lambda: PanelRenderer(console, debug=debug)

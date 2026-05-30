@@ -46,6 +46,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="单次任务的提示语；不传则进入 REPL 模式。",
     )
     parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="显示 reflection 内部独白等调试面板。",
+    )
+    parser.add_argument(
         "--version",
         action="version",
         version=f"agent-lg {_version()}",

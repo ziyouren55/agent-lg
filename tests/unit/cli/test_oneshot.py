@@ -50,10 +50,10 @@ async def test_oneshot_runs_to_completion(monkeypatch: pytest.MonkeyPatch) -> No
     fake_app = _FakeApp(events=[{"event": "on_chat_model_end", "data": {"output": None}}])
     fake_renderer = _FakeRenderer()
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", lambda: fake_app)
-    monkeypatch.setattr(oneshot_mod, "_build_oneshot_renderer", lambda console: fake_renderer)
+    monkeypatch.setattr(oneshot_mod, "_build_oneshot_renderer", lambda console, debug: fake_renderer)
     monkeypatch.setattr(oneshot_mod, "load_dotenv", lambda: None)
 
-    await oneshot_mod.run_oneshot(Namespace(prompt="hello"))
+    await oneshot_mod.run_oneshot(Namespace(prompt="hello", debug=False))
 
     assert len(fake_renderer.consumed) == 1
 
@@ -68,4 +68,4 @@ async def test_oneshot_propagates_agent_error(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(oneshot_mod, "load_dotenv", lambda: None)
 
     with pytest.raises(ConfigError, match="missing LLM_API_KEY"):
-        await oneshot_mod.run_oneshot(Namespace(prompt="hello"))
+        await oneshot_mod.run_oneshot(Namespace(prompt="hello", debug=False))

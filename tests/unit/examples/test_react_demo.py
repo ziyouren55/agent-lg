@@ -29,7 +29,11 @@ async def test_react_demo_accepts_fake_llm_and_tools() -> None:
     app = build_demo(llm=fake, tools=[])
 
     result = await app.ainvoke(
-        {"messages": [HumanMessage(content="ping")]}
+        {
+            "messages": [HumanMessage(content="ping")],
+            "reflection_count": 0,
+            "reflection_events": [],
+        }
     )
 
     msgs = result["messages"]
