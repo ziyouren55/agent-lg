@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+from agent_lg.graphs.reflection.node import make_reflect_node
 from agent_lg.graphs.reflection.policy import should_reflect
 from agent_lg.graphs.reflection.schema import ReflectionEvent, ReflectionVerdict
 
-__all__ = ["ReflectionEvent", "ReflectionVerdict", "should_reflect"]
+__all__ = [
+    "ReflectionEvent",
+    "ReflectionVerdict",
+    "make_reflect_node",
+    "should_reflect",
+]

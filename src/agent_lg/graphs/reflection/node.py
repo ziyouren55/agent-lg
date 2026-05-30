@@ -1,0 +1,63 @@
+"""Reflect 节点工厂。
+
+make_reflect_node(reflect_llm) -> async callable(state) -> update dict
+
+reflect_node 是纯函数：
+- 输入 state
+- 调 reflect_llm.with_structured_output(ReflectionVerdict).ainvoke(messages)
+- 输出 state update dict（含 reflection_count、reflection_events、可选 messages）
+
+不做 console.print / logger.info / 任何副作用。"被观察"诉求由调用方读
+state["reflection_events"]。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Awaitable, Callable
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, SystemMessage
+
+from agent_lg.graphs.reflection import policy
+from agent_lg.graphs.reflection.schema import ReflectionEvent, ReflectionVerdict
+
+ReflectNode = Callable[[dict], Awaitable[dict[str, Any]]]
+
+
+def make_reflect_node(reflect_llm: BaseChatModel) -> ReflectNode:
+    """工厂式构造 reflect 节点，闭包持有 reflect_llm 的 structured 形态。"""
+    structured = reflect_llm.with_structured_output(ReflectionVerdict)
+
+    async def reflect_node(state: dict) -> dict[str, Any]:
+        verdict: ReflectionVerdict = await structured.ainvoke(state["messages"])
+        # 重跑 should_reflect 拿 triggered_by。这是小冗余，换 router 的纯洁。
+        _, rule = policy.should_reflect(state)
+
+        event: ReflectionEvent = {
+            "judgment": verdict.judgment,
+            "reasoning": verdict.reasoning,
+            "suggested_action": verdict.suggested_action,
+            "hint_message": verdict.hint_message,
+            "triggered_by": rule or "unknown",
+        }
+
+        update: dict[str, Any] = {
+            "reflection_count": state["reflection_count"] + 1,
+            "reflection_events": [event],
+        }
+
+        if verdict.suggested_action == "inject_hint" and verdict.hint_message:
+            update["messages"] = [SystemMessage(
+                content=verdict.hint_message,
+                additional_kwargs={"source": "reflection"},
+            )]
+        elif verdict.suggested_action == "force_finish":
+            update["messages"] = [AIMessage(
+                content=verdict.hint_message or "[reflection: 强制收尾]",
+                additional_kwargs={"source": "reflection-finish"},
+            )]
+        # continue：不动 messages，下一轮 LLM 重新决策
+
+        return update
+
+    return reflect_node
