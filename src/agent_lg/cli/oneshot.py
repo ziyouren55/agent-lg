@@ -38,4 +38,7 @@ async def run_oneshot(args: argparse.Namespace) -> None:
     app = _build_oneshot_app()
     renderer = _build_oneshot_renderer(console)
     inputs = {"messages": [HumanMessage(content=args.prompt)]}
-    await renderer.render(app.astream_events(inputs, version="v2"))
+    try:
+        await renderer.render(app.astream_events(inputs, version="v2"))
+    finally:
+        await renderer.finalize()

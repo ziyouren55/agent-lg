@@ -23,11 +23,15 @@ from agent_lg.errors import ConfigError
 class _FakeRenderer:
     def __init__(self) -> None:
         self.calls = 0
+        self.finalize_calls = 0
 
     async def render(self, events: AsyncIterator[dict]) -> None:
         self.calls += 1
         async for _ in events:
             pass
+
+    async def finalize(self) -> None:
+        self.finalize_calls += 1
 
 
 class _FakeApp:

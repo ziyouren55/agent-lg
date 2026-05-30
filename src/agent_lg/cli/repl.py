@@ -156,6 +156,11 @@ class Repl:
                 title="意外错误",
                 border_style="red",
             ))
+        finally:
+            # 无论 render 正常返回 / 抛 AgentError / 抛其他异常 / 被
+            # CancelledError 击穿，都要让 renderer 跑视觉收尾（折叠
+            # task_write 面板 + 打分隔线），保证用户看到干净的回合边界。
+            await self.renderer.finalize()
 
     def _handle_idle_interrupt(self) -> None:
         """空闲提示符按 Ctrl+C：双击窗口内退出，否则只提示。

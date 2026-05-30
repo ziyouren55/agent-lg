@@ -18,10 +18,14 @@ class _FakeRenderer:
 
     def __init__(self) -> None:
         self.consumed: list[dict] = []
+        self.finalize_calls = 0
 
     async def render(self, events: AsyncIterator[dict]) -> None:
         async for ev in events:
             self.consumed.append(ev)
+
+    async def finalize(self) -> None:
+        self.finalize_calls += 1
 
 
 class _FakeApp:
