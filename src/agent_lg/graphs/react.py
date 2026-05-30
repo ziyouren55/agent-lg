@@ -25,6 +25,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode
 
+from agent_lg.graphs._messages import ensure_user_terminal
 from agent_lg.graphs.reflection import make_reflect_node, should_reflect
 from agent_lg.graphs.state import ReactState
 from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
@@ -79,8 +80,14 @@ def build_react_graph(
     prompt_text = system_prompt or DEFAULT_REACT_SYSTEM_PROMPT
 
     async def call_llm(state: ReactState) -> dict:
+        # ensure_user_terminal 兼容 Anthropic 协议（要求 conversation 末尾
+        # 是 user message）。reflect 节点判 continue 后回 call_llm 时，
+        # state["messages"] 末尾可能是 AIMessage（agent 上一轮已给 final
+        # answer 但 policy 触发 reflect），直接喂会被 Anthropic 网关 400 拒。
+        # 纯 ReAct 路径下末尾本来就是 user/tool，归一是 no-op。
+        normalized = ensure_user_terminal(state["messages"])
         reply = await chat.ainvoke(
-            [SystemMessage(prompt_text), *state["messages"]]
+            [SystemMessage(prompt_text), *normalized]
         )
         return {"messages": [reply]}
 
