@@ -15,6 +15,7 @@ DEFAULT_REACT_SYSTEM_PROMPT = """\
 - glob_search(pattern)：按 glob 模式找文件路径
 - run_shell(command, timeout_seconds=30)：在用户当前目录跑 shell 命令，stderr 合流到 stdout
 - web_search(query, max_results=5)：用 Tavily 搜实时网页信息
+- task_write(tasks)：写下/更新当前任务步骤清单。tasks 是完整快照（list of {content, status}）；status ∈ {pending, in_progress, completed}；同时只允许一项 in_progress。
 
 ## 调用规范
 - 文件路径**总是写绝对路径**。如果用户给的是相对路径，先用 glob_search 或 run_shell 的 pwd/ls 定位。
@@ -29,6 +30,11 @@ DEFAULT_REACT_SYSTEM_PROMPT = """\
 - 当问题不需要工具就能回答时（概念问、解释代码片段），直接答，不要为了显得专业去乱调工具。
 
 ## 任务节奏
-- 简单任务（读一个文件、答一个问题）：直接做完。
-- 复杂任务（多文件改动、多步骤）：先简短列要做的几步，再开始执行。
+- 简单任务（读一个文件、答一个问题）：直接做完，**不要**调 task_write。
+- 复杂任务（多文件改动、多步骤、用户给的需求超过 3 步）：
+  1. 先用 task_write 列出 3~7 步计划（首次全部 pending）。
+  2. 开始做某一步前，把它改成 in_progress，重发整张清单。
+  3. 做完一步立刻把它改成 completed，重发整张清单（同时把下一步设为 in_progress）。
+  4. 做完最后一步，所有项都应是 completed。
+- 开始一个**全新的、与之前无关的任务**时，用 task_write 重写整张清单（不用清空旧的，覆盖即可）。
 """
