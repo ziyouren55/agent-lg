@@ -152,6 +152,46 @@ def test_non_task_write_tool_message_still_renders_yellow_panel() -> None:
     assert "tool_result" in str(panels[0].title)
 
 
+def test_task_write_routes_via_top_level_event_name() -> None:
+    """回归保护：LangGraph astream_events v2 把工具名放顶层 event["name"]，
+    不放 data["name"]。早期实现误读 data["name"] 导致 task_write 永远走
+    通用黄色面板——这条断言钉死真实事件形状。"""
+    r = _make_renderer()
+    r.step = 1
+    event = {
+        "event": "on_tool_end",
+        "name": "task_write",
+        "data": {
+            "output": ToolMessage(
+                content="📋 任务清单（共 1 项）\n[ ] 1. x",
+                tool_call_id="tc1",
+            ),
+        },
+    }
+    panels = r._dispatch(event)
+    assert len(panels) == 1
+    assert "任务清单" in str(panels[0].title)
+
+
+def test_task_write_routes_via_tool_message_name_fallback() -> None:
+    """回归保护：当顶层 event["name"] 缺失，用 ToolMessage.name 兜底。"""
+    r = _make_renderer()
+    r.step = 1
+    event = {
+        "event": "on_tool_end",
+        "data": {
+            "output": ToolMessage(
+                content="📋 任务清单（共 1 项）\n[ ] 1. x",
+                tool_call_id="tc1",
+                name="task_write",
+            ),
+        },
+    }
+    panels = r._dispatch(event)
+    assert len(panels) == 1
+    assert "任务清单" in str(panels[0].title)
+
+
 async def test_finalize_in_tty_clears_task_write_panels_and_prints_separator() -> None:
     """TTY 下 finalize 折叠本轮 task_write 面板并打分隔线。"""
     r, buf = _make_renderer_with_console(force_terminal=True)

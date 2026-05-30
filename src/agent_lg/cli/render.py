@@ -94,7 +94,12 @@ class PanelRenderer:
     def _is_task_write_panel(event: dict, panel: Panel) -> bool:
         if event.get("event") != "on_tool_end":
             return False
-        return event.get("data", {}).get("name") == _TASK_WRITE_TOOL_NAME
+        # LangGraph astream_events v2 把工具名放在顶层 event["name"]；
+        # ToolMessage 自己也带 .name。两个来源任一命中即认。
+        if event.get("name") == _TASK_WRITE_TOOL_NAME:
+            return True
+        output = event.get("data", {}).get("output")
+        return getattr(output, "name", None) == _TASK_WRITE_TOOL_NAME
 
     def _dispatch(self, event: dict) -> list[Panel]:
         kind = event.get("event")
@@ -102,8 +107,11 @@ class PanelRenderer:
             self.step += 1
             return self._render_ai(event["data"]["output"])
         if kind == "on_tool_end":
-            tool_name = event.get("data", {}).get("name", "")
-            return self._render_tool(event["data"]["output"], tool_name)
+            output = event["data"]["output"]
+            # 同 _is_task_write_panel：顶层 event["name"] 是 LangGraph 的真实形状，
+            # ToolMessage.name 是兜底（测试 fixture 也设了）
+            tool_name = event.get("name") or getattr(output, "name", "") or ""
+            return self._render_tool(output, tool_name)
         return []
 
     def _render_ai(self, msg: AIMessage) -> list[Panel]:
