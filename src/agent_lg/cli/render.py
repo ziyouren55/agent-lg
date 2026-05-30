@@ -78,24 +78,15 @@ class PanelRenderer:
         self._task_write_panel_lines = []
 
     def _print_and_track(self, event: dict, panel: Panel) -> None:
-        """打印面板；如果是 task_write 面板，用实际行高更新追踪记录。
-
-        _dispatch 在创建 task_write 面板时已占位 0；这里补充真实行高。
-        """
+        """打印面板；如果是 task_write 面板，记录实际行高用于稍后折叠。"""
         if self._is_task_write_panel(event, panel):
-            # 用 console.capture() 量行高，再写回原 file
             with self.console.capture() as cap:
                 self.console.print(panel)
             text = cap.get()
             self.console.file.write(text)
             self.console.file.flush()
-            # 行高 = 输出文本里的换行符数（最后一行 print 自带 \n）
             line_count = text.count("\n")
-            # 替换 _dispatch 占的哨兵 0 为真实行高
-            if self._task_write_panel_lines:
-                self._task_write_panel_lines[-1] = line_count
-            else:
-                self._task_write_panel_lines.append(line_count)
+            self._task_write_panel_lines.append(line_count)
         else:
             self.console.print(panel)
 
@@ -143,8 +134,6 @@ class PanelRenderer:
 
     def _render_tool(self, msg: ToolMessage, tool_name: str = "") -> list[Panel]:
         if tool_name == _TASK_WRITE_TOOL_NAME:
-            # 占位 0；若通过 render() 路径，_print_and_track 会更新为真实行高
-            self._task_write_panel_lines.append(0)
             return [Panel(
                 str(msg.content),
                 title=f"step {self.step} · 📋 任务清单",

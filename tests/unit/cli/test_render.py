@@ -169,7 +169,7 @@ async def test_finalize_in_tty_clears_task_write_panels_and_prints_separator() -
     }
     r.step = 1
     for panel in r._dispatch(event):
-        r.console.print(panel)
+        r._print_and_track(event, panel)
     await r.finalize()
     out = buf.getvalue()
     # ANSI 清行序列（CSI nA cursor up + CSI 2K erase line）应出现
@@ -194,7 +194,7 @@ async def test_finalize_in_non_tty_only_prints_separator() -> None:
     }
     r.step = 1
     for panel in r._dispatch(event):
-        r.console.print(panel)
+        r._print_and_track(event, panel)
     await r.finalize()
     out = buf.getvalue()
     # 非 TTY：cursor up 序列不应出现
@@ -228,11 +228,12 @@ async def test_finalize_resets_state_for_next_turn() -> None:
     }
     r.step = 1
     for panel in r._dispatch(event):
-        r.console.print(panel)
+        r._print_and_track(event, panel)
     await r.finalize()
     # 再走一轮
     r.step = 2
     for panel in r._dispatch(event):
-        r.console.print(panel)
-    # finalize 不应把上一轮的面板再算进来
-    assert r._task_write_panel_lines == [r._task_write_panel_lines[-1]]
+        r._print_and_track(event, panel)
+    # finalize 应该把上一轮记录清空，本轮只记录了 1 个面板
+    assert len(r._task_write_panel_lines) == 1
+    assert r._task_write_panel_lines[0] > 0
