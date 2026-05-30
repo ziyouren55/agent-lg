@@ -1,44 +1,17 @@
 """Reflect 节点单元测试。
 
 reflect_node 是纯函数：输入 state，输出 update dict。LLM 调用通过
-FakeWithStructured stub 出来；no live LLM、no console、no IO。
+FakeWithStructured stub 出来（在 tests/unit/graphs/_fakes.py）；
+no live LLM、no console、no IO。
 """
 
 from __future__ import annotations
 
-from typing import Any
-
-from langchain_core.language_models.fake_chat_models import (
-    FakeMessagesListChatModel,
-)
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langchain_core.runnables import Runnable
 
 from agent_lg.graphs.reflection.node import make_reflect_node
 from agent_lg.graphs.reflection.schema import ReflectionVerdict
-
-
-class FakeWithStructured(FakeMessagesListChatModel):
-    """FakeMessagesListChatModel 默认不实现 with_structured_output。
-
-    给 reflect_node 测试用：构造时传入要返回的 ReflectionVerdict 列表，
-    with_structured_output(...).ainvoke(...) 按序弹出。"""
-
-    def __init__(self, *args: Any, structured_responses: list | None = None, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        object.__setattr__(self, "_structured_responses", list(structured_responses or []))
-
-    def with_structured_output(self, schema: Any, **kwargs: Any) -> Runnable:  # noqa: ARG002
-        responses = self._structured_responses
-
-        class _Stub(Runnable):
-            async def ainvoke(self, input: Any, config: Any = None, **kw: Any) -> Any:  # noqa: ARG002
-                return responses.pop(0)
-
-            def invoke(self, input: Any, config: Any = None, **kw: Any) -> Any:  # noqa: ARG002
-                return responses.pop(0)
-
-        return _Stub()
+from tests.unit.graphs._fakes import FakeWithStructured
 
 
 def _state(messages: list, reflection_count: int = 0) -> dict:

@@ -6,30 +6,16 @@
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import Any
 
-from langchain_core.language_models.fake_chat_models import (
-    FakeMessagesListChatModel,
-)
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langchain_core.runnables import Runnable as _Runnable
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
 from agent_lg.graphs import build_react_graph
-from agent_lg.graphs.reflection.node import make_reflect_node as _make_reflect_node  # noqa: F401  保留以便后续 fixture 用
-from agent_lg.graphs.reflection.schema import ReflectionVerdict as _ReflectionVerdict
-
-
-class FakeChatModelWithTools(FakeMessagesListChatModel):
-    """FakeMessagesListChatModel 默认不实现 bind_tools。
-
-    ReAct 工厂内部要 chat.bind_tools(tools)，所以测试 fake 必须覆写
-    bind_tools 为 no-op：fake 本来就脚本化回放消息，绑不绑工具不影响输出。
-    """
-
-    def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> "FakeChatModelWithTools":
-        return self
+from agent_lg.graphs.reflection.policy import REFLECTION_HARD_LIMIT
+from agent_lg.graphs.reflection.schema import ReflectionVerdict
+from tests.unit.graphs._fakes import FakeChatModelWithTools, FakeWithStructured
 
 
 class _CapturingFake(FakeChatModelWithTools):
@@ -67,26 +53,6 @@ def _ai_with_tool_call(name: str, args: dict, call_id: str = "call_1") -> AIMess
             {"name": name, "args": args, "id": call_id, "type": "tool_call"}
         ],
     )
-
-
-class _FakeWithStructured(FakeChatModelWithTools):
-    """ReAct 集成测试用：覆写 with_structured_output 让 reflect 节点也能跑。"""
-
-    def __init__(self, *args: Any, structured_responses: list | None = None, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        object.__setattr__(self, "_structured_responses", list(structured_responses or []))
-
-    def with_structured_output(self, schema: Any, **kwargs: Any) -> _Runnable:  # noqa: ARG002
-        responses = self._structured_responses
-
-        class _Stub(_Runnable):
-            async def ainvoke(self, input: Any, config: Any = None, **kw: Any) -> Any:  # noqa: ARG002
-                return responses.pop(0)
-
-            def invoke(self, input: Any, config: Any = None, **kw: Any) -> Any:  # noqa: ARG002
-                return responses.pop(0)
-
-        return _Stub()
 
 
 async def test_react_no_tool_call_finishes_immediately() -> None:
@@ -140,8 +106,8 @@ async def test_react_tool_error_returned_as_tool_message() -> None:
     # 这条测试在 Phase 2A 之后变多事件：boom 抛错 → AI 无 tool_calls 收尾 →
     # 触发 finishing_after_recent_failures 进 reflect → continue 不动 messages →
     # call_llm 再来一轮 → 又触发 reflect 直到 HARD_LIMIT=2 后 router 走 END。
-    # 用 _FakeWithStructured 备 2 条 continue verdict + 足够的 chat 响应。
-    fake = _FakeWithStructured(
+    # 用 FakeWithStructured 备 2 条 continue verdict + 足够的 chat 响应。
+    fake = FakeWithStructured(
         responses=[
             _ai_with_tool_call("boom", {"x": "kaboom"}),
             AIMessage(content="recovered after error"),
@@ -149,12 +115,12 @@ async def test_react_tool_error_returned_as_tool_message() -> None:
             AIMessage(content="final"),
         ],
         structured_responses=[
-            _ReflectionVerdict(
+            ReflectionVerdict(
                 judgment="on_track",
                 reasoning="错误已知，继续",
                 suggested_action="continue",
             ),
-            _ReflectionVerdict(
+            ReflectionVerdict(
                 judgment="on_track",
                 reasoning="再判一次",
                 suggested_action="continue",
@@ -306,7 +272,11 @@ async def test_route_after_agent_with_tool_calls_routes_to_tools() -> None:
         "reflection_events": [],
     })
     # 路径：Human → AI(tool_call) → Tool → AI(done) ⇒ 4 条
-    assert len(result["messages"]) == 4
+    msgs = result["messages"]
+    assert len(msgs) == 4
+    assert isinstance(msgs[1], AIMessage) and msgs[1].tool_calls
+    assert isinstance(msgs[2], ToolMessage)
+    assert isinstance(msgs[3], AIMessage) and not msgs[3].tool_calls
 
 
 async def test_route_after_agent_no_tool_calls_clean_state_routes_to_end() -> None:
@@ -328,7 +298,7 @@ async def test_route_after_agent_no_tool_calls_clean_state_routes_to_end() -> No
 
 async def test_route_after_agent_no_tool_calls_with_failures_routes_to_reflect() -> None:
     """末尾连续失败 + LLM 无 tool_calls → 走 reflect 节点。"""
-    fake = _FakeWithStructured(
+    fake = FakeWithStructured(
         responses=[
             _ai_with_tool_call("boom", {"x": "1"}, call_id="c1"),
             _ai_with_tool_call("boom", {"x": "2"}, call_id="c2"),
@@ -339,13 +309,13 @@ async def test_route_after_agent_no_tool_calls_with_failures_routes_to_reflect()
             AIMessage(content="再确认一次答案"),
         ],
         structured_responses=[
-            _ReflectionVerdict(
+            ReflectionVerdict(
                 judgment="stuck",
                 reasoning="boom 反复抛错",
                 suggested_action="inject_hint",
                 hint_message="不要再调 boom 了，给文字答案",
             ),
-            _ReflectionVerdict(
+            ReflectionVerdict(
                 judgment="on_track",
                 reasoning="已经决定了",
                 suggested_action="continue",
@@ -358,8 +328,8 @@ async def test_route_after_agent_no_tool_calls_with_failures_routes_to_reflect()
         "reflection_count": 0,
         "reflection_events": [],
     })
-    assert result["reflection_count"] >= 1
-    assert len(result["reflection_events"]) >= 1
+    assert result["reflection_count"] == REFLECTION_HARD_LIMIT
+    assert len(result["reflection_events"]) == REFLECTION_HARD_LIMIT
     assert result["reflection_events"][0]["suggested_action"] == "inject_hint"
     # 最后应该有 SystemMessage(source=reflection) 出现在 messages 里
     sources = [
@@ -372,7 +342,7 @@ async def test_route_after_agent_no_tool_calls_with_failures_routes_to_reflect()
 
 async def test_full_loop_with_reflection_inject_hint() -> None:
     """完整 inject_hint 路径：失败工具 → reflect → SystemMessage 注入 → call_llm → END。"""
-    fake = _FakeWithStructured(
+    fake = FakeWithStructured(
         responses=[
             _ai_with_tool_call("boom", {"x": "a"}, call_id="c1"),
             _ai_with_tool_call("boom", {"x": "b"}, call_id="c2"),
@@ -382,13 +352,13 @@ async def test_full_loop_with_reflection_inject_hint() -> None:
             AIMessage(content="重申答案"),
         ],
         structured_responses=[
-            _ReflectionVerdict(
+            ReflectionVerdict(
                 judgment="stuck",
                 reasoning="工具不可用",
                 suggested_action="inject_hint",
                 hint_message="boom 工具不可用，改用纯文字回答",
             ),
-            _ReflectionVerdict(
+            ReflectionVerdict(
                 judgment="on_track",
                 reasoning="已经在收尾了",
                 suggested_action="continue",
@@ -401,9 +371,9 @@ async def test_full_loop_with_reflection_inject_hint() -> None:
         "reflection_count": 0,
         "reflection_events": [],
     })
-    # 验证：reflection_count >= 1（至少触发一次 inject_hint），最后一条无 tool_calls
-    assert result["reflection_count"] >= 1
-    assert len(result["reflection_events"]) >= 1
+    # 验证：reflection_count 终止在 HARD_LIMIT，最后一条无 tool_calls
+    assert result["reflection_count"] == REFLECTION_HARD_LIMIT
+    assert len(result["reflection_events"]) == REFLECTION_HARD_LIMIT
     assert isinstance(result["messages"][-1], AIMessage)
     assert not result["messages"][-1].tool_calls
 
@@ -415,19 +385,19 @@ async def test_full_loop_force_finish_terminates() -> None:
     仍可能命中（recent[-5:] 含历史 boom error），会再触发一次 reflect 直到
     reflection_count >= REFLECTION_HARD_LIMIT=2。所以备 2 条 verdict。
     """
-    fake = _FakeWithStructured(
+    fake = FakeWithStructured(
         responses=[
             _ai_with_tool_call("boom", {"x": "a"}, call_id="c1"),
             _ai_with_tool_call("boom", {"x": "b"}, call_id="c2"),
         ],
         structured_responses=[
-            _ReflectionVerdict(
+            ReflectionVerdict(
                 judgment="should_finish",
                 reasoning="工具一直不可用，给最终答案",
                 suggested_action="force_finish",
                 hint_message="放弃使用工具，直接回答原问题",
             ),
-            _ReflectionVerdict(
+            ReflectionVerdict(
                 judgment="should_finish",
                 reasoning="还是放弃",
                 suggested_action="force_finish",
@@ -441,11 +411,8 @@ async def test_full_loop_force_finish_terminates() -> None:
         "reflection_count": 0,
         "reflection_events": [],
     })
-    from agent_lg.graphs.reflection.policy import REFLECTION_HARD_LIMIT
-    assert result["reflection_count"] >= 1
-    # 不应抛 GraphRecursionError；reflection_count 终止在 HARD_LIMIT
-    assert result["reflection_count"] <= REFLECTION_HARD_LIMIT
-    # 最后一条不是 tool_calls AIMessage
+    # finishing_after_recent_failures 每轮都命中，HARD_LIMIT=2 后才 END
+    assert result["reflection_count"] == REFLECTION_HARD_LIMIT
     last = result["messages"][-1]
     assert isinstance(last, AIMessage)
     assert not last.tool_calls
