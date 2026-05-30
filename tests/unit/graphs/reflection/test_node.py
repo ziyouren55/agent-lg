@@ -178,3 +178,38 @@ async def test_reflect_node_event_carries_triggered_by() -> None:
     update = await node(_state(msgs))
     ev = update["reflection_events"][0]
     assert ev["triggered_by"] == "finishing_after_recent_failures"
+
+
+async def test_reflect_node_appends_user_message_for_provider_compat() -> None:
+    """跨 provider 兼容：reflect 调 LLM 前必须在 messages 末尾追加一条 HumanMessage。
+
+    Anthropic 协议要求 conversation 必须以 user message 结尾，否则报
+    "model does not support assistant message prefill"。OpenAI 协议宽松不要求，
+    所以追加一条 user 提示 prompt 在两种 provider 下都安全（且让 reflect
+    要 LLM 干嘛更显式）。
+    """
+    fake = FakeWithStructured(
+        responses=[],
+        structured_responses=[ReflectionVerdict(
+            judgment="should_finish",
+            reasoning="x",
+            suggested_action="continue",
+        )],
+    )
+    node = make_reflect_node(fake)
+    # 末尾是 AIMessage（最常踩坑的形态：agent 给完 final answer 后被
+    # _finishing_after_recent_failures 触发 reflect）
+    msgs = [
+        _ai_with_tool("read_file", {"path": "x"}, "1"),
+        _tool_error("not found", "1"),
+        AIMessage(content="放弃了", tool_calls=[]),
+    ]
+    await node(_state(msgs))
+    sent = getattr(fake, "last_structured_input", None)
+    assert isinstance(sent, list)
+    # 原 messages 全部保留
+    assert sent[: len(msgs)] == msgs
+    # 末尾追加了一条 HumanMessage
+    assert len(sent) == len(msgs) + 1
+    assert isinstance(sent[-1], HumanMessage)
+    assert sent[-1].content

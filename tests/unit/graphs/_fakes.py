@@ -44,12 +44,15 @@ class FakeWithStructured(FakeChatModelWithTools):
 
     def with_structured_output(self, schema: Any, **kwargs: Any) -> Runnable:  # noqa: ARG002
         responses = self._structured_responses
+        owner = self
 
         class _Stub(Runnable):
             async def ainvoke(self, input: Any, config: Any = None, **kw: Any) -> Any:  # noqa: ARG002
+                object.__setattr__(owner, "last_structured_input", input)
                 return responses.pop(0)
 
             def invoke(self, input: Any, config: Any = None, **kw: Any) -> Any:  # noqa: ARG002
+                object.__setattr__(owner, "last_structured_input", input)
                 return responses.pop(0)
 
         return _Stub()

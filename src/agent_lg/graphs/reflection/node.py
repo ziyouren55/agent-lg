@@ -16,12 +16,20 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from agent_lg.graphs.reflection import policy
 from agent_lg.graphs.reflection.schema import ReflectionEvent, ReflectionVerdict
 
 ReflectNode = Callable[[dict], Awaitable[dict[str, Any]]]
+
+# 兼容 Anthropic 协议（要求 conversation 必须以 user 结尾）。
+# OpenAI 协议宽松不要求；追加这条 prompt 在两种 provider 下都安全，
+# 且让 reflect 想让 LLM 干嘛更显式。
+_REFLECT_PROMPT = (
+    "请基于以上对话给出 reflection 判断：agent 的进展是 on_track 还是 stuck，"
+    "并按 ReflectionVerdict schema 返回结构化结果。"
+)
 
 
 def make_reflect_node(reflect_llm: BaseChatModel) -> ReflectNode:
@@ -29,7 +37,8 @@ def make_reflect_node(reflect_llm: BaseChatModel) -> ReflectNode:
     structured = reflect_llm.with_structured_output(ReflectionVerdict)
 
     async def reflect_node(state: dict) -> dict[str, Any]:
-        verdict: ReflectionVerdict = await structured.ainvoke(state["messages"])
+        messages = list(state["messages"]) + [HumanMessage(content=_REFLECT_PROMPT)]
+        verdict: ReflectionVerdict = await structured.ainvoke(messages)
         # 重跑 should_reflect 拿 triggered_by。这是小冗余，换 router 的纯洁。
         _, rule = policy.should_reflect(state)
 
