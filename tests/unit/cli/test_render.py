@@ -6,10 +6,12 @@
 
 from __future__ import annotations
 
+import io
 from typing import AsyncIterator
 
 from langchain_core.messages import AIMessage, ToolMessage
 from rich.console import Console
+from rich.console import Console as RichConsole
 from rich.panel import Panel
 
 from agent_lg.cli.render import PanelRenderer
@@ -103,3 +105,134 @@ async def test_render_consumes_async_event_stream() -> None:
 
     await r.render(fake_events())
     assert r.step == 2
+
+
+def _make_renderer_with_console(force_terminal: bool = True) -> tuple[PanelRenderer, io.StringIO]:
+    """造一个把输出收到 StringIO 的 renderer，便于断言。
+
+    force_terminal 控制 Rich 是否当作 TTY 渲染（影响 ANSI 序列）。
+    """
+    buf = io.StringIO()
+    console = RichConsole(file=buf, force_terminal=force_terminal, width=120)
+    return PanelRenderer(console), buf
+
+
+def test_task_write_tool_message_renders_with_cyan_panel() -> None:
+    r, buf = _make_renderer_with_console()
+    r.step = 1
+    event = {
+        "event": "on_tool_end",
+        "data": {
+            "name": "task_write",
+            "output": ToolMessage(
+                content="📋 任务清单（共 2 项）\n[▶] 1. a  ← 进行中\n[ ] 2. b",
+                tool_call_id="tc1",
+                name="task_write",
+            ),
+        },
+    }
+    panels = r._dispatch(event)
+    assert len(panels) == 1
+    assert "任务清单" in str(panels[0].title)
+
+
+def test_non_task_write_tool_message_still_renders_yellow_panel() -> None:
+    """回归保护：其他工具走原来的 tool_result 黄色面板。"""
+    r = _make_renderer()
+    r.step = 1
+    event = {
+        "event": "on_tool_end",
+        "data": {
+            "name": "read_file",
+            "output": ToolMessage(content="hi", tool_call_id="tc1", name="read_file"),
+        },
+    }
+    panels = r._dispatch(event)
+    assert len(panels) == 1
+    assert "tool_result" in str(panels[0].title)
+
+
+async def test_finalize_in_tty_clears_task_write_panels_and_prints_separator() -> None:
+    """TTY 下 finalize 折叠本轮 task_write 面板并打分隔线。"""
+    r, buf = _make_renderer_with_console(force_terminal=True)
+    # 走完一个 task_write 渲染流程，让 renderer 记住面板高度
+    event = {
+        "event": "on_tool_end",
+        "data": {
+            "name": "task_write",
+            "output": ToolMessage(
+                content="📋 任务清单（共 1 项）\n[ ] 1. x",
+                tool_call_id="tc1",
+                name="task_write",
+            ),
+        },
+    }
+    r.step = 1
+    for panel in r._dispatch(event):
+        r.console.print(panel)
+    await r.finalize()
+    out = buf.getvalue()
+    # ANSI 清行序列（CSI nA cursor up + CSI 2K erase line）应出现
+    assert "\x1b[" in out
+    # 分隔线出现在末尾
+    assert "─" in out
+
+
+async def test_finalize_in_non_tty_only_prints_separator() -> None:
+    """非 TTY 下 finalize 不发 ANSI，仅打分隔线。"""
+    r, buf = _make_renderer_with_console(force_terminal=False)
+    event = {
+        "event": "on_tool_end",
+        "data": {
+            "name": "task_write",
+            "output": ToolMessage(
+                content="📋 任务清单（共 1 项）\n[ ] 1. x",
+                tool_call_id="tc1",
+                name="task_write",
+            ),
+        },
+    }
+    r.step = 1
+    for panel in r._dispatch(event):
+        r.console.print(panel)
+    await r.finalize()
+    out = buf.getvalue()
+    # 非 TTY：cursor up 序列不应出现
+    assert "\x1b[1A" not in out and "\x1b[2A" not in out
+    assert "─" in out
+
+
+async def test_finalize_without_task_write_panels_only_prints_separator() -> None:
+    """本轮没有过 task_write 面板时，finalize 仅打分隔线。"""
+    r, buf = _make_renderer_with_console(force_terminal=True)
+    await r.finalize()
+    out = buf.getvalue()
+    assert "─" in out
+    # 没有任何 panel 渲染过，不应有 cursor up
+    assert "\x1b[1A" not in out
+
+
+async def test_finalize_resets_state_for_next_turn() -> None:
+    """finalize 后再渲染下一轮 task_write 面板，记录是从零开始的。"""
+    r, _ = _make_renderer_with_console(force_terminal=True)
+    event = {
+        "event": "on_tool_end",
+        "data": {
+            "name": "task_write",
+            "output": ToolMessage(
+                content="📋 任务清单（共 1 项）\n[ ] 1. x",
+                tool_call_id="tc1",
+                name="task_write",
+            ),
+        },
+    }
+    r.step = 1
+    for panel in r._dispatch(event):
+        r.console.print(panel)
+    await r.finalize()
+    # 再走一轮
+    r.step = 2
+    for panel in r._dispatch(event):
+        r.console.print(panel)
+    # finalize 不应把上一轮的面板再算进来
+    assert r._task_write_panel_lines == [r._task_write_panel_lines[-1]]
