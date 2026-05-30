@@ -33,8 +33,19 @@ _REFLECT_PROMPT = (
 
 
 def make_reflect_node(reflect_llm: BaseChatModel) -> ReflectNode:
-    """工厂式构造 reflect 节点，闭包持有 reflect_llm 的 structured 形态。"""
-    structured = reflect_llm.with_structured_output(ReflectionVerdict)
+    """工厂式构造 reflect 节点，闭包持有 reflect_llm 的 structured 形态。
+
+    method="function_calling"：默认 json_schema 路径在 OpenAI 兼容网关
+    （把 OpenAI 协议翻译成 Anthropic）下经常不被支持，导致 SDK 累积 chunk
+    时 from_json("") 抛 ValueError。改走 function_calling（tool-use 协议）
+    在 OpenAI / Anthropic 网关都是事实标准。
+    stream=False：防网关在 streaming 模式下中间 chunk 解析空 JSON。reflect
+    单次调用，不需要流式。
+    """
+    structured = reflect_llm.with_structured_output(
+        ReflectionVerdict,
+        method="function_calling",
+    ).bind(stream=False)
 
     async def reflect_node(state: dict) -> dict[str, Any]:
         messages = list(state["messages"]) + [HumanMessage(content=_REFLECT_PROMPT)]
