@@ -49,7 +49,7 @@
   - **多搜索源 fallback**：Tavily 不可用时降级 SerpApi / DuckDuckGo
   - **全文模式**：`fetch_full_page=True`，配合未来的 `web_fetch` 工具
   - **搜索语言 / 地区参数**：`gl` / `hl` 控制结果语言
-  - **결과 캐시**：同一 query 短时间内不重复调 API（TTL cache）
+  - **结果缓存**：同一 query 短时间内不重复调 API（TTL cache）
 - [ ] Reflection 节点：检测连续无进展（同样的工具调用、同样的失败）触发自检
 - [ ] 递归限制兜底：捕获 GraphRecursionError 包成友好消息
 - [ ] 动态 system prompt：把 cwd / git status / CLAUDE.md 拼到 prompt 头部
