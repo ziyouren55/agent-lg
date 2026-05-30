@@ -1,5 +1,27 @@
 # 变更记录
 
+## [2026-05-30] Feature —— ReAct 图接入 system prompt
+
+给 `build_react_graph` 加 `system_prompt: str | None = None` 参数，None 或空串走默认；
+`call_llm` 每次 ainvoke 临时 prepend `SystemMessage`，不进 state、不进 checkpoint。
+默认 prompt（B 档，~25 行）覆盖路径规范、调用规范、回答规范、任务节奏。
+
+**接口**：`build_react_graph(llm, tools, checkpointer=None, system_prompt=None)`
+- `system_prompt=None` → `DEFAULT_REACT_SYSTEM_PROMPT`
+- `system_prompt=""` → `DEFAULT_REACT_SYSTEM_PROMPT`（脚枪保护）
+- `system_prompt="..."` → 覆写
+
+**为什么独立子包 `prompts/`**：与 `graphs/` / `tools/` 平级，未来 plan / research
+模式各自一个 `prompts/<mode>.py`。不读 `.md` 文件，避免 IO + 打包 + 路径处理。
+
+**涉及文件**：
+- 新建 `src/agent_lg/prompts/__init__.py`、`src/agent_lg/prompts/react.py`
+- 修改 `src/agent_lg/graphs/react.py`（加参数、import SystemMessage、prepend）
+- 修改 `tests/unit/graphs/test_react.py`（追加 `_CapturingFake` + 4 case）
+
+**Spec / Plan**：`mydocs/specs/2026-05-30-react-system-prompt-design.md`、
+`mydocs/plans/2026-05-30-react-system-prompt-plan.md`
+
 ## [2026-05-29] Feature —— `web_search` 内置工具
 
 LLM 经 Tavily API 搜索实时网页信息，摘要模式 + AI 直接答案。
