@@ -16,6 +16,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from agent_lg.graphs import build_react_graph
 from agent_lg.graphs.react import _make_call_llm
 from agent_lg.graphs.reflection.schema import ReflectionVerdict
+from agent_lg.transcript import ToolResult
 from tests.unit.graphs._fakes import FakeChatModelWithTools, FakeWithStructured
 
 
@@ -488,3 +489,118 @@ async def test_call_llm_accepts_aimessage_with_tool_calls_terminal() -> None:
     }
     update = await call_llm(state)
     assert "messages" in update
+
+
+# ---------------------------------------------------------------------------
+# tools 节点双写 ToolResult Parts (Step 4b)
+# ---------------------------------------------------------------------------
+# tools 节点包了一层 ToolNode：除原有 messages 输出外，还把每个 ToolMessage
+# 镜像成 ToolResult Part 写入 transcript。messages 仍是真理来源；transcript
+# 是与 call_llm 对称的镜像。Step 5+ 才会切 derive 让 LLM 直接读 transcript。
+
+
+def _ai_with_two_tool_calls() -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "echo", "args": {"text": "a"}, "id": "c1", "type": "tool_call"},
+            {"name": "echo", "args": {"text": "b"}, "id": "c2", "type": "tool_call"},
+        ],
+    )
+
+
+async def test_tools_node_writes_tool_result_part_for_single_call() -> None:
+    """单工具调用：transcript 含一条 ToolResult，tool_call_id/name 对得上。"""
+    fake = FakeChatModelWithTools(
+        responses=[
+            _ai_with_tool_call("echo", {"text": "ping"}, call_id="c1"),
+            AIMessage(content="final"),
+        ]
+    )
+    app = build_react_graph(llm=fake, tools=[echo])
+
+    result = await app.ainvoke(
+        {
+            "messages": [HumanMessage(content="x")],
+            "transcript": [],
+            "reflection_count": 0,
+            "reflection_events": [],
+        }
+    )
+
+    transcript = result["transcript"]
+    tool_results = [p for p in transcript if isinstance(p, ToolResult)]
+    assert len(tool_results) == 1
+    tr = tool_results[0]
+    assert tr.tool_call_id == "c1"
+    assert tr.tool_name == "echo"
+    assert tr.status == "ok"
+    assert tr.content == "echo:ping"
+
+
+async def test_tools_node_writes_tool_result_parts_for_parallel_calls() -> None:
+    """多工具并行：一个 AIMessage 带 2 个 tool_calls → transcript 含 2 条
+    ToolResult，tool_call_id 一一对应。"""
+    fake = FakeChatModelWithTools(
+        responses=[
+            _ai_with_two_tool_calls(),
+            AIMessage(content="final after both"),
+        ]
+    )
+    app = build_react_graph(llm=fake, tools=[echo])
+
+    result = await app.ainvoke(
+        {
+            "messages": [HumanMessage(content="x")],
+            "transcript": [],
+            "reflection_count": 0,
+            "reflection_events": [],
+        }
+    )
+
+    transcript = result["transcript"]
+    tool_results = [p for p in transcript if isinstance(p, ToolResult)]
+    assert len(tool_results) == 2
+    ids = {p.tool_call_id for p in tool_results}
+    assert ids == {"c1", "c2"}
+    # 都是成功调用
+    assert all(p.status == "ok" for p in tool_results)
+    assert all(p.tool_name == "echo" for p in tool_results)
+
+
+async def test_tools_node_writes_error_status_for_tool_exception() -> None:
+    """工具抛异常：handle_tool_errors=True 把异常包成 ToolMessage(status="error")，
+    tools 节点应映射到 ToolResult(status="error")。"""
+    # boom 一直失败 → AI 给 final → 末尾 final + 历史失败触发 reflect → continue → END。
+    fake = FakeWithStructured(
+        responses=[
+            _ai_with_tool_call("boom", {"x": "kaboom"}, call_id="cb"),
+            AIMessage(content="放弃"),
+        ],
+        structured_responses=[
+            ReflectionVerdict(
+                judgment="on_track",
+                reasoning="错误已知",
+                suggested_action="continue",
+            ),
+        ],
+    )
+    app = build_react_graph(llm=fake, tools=[boom])
+
+    result = await app.ainvoke(
+        {
+            "messages": [HumanMessage(content="x")],
+            "transcript": [],
+            "reflection_count": 0,
+            "reflection_events": [],
+        }
+    )
+
+    transcript = result["transcript"]
+    tool_results = [p for p in transcript if isinstance(p, ToolResult)]
+    assert len(tool_results) == 1
+    tr = tool_results[0]
+    assert tr.tool_call_id == "cb"
+    assert tr.tool_name == "boom"
+    assert tr.status == "error"
+    assert "boom on kaboom" in tr.content

@@ -24,7 +24,7 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -42,6 +42,7 @@ from agent_lg.transcript import (
     Part,
     StepFinish,
     StepStart,
+    part_from_tool_message,
     parts_from_ai_message,
 )
 
@@ -153,6 +154,37 @@ def _make_call_llm(
     return call_llm
 
 
+ToolsNode = Callable[[ReactState], Awaitable[dict[str, Any]]]
+
+
+def _make_tools_node(tool_node: ToolNode) -> ToolsNode:
+    """tools 节点工厂：包一层 ToolNode，让其同时双写 transcript。
+
+    设计：LangGraph 内置 ToolNode 已处理工具调度 / 错误兜底（handle_tool_errors
+    包成 ToolMessage(status="error")），我们不重写这套逻辑。包装层只负责把
+    其返回的 ToolMessage 列表镜像成 ToolResult Part 一并写入 transcript，
+    这样 transcript 就能完整记录"调了什么工具、得到什么结果"——后续 Step 5+
+    才会切 derive 让 LLM 直接读 transcript。
+
+    与 call_llm 双写对称：当前 messages 仍是真理来源，transcript 是镜像。
+    """
+
+    async def tools_with_transcript(state: ReactState) -> dict[str, Any]:
+        base_result = await tool_node.ainvoke(state)
+        tool_messages = base_result.get("messages", [])
+        transcript_parts: list[Part] = [
+            part_from_tool_message(m)
+            for m in tool_messages
+            if isinstance(m, ToolMessage)
+        ]
+        return {
+            "messages": tool_messages,
+            "transcript": transcript_parts,
+        }
+
+    return tools_with_transcript
+
+
 def build_react_graph(
     llm: BaseChatModel,
     tools: list[BaseTool],
@@ -201,7 +233,8 @@ def build_react_graph(
     )
     # handle_tool_errors=True：工具抛任意异常都包成 ToolMessage 喂回 LLM，
     # 不让图本身崩。LLM 看到错误后自己决定是放弃还是改参重试。
-    g.add_node("tools", ToolNode(tools, handle_tool_errors=True))
+    tool_node = ToolNode(tools, handle_tool_errors=True)
+    g.add_node("tools", _make_tools_node(tool_node))
     g.add_node("reflect", reflect_node)
 
     g.add_edge(START, "call_llm")

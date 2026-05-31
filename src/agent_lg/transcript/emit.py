@@ -11,9 +11,9 @@ StepFinish 一起 append 到 transcript。
 
 from __future__ import annotations
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 
-from .parts import AssistantText, Part, ToolCall
+from .parts import AssistantText, Part, ToolCall, ToolResult
 
 
 def parts_from_ai_message(msg: AIMessage) -> list[Part]:
@@ -39,3 +39,25 @@ def parts_from_ai_message(msg: AIMessage) -> list[Part]:
             )
         )
     return parts
+
+
+def part_from_tool_message(msg: ToolMessage) -> ToolResult:
+    """ToolMessage → ToolResult Part。
+
+    LangChain ToolMessage.status: Literal["success", "error"] (2 值)
+    Part ToolResult.status: Literal["ok", "error", "cancelled"] (3 值)
+    映射：success→ok, error→error。cancelled 当前 ToolNode 不产生
+    （cancel 路径还没接入），所以这里没分支。
+
+    msg.status 缺失时按 "success" 处理（ToolMessage 默认）；其他未知值
+    保守降级为 "error"，避免静默把异常报告成成功。
+    msg.content 偶尔是 list/dict（多模态），统一 str() 兜底。
+    """
+    status_map = {"success": "ok", "error": "error"}
+    raw_status = getattr(msg, "status", "success") or "success"
+    return ToolResult(
+        tool_call_id=msg.tool_call_id,
+        tool_name=msg.name or "unknown",
+        content=str(msg.content) if msg.content is not None else "",
+        status=status_map.get(raw_status, "error"),
+    )
