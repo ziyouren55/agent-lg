@@ -2,16 +2,24 @@
 
 调用入口 should_reflect(state) -> (bool, rule_name | None)。规则按以下顺序
 判定，命中即返回（短路）：
-1. consecutive_tool_failures —— 末尾连续 N 条 ToolMessage 全 error
-2. repeated_tool_args —— 末尾连续 N 条 AIMessage 调同名同 args 工具
+1. consecutive_tool_failures —— 历史倒数 N 条 ToolMessage 全 error
+2. repeated_tool_args —— 历史倒数 N 条 AIMessage(tool_calls) 同名同 args
 3. near_recursion_limit —— messages 长度临近 LangGraph 默认 25 步上限
 
 reflection_count >= REFLECTION_HARD_LIMIT 时直接返 False，防同轮死循环。
 
+触发时机说明：
+reflect 节点只在 route_after_agent 看到"末尾是无 tool_calls 的 AIMessage
+（即 final 形态）"时才会被路由进入——graph 拓扑决定。带 tool_calls 的
+AIMessage 会先被 route_after_agent 抢先送去 tools，policy 拿不到判断权。
+所以 policy 实际是"final 时刻的 reviewer 触发器"：在 final 已经写出来
+之后，根据历史病态（失败堆积、重复调用、步数过多）决定要不要把这条
+final 交给 reflect LLM 再审一次。reflect 审完无论 verdict 如何都直接
+END（不会回 call_llm）——continue 放行 final、force_finish 写新 AIMessage
+覆盖之。
+
 历史上还有过两条 _finishing_* 规则（"主 agent 给完 final 但 reflect 觉得
-它不该给"），已移除——同模型自审无法可靠判断 final 是否合理，且会引发
-"final answer 被路由回 call_llm + ensure_user_terminal 追加伪 user → LLM
-开新一轮"的链式 bug。详见
+它不该给"），已移除。详见
 mydocs/specs/2026-05-31-reflection-minimal-fix-design.md。
 """
 
@@ -47,7 +55,7 @@ def should_reflect(state: dict) -> tuple[bool, str | None]:
 
 
 def _consecutive_tool_failures(state: dict) -> bool:
-    """末尾连续 N 条 ToolMessage 全是失败。"""
+    """历史倒数 N 条 ToolMessage 全是 error。"""
     msgs = state["messages"]
     tool_msgs = [m for m in reversed(msgs) if isinstance(m, ToolMessage)]
     if len(tool_msgs) < CONSECUTIVE_FAILURE_THRESHOLD:
@@ -56,7 +64,7 @@ def _consecutive_tool_failures(state: dict) -> bool:
 
 
 def _repeated_tool_args(state: dict) -> bool:
-    """末尾连续 N 条 AIMessage 调同名同 args 工具。"""
+    """历史倒数 N 条 AIMessage(tool_calls) 同名同 args。"""
     msgs = state["messages"]
     ai_with_calls = [
         m for m in reversed(msgs)

@@ -59,7 +59,7 @@ def test_should_reflect_blocks_when_count_reached_limit() -> None:
 
 
 def test_consecutive_tool_failures_triggers() -> None:
-    """末尾两条 ToolMessage 都是 error → 触发，规则名 consecutive_tool_failures。"""
+    """末尾两条 ToolMessage 都是 error → 触发。"""
     msgs = [
         HumanMessage(content="读 x"),
         _ai_with_tool("read_file", {"path": "x"}, "1"),
@@ -85,7 +85,7 @@ def test_consecutive_tool_failures_requires_at_least_two() -> None:
 
 
 def test_repeated_tool_args_triggers_on_three_identical() -> None:
-    """末尾三条 AIMessage 调同名同 args 工具 → 触发 repeated_tool_args。"""
+    """末尾三条 AIMessage 调同名同 args → 触发 repeated_tool_args。"""
     msgs = [
         HumanMessage(content="读 x"),
         _ai_with_tool("read_file", {"path": "x"}, "1"),

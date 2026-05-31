@@ -8,20 +8,24 @@
 
 route_after_agent 替掉 LangGraph 内置 tools_condition 的二选一，
 变三选一。route_after_reflect 让 force_finish 直达 END，避免
-inject_hint/continue 共用的回 call_llm 边把 force_finish 也带回去
-反复触发 reflect 直到 HARD_LIMIT。判断逻辑全在 reflection.policy
+continue 共用的回 call_llm 边把 force_finish 也带回去反复触发
+reflect 直到 HARD_LIMIT。判断逻辑全在 reflection.policy
 和 reflect 节点写出的 source 标记上，router 只做分流。
 
-system_prompt 经 build 时注入；每次 call_llm 临时 prepend SystemMessage，
+system_prompt 经 build 时注入；每次 call_llm 临时 prepend SystemMessage,
 不进 state、不进 checkpoint——这样改 prompt 不会影响老 checkpoint。
 
-详细设计见 mydocs/specs/2026-05-30-reflection-design.md。
+详细设计见 mydocs/specs/2026-05-30-reflection-design.md 与
+mydocs/specs/2026-05-31-reflection-minimal-fix-design.md（最小修复）。
 """
 
 from __future__ import annotations
 
+from typing import Any, Awaitable, Callable
+
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -55,23 +59,57 @@ def route_after_agent(state: ReactState) -> str:
 
 
 def route_after_reflect(state: ReactState) -> str:
-    """reflect 后路由：force_finish → END，其余 → call_llm。
+    """reflect 后无条件 → END。
 
-    判别条件：reflect 节点对 force_finish 写出的 AIMessage 上挂了
-    `additional_kwargs["source"] == "reflection-finish"` 标记，这条路由
-    只读这个标记——不重判 verdict、不再调 LLM。
+    设计要义：reflect 只在 final 形态（call_llm 出口末尾是无 tool_calls
+    AIMessage）触发——这是 graph 拓扑决定的（call_llm 出口的 ai(tool_calls)
+    会被 route_after_agent 抢先送去 tools，policy 拿不到判断权）。
 
-    inject_hint / continue 都回 call_llm 让 LLM 再决策一次。
+    所以 reflect 是"final-time 复审者"：
+    - continue：reviewer 也认为此 final 合理 → END，让 final 流出去
+    - force_finish：reviewer 不认可，写新 AIMessage（source=reflection-finish）
+      覆盖之，仍然 END
+
+    无论哪种 verdict，回 call_llm 都会让 ensure_user_terminal 追加伪
+    HumanMessage 让 LLM 以为用户要继续——即"自作主张第 N 轮"症状。
+    详见 mydocs/specs/2026-05-31-reflection-minimal-fix-design.md。
     """
-    msgs = state["messages"]
-    last = msgs[-1] if msgs else None
-    if (
-        isinstance(last, AIMessage)
-        and not last.tool_calls
-        and last.additional_kwargs.get("source") == "reflection-finish"
-    ):
-        return END
-    return "call_llm"
+    return END
+
+
+CallLLMNode = Callable[[ReactState], Awaitable[dict[str, Any]]]
+
+
+def _make_call_llm(chat: Runnable, prompt_text: str) -> CallLLMNode:
+    """call_llm 节点工厂。提到模块级是为了能被单测直接拿到（之前是
+    build_react_graph 内部 closure 不易测）。
+
+    入口断言：末尾是无 tool_calls 的 AIMessage 时直接 RuntimeError。
+    防御未来路由层错把 final answer 喂回来——砍 policy._finishing_*
+    后理论上没路径会出现这种 state，断言确保未来谁加新规则又把这条边
+    引回来时立刻爆炸；不让 ensure_user_terminal 静默追加伪 HumanMessage
+    让 LLM 演下去（即"自作主张第 N 轮"症状）。
+    详见 mydocs/specs/2026-05-31-reflection-minimal-fix-design.md。
+    """
+
+    async def call_llm(state: ReactState) -> dict[str, Any]:
+        msgs = state["messages"]
+        last = msgs[-1] if msgs else None
+        if isinstance(last, AIMessage) and not last.tool_calls:
+            raise RuntimeError(
+                "call_llm received final AIMessage at messages tail. "
+                "Routing layer should have ended the turn. "
+                "Bug in route_after_agent / route_after_reflect."
+            )
+        # ensure_user_terminal 兼容 Anthropic 协议（要求 conversation 末尾
+        # 是 user message）。reflect 判 continue 后回 call_llm 时 state
+        # 末尾通常是 ToolMessage 或 AIMessage(with tool_calls)，归一对
+        # 这两种是 no-op；上面的断言已挡住"末尾 final AIMessage"非法形态。
+        normalized = ensure_user_terminal(msgs)
+        reply = await chat.ainvoke([SystemMessage(prompt_text), *normalized])
+        return {"messages": [reply]}
+
+    return call_llm
 
 
 def build_react_graph(
@@ -102,22 +140,10 @@ def build_react_graph(
     chat = llm.bind_tools(tools)
     prompt_text = system_prompt or DEFAULT_REACT_SYSTEM_PROMPT
 
-    async def call_llm(state: ReactState) -> dict:
-        # ensure_user_terminal 兼容 Anthropic 协议（要求 conversation 末尾
-        # 是 user message）。reflect 节点判 continue 后回 call_llm 时，
-        # state["messages"] 末尾可能是 AIMessage（agent 上一轮已给 final
-        # answer 但 policy 触发 reflect），直接喂会被 Anthropic 网关 400 拒。
-        # 纯 ReAct 路径下末尾本来就是 user/tool，归一是 no-op。
-        normalized = ensure_user_terminal(state["messages"])
-        reply = await chat.ainvoke(
-            [SystemMessage(prompt_text), *normalized]
-        )
-        return {"messages": [reply]}
-
     reflect_node = make_reflect_node(llm)
 
     g = StateGraph(ReactState)
-    g.add_node("call_llm", call_llm)
+    g.add_node("call_llm", _make_call_llm(chat, prompt_text))
     # handle_tool_errors=True：工具抛任意异常都包成 ToolMessage 喂回 LLM，
     # 不让图本身崩。LLM 看到错误后自己决定是放弃还是改参重试。
     g.add_node("tools", ToolNode(tools, handle_tool_errors=True))
