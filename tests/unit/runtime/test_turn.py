@@ -57,6 +57,10 @@ async def test_run_turn_uses_initial_react_state() -> None:
     assert len(msgs) == 1
     assert isinstance(msgs[0], HumanMessage)
     assert msgs[0].content == "hi"
+    transcript = app.received_inputs["transcript"]
+    assert len(transcript) == 1
+    assert transcript[0].type == "user_text"
+    assert transcript[0].content == "hi"
 
 
 async def test_run_turn_threads_thread_id_into_config(monkeypatch) -> None:
