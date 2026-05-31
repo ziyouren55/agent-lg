@@ -11,15 +11,53 @@ async def test_initial_react_state_shape() -> None:
     s = initial_react_state("hello")
     assert s["reflection_count"] == 0
     assert s["reflection_events"] == []
+    assert s["prune_events"] == []
     msgs = s["messages"]
     assert len(msgs) == 1
     assert isinstance(msgs[0], HumanMessage)
     assert msgs[0].content == "hello"
+    transcript = s["transcript"]
+    assert len(transcript) == 1
+    assert transcript[0].type == "user_text"
+    assert transcript[0].content == "hello"
 
 
 async def test_initial_react_state_returns_fresh_lists() -> None:
-    """两次调用返回独立 reflection_events 列表，不能共享引用。"""
+    """两次调用返回独立的可变列表，不能共享引用。"""
     a = initial_react_state("x")
     b = initial_react_state("y")
     a["reflection_events"].append({"foo": "bar"})  # type: ignore[arg-type]
     assert b["reflection_events"] == []
+    # transcript 也必须独立——下一步开始就有节点要 append 它
+    assert a["transcript"] is not b["transcript"]
+    assert len(a["transcript"]) == 1
+    assert len(b["transcript"]) == 1
+    assert a["transcript"][0].content == "x"
+    assert b["transcript"][0].content == "y"
+
+
+async def test_transcript_first_part_is_user_text() -> None:
+    """首 Part 的协议字段：type / content / 自动生成 id。"""
+    s = initial_react_state("ping")
+    part = s["transcript"][0]
+    assert part.type == "user_text"
+    assert part.content == "ping"
+    # id 由 default_factory(uuid4) 生成，不为空且每次唯一
+    assert isinstance(part.id, str)
+    assert part.id != ""
+    other = initial_react_state("ping")["transcript"][0]
+    assert part.id != other.id
+
+
+async def test_transcript_reducer_does_not_affect_initial_value() -> None:
+    """sanity: Annotated[..., operator.add] reducer 只在 LangGraph 合并 update
+    时生效，初始值由 initial_react_state 直接给出，不会被 reducer 干扰。"""
+    s = initial_react_state("hi")
+    assert s["transcript"][0].content == "hi"
+    # 模拟手动 append 一个 Part 不影响其它实例
+    from agent_lg.transcript import UserText
+
+    s["transcript"].append(UserText(content="follow-up"))
+    assert len(s["transcript"]) == 2
+    fresh = initial_react_state("hi")
+    assert len(fresh["transcript"]) == 1
