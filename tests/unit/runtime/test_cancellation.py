@@ -64,3 +64,13 @@ async def test_current_token_returns_sentinel_when_unset() -> None:
     assert tok.cancelled is False
     tok.cancel()
     assert current_token().cancelled is False
+
+
+async def test_runtime_package_reexports_cancellation_api() -> None:
+    """from agent_lg.runtime import CancellationToken, current_token 应能用。"""
+    from agent_lg.runtime import CancellationToken as TokenViaPkg
+    from agent_lg.runtime import current_token as current_via_pkg
+    from agent_lg.runtime.cancellation import CancellationToken as TokenViaMod
+    from agent_lg.runtime.cancellation import current_token as current_via_mod
+    assert TokenViaPkg is TokenViaMod
+    assert current_via_pkg is current_via_mod
