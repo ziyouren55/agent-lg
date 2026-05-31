@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.messages import AIMessage
 
 from agent_lg.graphs._messages import ensure_user_terminal
 from agent_lg.graphs.reflection import policy
@@ -90,18 +90,14 @@ def make_reflect_node(reflect_llm: BaseChatModel) -> ReflectNode:
             "reflection_events": [event],
         }
 
-        if verdict.suggested_action == "inject_hint":
-            # 模型说要 inject 但没给 hint：仍写一条占位提示，避免 reflection 静默失踪
-            update["messages"] = [SystemMessage(
-                content=verdict.hint_message or "[reflection: 建议调整但未提供 hint]",
-                additional_kwargs={"source": "reflection"},
-            )]
-        elif verdict.suggested_action == "force_finish":
+        if verdict.suggested_action == "force_finish":
             update["messages"] = [AIMessage(
                 content=verdict.hint_message or "[reflection: 强制收尾]",
                 additional_kwargs={"source": "reflection-finish"},
             )]
-        # continue：不动 messages，下一轮 LLM 重新决策
+        # continue：不动 messages，下一轮 LLM 重新决策。
+        # inject_hint 已在 schema 层移除——历史 LLM 输出会被 pydantic 拒，
+        # include_raw 兜底降级成 continue verdict。
 
         return update
 

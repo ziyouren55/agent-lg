@@ -58,8 +58,7 @@ async def test_reflect_node_appends_event() -> None:
     node = _make_node(ReflectionVerdict(
         judgment="stuck",
         reasoning="连续失败",
-        suggested_action="inject_hint",
-        hint_message="换个工具",
+        suggested_action="continue",
     ))
     msgs = [
         _ai_with_tool("read_file", {"path": "x"}, "1"),
@@ -72,31 +71,8 @@ async def test_reflect_node_appends_event() -> None:
     assert len(events) == 1
     ev = events[0]
     assert ev["judgment"] == "stuck"
-    assert ev["suggested_action"] == "inject_hint"
-    assert ev["hint_message"] == "换个工具"
+    assert ev["suggested_action"] == "continue"
     assert ev["triggered_by"] == "consecutive_tool_failures"
-
-
-async def test_reflect_node_inject_hint_appends_system_message() -> None:
-    node = _make_node(ReflectionVerdict(
-        judgment="stuck",
-        reasoning="x",
-        suggested_action="inject_hint",
-        hint_message="请改用 glob_search",
-    ))
-    msgs = [
-        _ai_with_tool("read_file", {"path": "x"}, "1"),
-        _tool_error("not found", "1"),
-        _ai_with_tool("read_file", {"path": "x"}, "2"),
-        _tool_error("not found", "2"),
-    ]
-    update = await node(_state(msgs))
-    new_msgs = update["messages"]
-    assert len(new_msgs) == 1
-    sm = new_msgs[0]
-    assert isinstance(sm, SystemMessage)
-    assert sm.content == "请改用 glob_search"
-    assert sm.additional_kwargs.get("source") == "reflection"
 
 
 async def test_reflect_node_force_finish_appends_ai_message_no_tool_calls() -> None:
@@ -120,30 +96,6 @@ async def test_reflect_node_force_finish_appends_ai_message_no_tool_calls() -> N
     assert am.additional_kwargs.get("source") == "reflection-finish"
 
 
-async def test_reflect_node_inject_hint_without_hint_message_falls_back() -> None:
-    """模型说要 inject_hint 但没给 hint_message：仍写一条占位 SystemMessage，
-    避免 reflection 静默失踪。"""
-    node = _make_node(ReflectionVerdict(
-        judgment="stuck",
-        reasoning="x",
-        suggested_action="inject_hint",
-        hint_message=None,
-    ))
-    msgs = [
-        _ai_with_tool("read_file", {"path": "x"}, "1"),
-        _tool_error("not found", "1"),
-        _ai_with_tool("read_file", {"path": "x"}, "2"),
-        _tool_error("not found", "2"),
-    ]
-    update = await node(_state(msgs))
-    new_msgs = update["messages"]
-    assert len(new_msgs) == 1
-    sm = new_msgs[0]
-    assert isinstance(sm, SystemMessage)
-    assert sm.content == "[reflection: 建议调整但未提供 hint]"
-    assert sm.additional_kwargs.get("source") == "reflection"
-
-
 async def test_reflect_node_continue_does_not_touch_messages() -> None:
     node = _make_node(ReflectionVerdict(
         judgment="on_track",
@@ -161,24 +113,47 @@ async def test_reflect_node_continue_does_not_touch_messages() -> None:
     assert "messages" not in update
 
 
-async def test_reflect_node_event_carries_triggered_by() -> None:
-    """模拟末尾 AI 无 tool_calls + 近期失败，期望 triggered_by 是
-    finishing_after_recent_failures。"""
-    node = _make_node(ReflectionVerdict(
-        judgment="should_finish",
-        reasoning="x",
-        suggested_action="continue",
-    ))
+async def test_reflect_node_legacy_inject_hint_falls_back_to_continue() -> None:
+    """schema 收窄 inject_hint 后，LLM 万一仍输出 inject_hint：pydantic
+    在 with_structured_output 路径下抛 ValidationError 被 include_raw 打包成
+    parsing_error；node 应走兜底降级成 continue verdict、不动 messages。
+
+    这条测试钉死"schema 收窄+include_raw 兜底"的协同：旧 LLM 行为残留时
+    系统不写 mid-stream SystemMessage、不复发 B 问题。
+    """
+    fake_error = OutputParserException(
+        "value is not a valid enumeration member; permitted: 'continue', 'force_finish'"
+    )
+    fake = FakeWithStructured(
+        responses=[],
+        structured_responses=[{
+            "raw": AIMessage(content="", tool_calls=[
+                {"name": "ReflectionVerdict",
+                 "args": {"judgment": "stuck", "reasoning": "x",
+                          "suggested_action": "inject_hint", "hint_message": "换个工具"},
+                 "id": "x", "type": "tool_call"}
+            ]),
+            "parsed": None,
+            "parsing_error": fake_error,
+        }],
+    )
+    node = make_reflect_node(fake)
     msgs = [
         _ai_with_tool("read_file", {"path": "x"}, "1"),
         _tool_error("not found", "1"),
-        _ai_with_tool("read_file", {"path": "y"}, "2"),
-        ToolMessage(content="ok", tool_call_id="2", name="read_file"),
-        AIMessage(content="提前总结", tool_calls=[]),
+        _ai_with_tool("read_file", {"path": "x"}, "2"),
+        _tool_error("not found", "2"),
     ]
     update = await node(_state(msgs))
+
+    # 不抛异常 + reflection_count +1
+    assert update["reflection_count"] == 1
+    # 写了一条降级事件，judgment=on_track / action=continue
     ev = update["reflection_events"][0]
-    assert ev["triggered_by"] == "finishing_after_recent_failures"
+    assert ev["judgment"] == "on_track"
+    assert ev["suggested_action"] == "continue"
+    # continue 分支：不动 messages，杜绝 mid-stream SystemMessage
+    assert "messages" not in update
 
 
 async def test_reflect_node_appends_user_message_for_provider_compat() -> None:

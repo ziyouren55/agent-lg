@@ -26,17 +26,17 @@ class ReflectionVerdict(BaseModel):
         )
     )
     reasoning: str = Field(description="判断的理由，给人看（--debug 渲染）")
-    suggested_action: Literal["continue", "inject_hint", "force_finish"] = Field(
+    suggested_action: Literal["continue", "force_finish"] = Field(
         description=(
-            "建议动作：continue 不干预 / inject_hint 注入提示后续跑 / "
-            "force_finish 强制收尾"
+            "建议动作：continue 不干预（让主循环继续）/ "
+            "force_finish 强制收尾（reflect 直接写一条最终 AIMessage 结束 turn）"
         )
     )
     hint_message: str | None = Field(
         default=None,
         description=(
-            "suggested_action=inject_hint 时塞进 SystemMessage 的内容；"
-            "force_finish 时作为收尾解释（可空）"
+            "force_finish 时作为最终回复的内容呈现给用户；"
+            "continue 时通常为 None。"
         ),
     )
 
