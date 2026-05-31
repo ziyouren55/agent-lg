@@ -211,7 +211,7 @@ class TestPartsToMessages:
 
 # =====================================================================
 # B. ensure_protocol_legal — 直接传 messages 测协议兜底
-#    （搬自 tests/unit/graphs/test_messages.py 的 16 个 case）
+#    （Anthropic 协议两条契约：孤儿 tool_calls 修补 + user-side 终止）
 # =====================================================================
 
 
@@ -366,7 +366,7 @@ def test_ensure_protocol_legal_does_not_mutate_input() -> None:
     assert len(msgs) == original_len
 
 
-# ---- normalize_for_anthropic 端到端等价（4 个 case） ----
+# ---- ensure_protocol_legal 端到端（4 个 case） ----
 
 
 class TestEnsureProtocolLegalEndToEnd:

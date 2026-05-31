@@ -157,7 +157,7 @@ def _make_call_llm(
 
     read 路径（Step 5 起）：从 state["transcript"] 派生 messages 喂 LLM——
     derive_for_llm 内部已包含 ensure_protocol_legal（孤儿 tool_calls 修补 +
-    user-side 终止），不再单独跑 normalize_for_anthropic。
+    user-side 终止），节点代码不再单独做协议合法化。
 
     prune：每次进 LLM 前对 derive 后的 messages 做临时拷贝裁剪（不写回 state）。
     设计见 mydocs/specs/2026-05-31-prune-context-design.md。

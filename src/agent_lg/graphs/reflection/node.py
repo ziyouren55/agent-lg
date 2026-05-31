@@ -48,9 +48,8 @@ def make_reflect_node(reflect_llm: BaseChatModel) -> ReflectNode:
 
     async def reflect_node(state: dict) -> dict[str, Any]:
         # derive_for_reflect 把 transcript Parts 投影成 messages 并跑
-        # ensure_protocol_legal（孤儿 tool_calls 占位补齐 + 末尾归一），保证
-        # Anthropic 协议两条契约——和原先 normalize_for_anthropic 同效，
-        # 数据源换成 transcript（事实流）而非 legacy messages。
+        # ensure_protocol_legal（孤儿 tool_calls 占位补齐 + 末尾归一），
+        # 保证 Anthropic 协议两条契约。
         messages = derive_for_reflect(state["transcript"])
         result = await structured.ainvoke(messages)
         verdict = result.get("parsed") if isinstance(result, dict) else None

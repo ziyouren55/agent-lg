@@ -8,9 +8,7 @@
   2. ensure_protocol_legal：兜底两个 Anthropic 协议契约（孤儿 tool_calls
      + user-side terminal）
 
-ensure_protocol_legal 的实现复制自 graphs/_messages.py:normalize_for_anthropic
-（行为等价），不要 import _messages.py——这俩独立演进，等 _messages.py 被
-删除后这层就是唯一入口。
+调 LLM 前的 messages 协议合法化由本层独家负责，节点代码不要绕过。
 """
 
 from __future__ import annotations
