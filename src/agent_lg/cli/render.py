@@ -202,7 +202,9 @@ class PanelRenderer:
             tool_name = event.get("name") or getattr(output, "name", "") or ""
             return self._render_tool(output, tool_name)
         if kind == "on_chain_end" and self.debug:
-            return self._render_reflection_if_any(event)
+            panels = self._render_reflection_if_any(event)
+            panels.extend(self._render_prune_if_any(event))
+            return panels
         return []
 
     def _render_reflection_if_any(self, event: dict) -> list[ConsoleRenderable]:
@@ -212,6 +214,33 @@ class PanelRenderer:
         output = event.get("data", {}).get("output") or {}
         events: list[dict] = output.get("reflection_events", []) or []
         return [self._render_reflection_panel(ev) for ev in events]
+
+    def _render_prune_if_any(self, event: dict) -> list[ConsoleRenderable]:
+        """LangGraph 节点结束事件里，name=='call_llm' 的 prune_events 才是我们关心的。"""
+        if event.get("name") != "call_llm":
+            return []
+        output = event.get("data", {}).get("output") or {}
+        events = output.get("prune_events") or []
+        return [self._render_prune_panel(ev) for ev in events]
+
+    def _render_prune_panel(self, ev) -> Panel:
+        """ev 是 PruneStats dataclass。"""
+        body_lines = [
+            f"[dim]kept[/dim]:        {ev.turns_kept_intact} turns intact",
+            f"[dim]truncated[/dim]:   {ev.truncated_tool_messages} tool messages "
+            f"(-{ev.chars_saved} chars)",
+        ]
+        if ev.protected_tools_hit:
+            from collections import Counter
+
+            counts = Counter(ev.protected_tools_hit)
+            hit_str = ", ".join(f"{name} x{n}" for name, n in counts.items())
+            body_lines.append(f"[dim]protected[/dim]:   {hit_str}")
+        return Panel(
+            "\n".join(body_lines),
+            title=f"step {self.step} · prune",
+            border_style="dim",
+        )
 
     def _render_reflection_panel(self, ev: dict) -> Panel:
         body_lines = [
