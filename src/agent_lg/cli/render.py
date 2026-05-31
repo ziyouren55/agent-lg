@@ -53,9 +53,9 @@ def _render_glob_search(args: dict) -> str:
 
 
 def _render_task_write(args: dict) -> str:
-    """task_write 工具调用单行摘要：todos 项数。"""
-    todos = args.get("todos", [])
-    return f"{len(todos)} 项"
+    """task_write 工具调用单行摘要：tasks 项数。"""
+    tasks = args.get("tasks", [])
+    return f"{len(tasks)} 项"
 
 
 _TOOL_CALL_RENDERERS: dict[str, Callable[[dict], str]] = {

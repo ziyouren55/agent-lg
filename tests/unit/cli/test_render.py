@@ -457,6 +457,27 @@ def test_tool_call_renders_run_shell_truncated() -> None:
     assert summary.endswith("...")
 
 
+def test_tool_call_renders_task_write_with_count() -> None:
+    """task_write 显示 tasks 项数（schema 字段名是 tasks，不是 todos）。"""
+    from agent_lg.cli.render import _format_tool_call_summary
+    args = {
+        "tasks": [
+            {"content": "a", "status": "pending"},
+            {"content": "b", "status": "in_progress"},
+            {"content": "c", "status": "completed"},
+        ]
+    }
+    summary = _format_tool_call_summary("task_write", args)
+    assert "3 项" in summary
+
+
+def test_tool_call_task_write_empty_tasks_shows_zero() -> None:
+    """task_write tasks 为空数组时显示 0 项（边界用例，不抛异常）。"""
+    from agent_lg.cli.render import _format_tool_call_summary
+    summary = _format_tool_call_summary("task_write", {"tasks": []})
+    assert "0 项" in summary
+
+
 def test_tool_call_falls_back_for_unknown_tool() -> None:
     """未知工具：取 args 第一个键值对截断。"""
     from agent_lg.cli.render import _format_tool_call_summary
