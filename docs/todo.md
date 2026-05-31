@@ -20,7 +20,7 @@
   - 工具调用收纳成单行（参数 hash + 关键字段，长 args 折叠）
   - thinking 默认折叠，`--debug` 开关展开
   - answer panel 套 `rich.markdown.Markdown` 渲染 Markdown + pygments 代码块高亮
-- [ ] **runtime 上提（PR 级，~半天）**：抽 `agent_lg.runtime.run_turn(app, messages) -> AsyncIterator[dict]`，CLI oneshot / REPL 都调它；为后续 TUI / Web 化做准备。**对 CLI 测试也是净改善**（现在还要 mock 一堆 cli 内部逻辑）
+- [x] **runtime 上提**：已落 `agent_lg.runtime.run_turn`，CLI oneshot / REPL 都改用它；CLI 测改 mock run_turn。详见 changelog 2026-05-31。
 - [ ] **`InputSource` Protocol**：把 stdin 与未来 Web/TUI 输入抽象掉
 - [ ] **取消机制最终方案**：抽 `CancellationToken`；CLI SIGINT 触发它，未来 Web/TUI 用别的事件源；落实节点级 cancel（`langgraph interrupt` vs. `asyncio.Event` 的最终选择）
 
@@ -58,6 +58,7 @@
   - **Web 是另一条赛道**：不是"匹配 CC"是"超越终端"——真 Markdown 渲染、嵌图 / Mermaid、可点击工具调用 trace、多人共享 session 才值得上 Web。Chainlit 直接吃 `astream_events` 1-2 天能搭原型，但前置要先抽 runtime + cancel token + session 维度的 thread_id 管理 + 持久化 checkpointer（InMemorySaver → SQLite/Redis）
   - **进程模型注意**：CLI/TUI 是"一进程跑完就退"，Web 是"常驻服务多并发 session"。所以入口该拆 `agent-lg run --ui {rich,textual}`（CLI/TUI）和 `agent-lg serve`（Web）两个 subcommand，而不是 `--ui web` 一个参数糊过去
   - **推荐节奏**：先把 Rich 信息密度收敛做掉（Phase 1.5），同时把 runtime 上提（Phase 1.5）。Textual 等 Rich 榨干后还觉得不够再上；Web 等真出现"远程访问"/"多人共享"信号再上
+- [ ] REPL 配置交互化（体验改进，与 runtime 上提同 phase 但独立）：当前 `LLM_API_KEY` 缺失时 REPL 启动阶段就 ConfigError 退、进不了 REPL；CC 是先进 REPL 再 `/login` 配。要做需把 `Repl.__init__` 改成可空 `app`、加 `/login` / `/model` slash 命令、`Settings.llm_api_key` 改可选 + lazy `create_chat_model`、每轮 `_run_turn` 前检查 LLM 就绪。**oneshot 模式仍维持启动即退**（决策 #12 脚本化契约）。触发：用户开始反复"忘配 key 进不去 REPL"或开始期望热切模型时再做
 
 ## 长期架构约束（"基础型 Agent" 红线）
 

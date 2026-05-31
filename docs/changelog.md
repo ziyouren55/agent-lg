@@ -1,5 +1,21 @@
 # 变更记录
 
+## 2026-05-31 — Phase 1.5: runtime 上提
+
+把"跑一轮 graph"的核心逻辑从 CLI 收回 `agent_lg.runtime`，让 CLI 只做渲染，为后续 TUI / Web 化奠基。
+
+- 新增 `agent_lg.runtime.run_turn`：async generator，签名 `(app, user_input, *, thread_id=None)`；内部调 `app.astream_events("v2")` 并透传事件流；不 catch 异常（与决策 #12 兼容）。
+- 新增 `agent_lg.graphs.state.initial_react_state`：ReactState 初始字典工厂；把 state schema 知识从 CLI 收回 graphs 层。
+- `cli/oneshot.py` / `cli/repl.py` 改用 `run_turn` 调一轮 graph，删 inputs dict 手拼 + 顶部 `HumanMessage` import（repl 仍因 `_cancel_current_turn` 保留 AIMessage / ToolMessage）。
+- `_cancel_current_turn` 路径不动，仍走 `self.app.get_state` / `update_state`。
+- 测试：runtime 4 case + state 工厂 2 case；CLI 测改 mock `run_turn` 本身（避免 `_FakeApp` 模拟 graph runtime 协议），REPL 仍保留 cancel / sigint / state 路径相关测试。
+- 关键设计——**runtime 不 catch 异常**：oneshot 让其冒泡到 `main` 走非零退出码；REPL 自己 try/except 渲染错误面板。**当前是函数不是类**：升级到 `Runtime` 类的触发信号写在 `runtime/turn.py` 源码 docstring（cancel token / per-thread metrics / 事件钩子三选一就升）。
+- 验证：`uv run pytest tests/unit -q` → 160 passed；手测 oneshot 正常路径 / REPL 多轮 + Ctrl+C / `unset LLM_API_KEY` 抛 ConfigError 退非零 / REPL 启动期 ConfigError 直接退（当前设计行为，已记 backlog）。
+- 涉及文件：
+  - 新增：`src/agent_lg/runtime/{__init__,turn}.py`、`tests/unit/runtime/{__init__,test_turn}.py`、`tests/unit/graphs/test_state.py`
+  - 修改：`src/agent_lg/graphs/state.py`、`src/agent_lg/cli/oneshot.py`、`src/agent_lg/cli/repl.py`、`tests/unit/cli/test_oneshot.py`、`tests/unit/cli/test_repl.py`
+- 设计文档：`mydocs/specs/2026-05-31-runtime-design.md`、`mydocs/plans/2026-05-31-runtime-plan.md`（本地不追踪）
+
 ## 2026-05-30 — Phase 2A reflection 节点
 
 - 给 ReAct 图加 "agent 卡住自检" 能力：5 条事件触发规则 + LLM reflect 节点 + 结构化 verdict。
