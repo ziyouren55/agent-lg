@@ -605,6 +605,73 @@ async def test_tools_node_writes_tool_result_parts_for_parallel_calls() -> None:
     assert all(p.tool_name == "echo" for p in tool_results)
 
 
+async def test_tools_node_reads_tool_calls_from_transcript_not_messages() -> None:
+    """Read-source pin-down (Step 7): tools 节点从 transcript 派工具，不读 messages。
+
+    构造 state 让 messages 和 transcript 不一致：
+      - state["messages"] 末尾的 AIMessage 带 tool_call args={text:"FROM_MSGS"}
+      - state["transcript"] 末尾 ToolCall args={text:"FROM_TRANS"}（同 call_id）
+
+    若节点改成从 transcript 派 messages 喂 ToolNode，执行的会是 FROM_TRANS，
+    transcript 里新增的 ToolResult.content 就是 "echo:FROM_TRANS"；若仍然
+    读 state["messages"]，结果会是 "echo:FROM_MSGS"。
+
+    通过 mock ToolNode 的 ainvoke 而不是真跑——这样既不依赖 ToolNode 的
+    LangGraph runtime config，又能直接检查节点喂给 ToolNode 的输入。
+    """
+    from agent_lg.graphs.react import _make_tools_node
+    from agent_lg.transcript import AssistantText, ToolCall, UserText
+
+    captured: dict = {}
+
+    class _FakeToolNode:
+        async def ainvoke(self, input_dict, config=None):  # noqa: ARG002
+            captured["input"] = input_dict
+            # 模拟 ToolNode：找 messages 末尾的 AIMessage 的 tool_calls 跑工具
+            msgs = input_dict["messages"]
+            ai = next(m for m in reversed(msgs) if isinstance(m, AIMessage))
+            tc = ai.tool_calls[0]
+            tm = ToolMessage(
+                content=f"echo:{tc['args']['text']}",
+                tool_call_id=tc["id"],
+                name=tc["name"],
+                status="success",
+            )
+            return {"messages": [tm]}
+
+    wrapped = _make_tools_node(_FakeToolNode())
+
+    state = {
+        "messages": [
+            HumanMessage(content="x"),
+            _ai_with_tool_call("echo", {"text": "FROM_MSGS"}, call_id="c1"),
+        ],
+        "transcript": [
+            UserText(content="x"),
+            AssistantText(content=""),
+            ToolCall(tool_call_id="c1", tool_name="echo", args={"text": "FROM_TRANS"}),
+        ],
+        "reflection_count": 0,
+        "reflection_events": [],
+        "prune_events": [],
+    }
+
+    update = await wrapped(state)
+
+    # 关键断言：节点喂给 ToolNode 的 messages 末尾 AIMessage 的 args 来自 transcript
+    fed_msgs = captured["input"]["messages"]
+    fed_ai = next(m for m in reversed(fed_msgs) if isinstance(m, AIMessage))
+    assert fed_ai.tool_calls[0]["args"] == {"text": "FROM_TRANS"}, (
+        "tools node should derive messages from transcript, not read state['messages']"
+    )
+
+    # 双写仍然把 ToolResult 写进 transcript
+    tool_results = [p for p in update["transcript"] if isinstance(p, ToolResult)]
+    assert len(tool_results) == 1
+    assert tool_results[0].tool_call_id == "c1"
+    assert tool_results[0].content == "echo:FROM_TRANS"
+
+
 async def test_tools_node_writes_error_status_for_tool_exception() -> None:
     """工具抛异常：handle_tool_errors=True 把异常包成 ToolMessage(status="error")，
     tools 节点应映射到 ToolResult(status="error")。"""

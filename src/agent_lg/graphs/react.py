@@ -48,6 +48,7 @@ from agent_lg.transcript import (
     derive_for_llm,
     part_from_tool_message,
     parts_from_ai_message,
+    parts_to_messages,
 )
 
 
@@ -191,19 +192,31 @@ ToolsNode = Callable[[ReactState], Awaitable[dict[str, Any]]]
 
 
 def _make_tools_node(tool_node: ToolNode) -> ToolsNode:
-    """tools 节点工厂：包一层 ToolNode，让其同时双写 transcript。
+    """tools 节点工厂：包一层 ToolNode，喂派生 messages、双写 transcript。
 
     设计：LangGraph 内置 ToolNode 已处理工具调度 / 错误兜底（handle_tool_errors
-    包成 ToolMessage(status="error")），我们不重写这套逻辑。包装层只负责把
-    其返回的 ToolMessage 列表镜像成 ToolResult Part 一并写入 transcript，
-    这样 transcript 就能完整记录"调了什么工具、得到什么结果"——后续 Step 5+
-    才会切 derive 让 LLM 直接读 transcript。
+    包成 ToolMessage(status="error")），我们不重写这套逻辑。包装层做两件事：
 
-    与 call_llm 双写对称：当前 messages 仍是真理来源，transcript 是镜像。
+    1. **read 路径**（Step 7 起）：从 state["transcript"] 派生 messages 喂
+       ToolNode，不再让 ToolNode 直读 state["messages"]。这样 transcript 是
+       真理来源；ToolNode 内部协议绑死 messages（_parse_input 倒扫找最后一条
+       AIMessage 的 tool_calls），所以仍要给它一份 messages，但用 derive 出来的。
+
+       为什么用 parts_to_messages（纯投影）而不是 derive_for_llm：
+       derive_for_llm 包了 ensure_protocol_legal——会在末尾追加 user-side 占位
+       HumanMessage、给孤儿 tool_calls 合成 fake error ToolMessage。这两条规则
+       是给 LLM 调用兜底协议合法性用的，不适合 tools 执行场景：tools 节点接收
+       的 transcript 末尾正是"AssistantText? + 待执行 ToolCall*"，那些 ToolCall
+       本来就是要现在跑的，不算孤儿；user-terminal 规则也无意义（我们要的就是
+       AIMessage 收尾让 ToolNode 找到 tool_calls）。所以用 raw projection。
+
+    2. **write 路径**（4b 已做）：把 ToolNode 返回的 ToolMessage 列表镜像成
+       ToolResult Part 一并写入 transcript。
     """
 
     async def tools_with_transcript(state: ReactState) -> dict[str, Any]:
-        base_result = await tool_node.ainvoke(state)
+        derived_messages = parts_to_messages(state["transcript"])
+        base_result = await tool_node.ainvoke({"messages": derived_messages})
         tool_messages = base_result.get("messages", [])
         transcript_parts: list[Part] = [
             part_from_tool_message(m)
