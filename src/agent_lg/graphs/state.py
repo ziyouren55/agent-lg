@@ -14,7 +14,7 @@ from __future__ import annotations
 import operator
 from typing import Annotated, TypedDict
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 from langgraph.graph.message import add_messages
 
 from agent_lg.graphs.reflection.schema import ReflectionEvent
@@ -32,3 +32,17 @@ class ReactState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
     reflection_count: int
     reflection_events: Annotated[list[ReflectionEvent], operator.add]
+
+
+def initial_react_state(user_input: str) -> ReactState:
+    """造一个 ReactState 初始字典。
+
+    所有调一轮 ReAct graph 的入口（CLI / runtime / 未来 Subagent）都该用这个，
+    不要自己拼字段——reflection_count / reflection_events 是 Phase 2A 后加的，
+    谁自己拼谁要跟着 schema 演进。
+    """
+    return {
+        "messages": [HumanMessage(content=user_input)],
+        "reflection_count": 0,
+        "reflection_events": [],
+    }
