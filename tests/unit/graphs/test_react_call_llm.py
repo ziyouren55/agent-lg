@@ -2,11 +2,11 @@
 
 验证：
 - 喂给 LLM 的 messages 来自 derive_for_llm(state["transcript"]) → prune
-  （Step 5 起，read 路径切到 transcript；不再读 state["messages"]）
+  （Step 5 起，read 路径切到 transcript；Step 8.3 起 state 不再有 messages 字段）
 - state["transcript"] 不被改动（只动临时拷贝）
 - 当 prune 真的剪到东西时，返回 dict 含 prune_events；没剪时不含
-- 返回 dict 双写 transcript：StepStart 在头，AssistantText/ToolCall 紧跟，
-  无 tool_calls 时尾部追加 StepFinish；与 messages 投影等价
+- 返回 dict 写 transcript：StepStart 在头，AssistantText/ToolCall 紧跟，
+  无 tool_calls 时尾部追加 StepFinish
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ from agent_lg.transcript import (
     ToolCall,
     ToolResult,
     UserText,
-    parts_to_messages,
 )
 
 
@@ -65,8 +64,8 @@ __all__ = ["_ai_tc", "_tool"]
 async def test_call_llm_prunes_long_old_tool_messages_before_invoke() -> None:
     """3 个 user turn，第一 turn 的 ToolResult 超长 → 被截断后才喂 LLM。
 
-    Step 5 起：state 只在 transcript 上构造历史，messages 字段保留兼容（仍
-    在 schema 里），但 call_llm 只看 transcript。
+    Step 5 起：state 只在 transcript 上构造历史。Step 8.3 起 messages 字段
+    已从 schema 移除。
     """
     chat = _CapturingChat(reply=AIMessage(content="ok"))
     node = _make_call_llm(chat, prompt_text="sys")
@@ -92,7 +91,6 @@ async def test_call_llm_prunes_long_old_tool_messages_before_invoke() -> None:
         ),
     ]
     state = {
-        "messages": [],
         "transcript": transcript,
         "reflection_count": 0,
         "reflection_events": [],
@@ -127,7 +125,6 @@ async def test_call_llm_no_prune_no_event_emitted() -> None:
     chat = _CapturingChat(reply=AIMessage(content="ok"))
     node = _make_call_llm(chat, prompt_text="sys")
     state = {
-        "messages": [],
         "transcript": [UserText(content="hi")],
         "reflection_count": 0,
         "reflection_events": [],
@@ -136,7 +133,7 @@ async def test_call_llm_no_prune_no_event_emitted() -> None:
 
     result = await node(state)
 
-    assert "messages" in result
+    assert "transcript" in result
     assert "prune_events" not in result or result["prune_events"] == []
 
 
@@ -162,7 +159,6 @@ async def test_call_llm_invokes_with_derived_messages_from_transcript() -> None:
         ),
     ]
     state = {
-        "messages": [],
         "transcript": transcript,
         "reflection_count": 0,
         "reflection_events": [],
@@ -188,22 +184,14 @@ async def test_call_llm_invokes_with_derived_messages_from_transcript() -> None:
 
 
 @pytest.mark.asyncio
-async def test_call_llm_does_not_read_state_messages_field() -> None:
-    """call_llm 不再读 state["messages"]。
+async def test_call_llm_reads_only_transcript_field() -> None:
+    """call_llm 只读 state["transcript"]，状态没有其他历史来源。
 
-    构造 transcript = [UserText("real")] 与 messages = [HumanMessage("noise")
-    + 一些 final AIMessage(无 tool_calls)]。如果 call_llm 还在读 messages，
-    末尾是 final AIMessage 会触发头断言 RuntimeError；只要不抛说明已切到
-    transcript。
+    构造仅有 transcript 的最小 state，断言 LLM 收到的 messages 来自 transcript。
     """
     chat = _CapturingChat(reply=AIMessage(content="ok"))
     node = _make_call_llm(chat, prompt_text="sys")
     state = {
-        # messages 含一个 final AIMessage——若 call_llm 还在读这里会抛
-        "messages": [
-            HumanMessage(content="noise"),
-            AIMessage(content="this would trip the head assertion"),
-        ],
         "transcript": [UserText(content="real")],
         "reflection_count": 0,
         "reflection_events": [],
@@ -213,9 +201,7 @@ async def test_call_llm_does_not_read_state_messages_field() -> None:
     await node(state)
     inv = chat.last_messages
     assert inv is not None
-    # 应该看不到 "noise"（来自 messages，不是 transcript）
     contents = [getattr(m, "content", "") for m in inv]
-    assert "noise" not in contents
     assert any(c == "real" for c in contents)
 
 
@@ -225,7 +211,6 @@ async def test_call_llm_does_not_read_state_messages_field() -> None:
 def _base_state(transcript_user: str = "hi") -> dict[str, Any]:
     """造一个最小合法 state：transcript 末尾是 UserText（合法形态）。"""
     return {
-        "messages": [],
         "transcript": [UserText(content=transcript_user)],
         "reflection_count": 0,
         "reflection_events": [],
@@ -313,45 +298,3 @@ async def test_call_llm_mixed_text_and_tool_calls_reply() -> None:
     assert isinstance(parts[3], ToolCall)
     assert parts[3].tool_call_id == "c2"
     assert not any(isinstance(p, StepFinish) for p in parts)
-
-
-@pytest.mark.asyncio
-async def test_call_llm_transcript_projects_back_to_returned_messages_text_only() -> None:
-    """等价性：parts_to_messages(transcript) 与 returned messages 结构一致。
-
-    纯文本 reply：transcript 投影出 1 条 AIMessage，等于 result["messages"]。
-    """
-    chat = _CapturingChat(reply=AIMessage(content="answer"))
-    node = _make_call_llm(chat, prompt_text="sys")
-    result = await node(_base_state())
-    projected = parts_to_messages(result["transcript"])
-    returned = result["messages"]
-    assert len(projected) == len(returned)
-    assert isinstance(projected[0], AIMessage)
-    assert projected[0].content == returned[0].content
-    assert not projected[0].tool_calls
-    assert not returned[0].tool_calls
-
-
-@pytest.mark.asyncio
-async def test_call_llm_transcript_projects_back_to_returned_messages_with_tool_calls() -> None:
-    """等价性：tool_calls reply 走投影后仍是单条 AIMessage(tool_calls=...)。"""
-    reply = AIMessage(
-        content="thinking",
-        tool_calls=[
-            {"id": "c1", "name": "read_file", "args": {"p": "/x"}, "type": "tool_call"},
-            {"id": "c2", "name": "write_file", "args": {"p": "/y"}, "type": "tool_call"},
-        ],
-    )
-    chat = _CapturingChat(reply=reply)
-    node = _make_call_llm(chat, prompt_text="sys")
-    result = await node(_base_state())
-    projected = parts_to_messages(result["transcript"])
-    returned = result["messages"]
-    assert len(projected) == len(returned) == 1
-    assert isinstance(projected[0], AIMessage)
-    assert projected[0].content == returned[0].content
-    assert len(projected[0].tool_calls) == len(returned[0].tool_calls) == 2
-    proj_ids = [tc["id"] for tc in projected[0].tool_calls]
-    ret_ids = [tc["id"] for tc in returned[0].tool_calls]
-    assert proj_ids == ret_ids

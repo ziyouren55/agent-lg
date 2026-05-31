@@ -213,8 +213,7 @@ class PanelRenderer:
         """runtime 兜住 GraphRecursionError 后 yield 的合成事件。红色边框比
         answer 绿色更醒目，标题写"已中止"避免和正常收尾混淆。"""
         self.step += 1
-        msg = event.get("data", {}).get("message")
-        content = str(getattr(msg, "content", "")) or "⚠️ 本轮中止。"
+        content = event.get("data", {}).get("content", "") or "⚠️ 本轮中止。"
         return [Panel(
             Markdown(content),
             title=f"step {self.step} · ⚠️ 已中止",

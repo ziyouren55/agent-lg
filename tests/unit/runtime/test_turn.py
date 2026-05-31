@@ -10,8 +10,6 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from langchain_core.messages import HumanMessage
-
 from agent_lg.runtime import CancellationToken, current_token, run_turn
 from agent_lg.runtime.cancellation import _SENTINEL
 
@@ -53,10 +51,8 @@ async def test_run_turn_uses_initial_react_state() -> None:
     assert app.received_inputs is not None
     assert app.received_inputs["reflection_count"] == 0
     assert app.received_inputs["reflection_events"] == []
-    msgs = app.received_inputs["messages"]
-    assert len(msgs) == 1
-    assert isinstance(msgs[0], HumanMessage)
-    assert msgs[0].content == "hi"
+    # Step 8.3: messages 字段已从 schema 移除
+    assert "messages" not in app.received_inputs
     transcript = app.received_inputs["transcript"]
     assert len(transcript) == 1
     assert transcript[0].type == "user_text"
@@ -254,8 +250,9 @@ class _RecursionApp:
 
 
 async def test_run_turn_catches_recursion_error_and_writes_state(monkeypatch) -> None:
-    """GraphRecursionError 被接住、友好 AIMessage 写回 state、合成事件 yield。
+    """GraphRecursionError 被接住、友好 AssistantText 写回 transcript、合成事件 yield。
 
+    Step 8.3 起：state 不再有 messages 字段，update_state 只写 transcript。
     无孤儿 transcript：compensation 仅 AssistantText + StepFinish。
     """
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
@@ -268,21 +265,23 @@ async def test_run_turn_catches_recursion_error_and_writes_state(monkeypatch) ->
     events = [ev async for ev in run_turn(app, "hi", thread_id="t1")]  # type: ignore[arg-type]
 
     assert any(ev.get("event") == "on_recursion_limit" for ev in events)
+    # 合成事件用 data.content（Option B）—— 不再用 data.message
+    rl_event = next(ev for ev in events if ev.get("event") == "on_recursion_limit")
+    assert "content" in rl_event.get("data", {})
+    assert "最大推理步数" in rl_event["data"]["content"]
+
     assert app.update_state_called_with is not None
     cfg, values = app.update_state_called_with
     assert cfg["configurable"]["thread_id"] == "t1"
-    assert "messages" in values
-    msg = values["messages"][0]
-    from langchain_core.messages import AIMessage as _AI
-    assert isinstance(msg, _AI)
-    assert "最大推理步数" in msg.content
+    # Step 8.3: 不再写 messages 键
+    assert "messages" not in values
 
     assert "transcript" in values
     parts = values["transcript"]
     # 无孤儿：仅 AssistantText + StepFinish
     assert len(parts) == 2
     assert isinstance(parts[0], AssistantText)
-    assert parts[0].content == msg.content  # 同一份文本
+    assert "最大推理步数" in parts[0].content
     assert isinstance(parts[1], StepFinish)
     assert parts[1].reason == "recursion_limit"
 

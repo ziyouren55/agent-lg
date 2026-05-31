@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from langchain_core.messages import HumanMessage
-
 from agent_lg.graphs.state import initial_react_state
 
 
@@ -12,10 +10,8 @@ async def test_initial_react_state_shape() -> None:
     assert s["reflection_count"] == 0
     assert s["reflection_events"] == []
     assert s["prune_events"] == []
-    msgs = s["messages"]
-    assert len(msgs) == 1
-    assert isinstance(msgs[0], HumanMessage)
-    assert msgs[0].content == "hello"
+    # Step 8.3: messages 字段已从 schema 移除
+    assert "messages" not in s
     transcript = s["transcript"]
     assert len(transcript) == 1
     assert transcript[0].type == "user_text"

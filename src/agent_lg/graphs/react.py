@@ -187,7 +187,6 @@ def _make_call_llm(
         if not reply.tool_calls:
             new_parts.append(StepFinish(reason="normal"))
         result: dict[str, Any] = {
-            "messages": [reply],
             "transcript": new_parts,
         }
         if stats.changed:
@@ -233,7 +232,6 @@ def _make_tools_node(tool_node: ToolNode) -> ToolsNode:
             if isinstance(m, ToolMessage)
         ]
         return {
-            "messages": tool_messages,
             "transcript": transcript_parts,
         }
 
@@ -262,8 +260,8 @@ def build_react_graph(
 
     Returns:
         编译好的 graph。调用方调
-        `app.ainvoke({"messages": [...], "reflection_count": 0, "reflection_events": []})`
-        启动。
+        `app.ainvoke({"transcript": [UserText(content="..."), ...], "reflection_count": 0, "reflection_events": [], "prune_events": []})`
+        启动；通常用 `agent_lg.graphs.state.initial_react_state` 直接构造。
     """
     chat = llm.bind_tools(tools)
     prompt_text = system_prompt or DEFAULT_REACT_SYSTEM_PROMPT

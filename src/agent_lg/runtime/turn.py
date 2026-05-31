@@ -22,7 +22,6 @@ from __future__ import annotations
 
 from typing import Any, AsyncIterator
 
-from langchain_core.messages import AIMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
 
@@ -45,8 +44,8 @@ from agent_lg.transcript import (
 def _recursion_limit_text(limit: int) -> str:
     """Friendly user-facing message for recursion-limit interruption.
 
-    抽成函数以保证 messages 那条 friendly AIMessage 和 transcript 里
-    AssistantText 的 content 永远是同一份字符串字面量。
+    抽成函数以保证 transcript 里 AssistantText 的 content 与 on_recursion_limit
+    合成事件的 data.content 永远是同一份字符串字面量。
     """
     return (
         f"⚠️ 已达最大推理步数（{limit} 步），"
@@ -80,15 +79,17 @@ async def run_turn(
     config 注入：始终包含 recursion_limit（来自 settings）；thread_id 存在
     时附加 configurable.thread_id。
 
-    异常处理：捕获 GraphRecursionError，追加一条友好 AIMessage 写回 state
-    （需 thread_id；oneshot 模式无 checkpoint，只 yield 合成事件）。其他
+    异常处理：捕获 GraphRecursionError，往 transcript 追加补偿 Parts 并写回
+    state（需 thread_id；oneshot 模式无 checkpoint，只 yield 合成事件）。其他
     异常仍由调用方处理（决策 #12）。
 
     transcript 补偿（A 层）：捕到 GraphRecursionError 时，从 state 读当前
     transcript，对所有孤儿 ToolCall 各补一条 error 状态的 ToolResult，再
-    追加 AssistantText（与 friendly AIMessage 同文）+ StepFinish(reason=
-    "recursion_limit")。设计见 mydocs/specs/2026-05-31-message-stream-
-    layering-design.md §5.2。
+    追加 AssistantText（友好文案）+ StepFinish(reason="recursion_limit")。
+    设计见 mydocs/specs/2026-05-31-message-stream-layering-design.md §5.2。
+
+    合成事件 on_recursion_limit 的 data 字段 = {"content": friendly_text}，
+    渲染层据此独立画 panel，不再依赖 AIMessage 实例。
 
     ContextVar 每轮显式 set：无论调用方是否传 token，都调用
     _set_current_token（传 sentinel 或真 token），确保同一 asyncio task
@@ -107,7 +108,6 @@ async def run_turn(
             yield ev
     except GraphRecursionError:
         friendly_text = _recursion_limit_text(settings.react_recursion_limit)
-        msg = AIMessage(content=friendly_text)
 
         # A 层（写入侧补偿）：找孤儿 ToolCall，给每个补一条 error 状态的 ToolResult，
         # 再附 AssistantText + StepFinish，让 transcript 自洽。
@@ -132,8 +132,7 @@ async def run_turn(
             await app.aupdate_state(
                 config,
                 {
-                    "messages": [msg],
                     "transcript": compensation_parts,
                 },
             )
-        yield {"event": "on_recursion_limit", "data": {"message": msg}}
+        yield {"event": "on_recursion_limit", "data": {"content": friendly_text}}

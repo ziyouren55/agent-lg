@@ -24,7 +24,6 @@ from agent_lg.transcript import (
 def _state(transcript: list[Part], reflection_count: int = 0) -> dict:
     """构造最小可用 state dict。"""
     return {
-        "messages": [],
         "transcript": transcript,
         "reflection_count": reflection_count,
         "reflection_events": [],

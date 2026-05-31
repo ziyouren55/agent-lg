@@ -30,14 +30,13 @@ def _state(
 ) -> dict:
     """state 助手。
 
-    reflect_node 现在从 state["transcript"] 派生 LLM 视图，但 policy.should_reflect
-    仍然读 state["messages"]（Step 7/8 才切走）。这俩在 Step 6 期间都要存在。
+    reflect_node 从 state["transcript"] 派生 LLM 视图。Step 8.3 起 state 不再
+    保留 messages 字段——`messages` 入参仅作为构造 transcript 的便利输入；
     若 transcript 未传，自动从 messages 推导一个等价 transcript（够 derive 用）。
     """
     if transcript is None:
         transcript = _messages_to_transcript(messages)
     return {
-        "messages": messages,
         "transcript": transcript,
         "reflection_count": reflection_count,
         "reflection_events": [],
@@ -126,7 +125,13 @@ async def test_reflect_node_appends_event() -> None:
     assert ev["triggered_by"] == "consecutive_tool_failures"
 
 
-async def test_reflect_node_force_finish_appends_ai_message_no_tool_calls() -> None:
+async def test_reflect_node_force_finish_writes_assistant_text_and_step_finish() -> None:
+    """force_finish 应写 transcript = [AssistantText(content=hint), StepFinish(normal)]。
+
+    Step 8.3 起 reflect 节点不再写 legacy messages 键；transcript 是唯一表达。
+    StepFinish.reason 用 "normal"——这是"被 reflect 收尾的正常完结"，不属于
+    interrupted / recursion_limit。
+    """
     node = _make_node(ReflectionVerdict(
         judgment="should_finish",
         reasoning="任务已经做完了",
@@ -134,32 +139,6 @@ async def test_reflect_node_force_finish_appends_ai_message_no_tool_calls() -> N
         hint_message="基于现有信息已能给出答案",
     ))
     # 用临近 recursion limit 触发，让 should_reflect 重跑能拿到 rule
-    msgs = [HumanMessage(content="x")] + [
-        AIMessage(content=f"step{i}", tool_calls=[]) for i in range(20)
-    ]
-    update = await node(_state(msgs))
-    new_msgs = update["messages"]
-    assert len(new_msgs) == 1
-    am = new_msgs[0]
-    assert isinstance(am, AIMessage)
-    assert not am.tool_calls
-    assert am.content == "基于现有信息已能给出答案"
-    assert am.additional_kwargs.get("source") == "reflection-finish"
-
-
-async def test_reflect_node_force_finish_dual_writes_transcript() -> None:
-    """force_finish 不止写 legacy messages，也要往 transcript 追加
-    [AssistantText(content=...), StepFinish(reason="normal")]，让 transcript
-    在 Step 8 删 messages 后仍然自洽。
-
-    StepFinish.reason 用 "normal"——这是"被 reflect 收尾的正常完结"，
-    不属于 interrupted / recursion_limit。"""
-    node = _make_node(ReflectionVerdict(
-        judgment="should_finish",
-        reasoning="任务已经做完了",
-        suggested_action="force_finish",
-        hint_message="基于现有信息已能给出答案",
-    ))
     msgs = [HumanMessage(content="x")] + [
         AIMessage(content=f"step{i}", tool_calls=[]) for i in range(20)
     ]
@@ -173,8 +152,27 @@ async def test_reflect_node_force_finish_dual_writes_transcript() -> None:
     assert at.content == "基于现有信息已能给出答案"
     assert isinstance(sf, StepFinish)
     assert sf.reason == "normal"
-    # 同步：transcript 里的 AssistantText.content 必须等于 messages 里 AIMessage.content
-    assert update["messages"][0].content == at.content
+    # 不写 legacy messages 键
+    assert "messages" not in update
+
+
+async def test_reflect_node_force_finish_uses_placeholder_when_no_hint() -> None:
+    """hint_message=None → AssistantText 用占位字符串。"""
+    node = _make_node(ReflectionVerdict(
+        judgment="should_finish",
+        reasoning="放弃",
+        suggested_action="force_finish",
+        hint_message=None,
+    ))
+    msgs = [HumanMessage(content="x")] + [
+        AIMessage(content=f"step{i}", tool_calls=[]) for i in range(20)
+    ]
+    update = await node(_state(msgs))
+
+    transcript_update = update.get("transcript")
+    assert transcript_update is not None
+    assert isinstance(transcript_update[0], AssistantText)
+    assert transcript_update[0].content == "[reflection: 强制收尾]"
 
 
 async def test_reflect_node_continue_does_not_touch_messages() -> None:
@@ -223,8 +221,6 @@ async def test_reflect_node_reads_from_transcript_not_messages() -> None:
         ),
     ]
     state = {
-        # 故意与 transcript 不同：若节点错误读 messages，会拿到这个空列表
-        "messages": [],
         "transcript": transcript,
         "reflection_count": 0,
         "reflection_events": [],

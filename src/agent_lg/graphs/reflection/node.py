@@ -5,7 +5,7 @@ make_reflect_node(reflect_llm) -> async callable(state) -> update dict
 reflect_node 是纯函数：
 - 输入 state
 - 调 reflect_llm.with_structured_output(ReflectionVerdict).ainvoke(messages)
-- 输出 state update dict（含 reflection_count、reflection_events、可选 messages）
+- 输出 state update dict（含 reflection_count、reflection_events、可选 transcript）
 
 不做 console.print / logger.info / 任何副作用。"被观察"诉求由调用方读
 state["reflection_events"]。
@@ -16,7 +16,6 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage
 
 from agent_lg.graphs.reflection import policy
 from agent_lg.graphs.reflection.schema import ReflectionEvent, ReflectionVerdict
@@ -94,20 +93,14 @@ def make_reflect_node(reflect_llm: BaseChatModel) -> ReflectNode:
 
         if verdict.suggested_action == "force_finish":
             content = verdict.hint_message or "[reflection: 强制收尾]"
-            update["messages"] = [AIMessage(
-                content=content,
-                additional_kwargs={"source": "reflection-finish"},
-            )]
-            # transcript 双写：legacy messages 终将在 Step 8 被删除，届时
-            # 这条 final 仅靠 transcript 表达。AssistantText + StepFinish
-            # 镜像 AIMessage 的语义——"reflect 综合现有信息合成的 final 答案、
-            # 当前 step 正常完结"。reason 用 "normal"，不是 interrupted /
-            # recursion_limit（那两类是 runtime 兜底场景）。
+            # transcript-only：写 AssistantText + StepFinish 表达"reflect 综合现有
+            # 信息合成的 final 答案、当前 step 正常完结"。reason 用 "normal"，
+            # 不是 interrupted / recursion_limit（那两类是 runtime 兜底场景）。
             update["transcript"] = [
                 AssistantText(content=content),
                 StepFinish(reason="normal"),
             ]
-        # continue：不动 messages，下一轮 LLM 重新决策。
+        # continue：不动 transcript，下一轮 LLM 重新决策。
         # inject_hint 已在 schema 层移除——历史 LLM 输出会被 pydantic 拒，
         # include_raw 兜底降级成 continue verdict。
 
