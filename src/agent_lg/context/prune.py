@@ -13,20 +13,26 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
+from pydantic import BaseModel, ConfigDict, Field
 
 
-@dataclass(frozen=True)
-class PruneStats:
-    """单次 prune 的统计信息。给 /debug 渲染 + 未来日志用。"""
+class PruneStats(BaseModel):
+    """单次 prune 的统计信息。给 /debug 渲染 + 未来日志用。
+
+    用 pydantic BaseModel 而非 dataclass：要进 ReactState 的 prune_events
+    reducer，会被 LangGraph checkpointer 序列化。BaseModel 走 langgraph 的
+    原生 msgpack 适配，不会触发"未注册类型"警告（dataclass 走通用回退路径
+    + warning）。
+    """
+
+    model_config = ConfigDict(frozen=True)
 
     original_message_count: int
     truncated_tool_messages: int
     chars_saved: int
     turns_kept_intact: int
-    protected_tools_hit: tuple[str, ...] = ()
+    protected_tools_hit: list[str] = Field(default_factory=list)
     changed: bool = False
 
 
@@ -44,7 +50,7 @@ def prune_for_llm(
             truncated_tool_messages=0,
             chars_saved=0,
             turns_kept_intact=0,
-            protected_tools_hit=(),
+            protected_tools_hit=[],
             changed=False,
         )
 
@@ -55,7 +61,7 @@ def prune_for_llm(
             truncated_tool_messages=0,
             chars_saved=0,
             turns_kept_intact=len(user_indices),
-            protected_tools_hit=(),
+            protected_tools_hit=[],
             changed=False,
         )
 
@@ -102,6 +108,6 @@ def prune_for_llm(
         truncated_tool_messages=truncated_count,
         chars_saved=chars_saved,
         turns_kept_intact=keep_turns,
-        protected_tools_hit=tuple(protected_hit),
+        protected_tools_hit=protected_hit,
         changed=truncated_count > 0,
     )

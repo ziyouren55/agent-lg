@@ -201,11 +201,25 @@ class PanelRenderer:
             # ToolMessage.name 是兜底（测试 fixture 也设了）
             tool_name = event.get("name") or getattr(output, "name", "") or ""
             return self._render_tool(output, tool_name)
+        if kind == "on_recursion_limit":
+            return self._render_recursion_limit(event)
         if kind == "on_chain_end" and self.debug:
             panels = self._render_reflection_if_any(event)
             panels.extend(self._render_prune_if_any(event))
             return panels
         return []
+
+    def _render_recursion_limit(self, event: dict) -> list[ConsoleRenderable]:
+        """runtime 兜住 GraphRecursionError 后 yield 的合成事件。红色边框比
+        answer 绿色更醒目，标题写"已中止"避免和正常收尾混淆。"""
+        self.step += 1
+        msg = event.get("data", {}).get("message")
+        content = str(getattr(msg, "content", "")) or "⚠️ 本轮中止。"
+        return [Panel(
+            Markdown(content),
+            title=f"step {self.step} · ⚠️ 已中止",
+            border_style="red",
+        )]
 
     def _render_reflection_if_any(self, event: dict) -> list[ConsoleRenderable]:
         """LangGraph 节点结束事件里，只有 name=='reflect' 的节点输出我们关心。"""
@@ -224,7 +238,7 @@ class PanelRenderer:
         return [self._render_prune_panel(ev) for ev in events]
 
     def _render_prune_panel(self, ev) -> Panel:
-        """ev 是 PruneStats dataclass。"""
+        """ev 是 PruneStats（pydantic BaseModel）。"""
         body_lines = [
             f"[dim]kept[/dim]:        {ev.turns_kept_intact} turns intact",
             f"[dim]truncated[/dim]:   {ev.truncated_tool_messages} tool messages "
