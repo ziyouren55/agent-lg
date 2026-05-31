@@ -33,6 +33,25 @@ from agent_lg.runtime.cancellation import (
     _SENTINEL,
     _set_current_token,
 )
+from agent_lg.transcript import (
+    AssistantText,
+    Part,
+    StepFinish,
+    ToolResult,
+    find_orphan_tool_calls,
+)
+
+
+def _recursion_limit_text(limit: int) -> str:
+    """Friendly user-facing message for recursion-limit interruption.
+
+    抽成函数以保证 messages 那条 friendly AIMessage 和 transcript 里
+    AssistantText 的 content 永远是同一份字符串字面量。
+    """
+    return (
+        f"⚠️ 已达最大推理步数（{limit} 步），"
+        "本轮中止。请缩小任务范围或分步提问。"
+    )
 
 
 async def run_turn(
@@ -65,6 +84,12 @@ async def run_turn(
     （需 thread_id；oneshot 模式无 checkpoint，只 yield 合成事件）。其他
     异常仍由调用方处理（决策 #12）。
 
+    transcript 补偿（A 层）：捕到 GraphRecursionError 时，从 state 读当前
+    transcript，对所有孤儿 ToolCall 各补一条 error 状态的 ToolResult，再
+    追加 AssistantText（与 friendly AIMessage 同文）+ StepFinish(reason=
+    "recursion_limit")。设计见 mydocs/specs/2026-05-31-message-stream-
+    layering-design.md §5.2。
+
     ContextVar 每轮显式 set：无论调用方是否传 token，都调用
     _set_current_token（传 sentinel 或真 token），确保同一 asyncio task
     内连续跑多轮时不会让上一轮的 token 泄漏到下一轮。
@@ -81,12 +106,34 @@ async def run_turn(
         async for ev in app.astream_events(inputs, config=config, version="v2"):
             yield ev
     except GraphRecursionError:
-        msg = AIMessage(
-            content=(
-                f"⚠️ 已达最大推理步数（{settings.react_recursion_limit} 步），"
-                "本轮中止。请缩小任务范围或分步提问。"
-            )
-        )
+        friendly_text = _recursion_limit_text(settings.react_recursion_limit)
+        msg = AIMessage(content=friendly_text)
+
+        # A 层（写入侧补偿）：找孤儿 ToolCall，给每个补一条 error 状态的 ToolResult，
+        # 再附 AssistantText + StepFinish，让 transcript 自洽。
+        # 设计见 mydocs/specs/2026-05-31-message-stream-layering-design.md §5.2。
+        compensation_parts: list[Part] = []
         if thread_id is not None:
-            await app.aupdate_state(config, {"messages": [msg]})
+            snapshot: Any = await app.aget_state(config)
+            transcript: list[Part] = snapshot.values.get("transcript", []) or []
+            orphans = find_orphan_tool_calls(transcript)
+            for orphan in orphans:
+                compensation_parts.append(
+                    ToolResult(
+                        tool_call_id=orphan.tool_call_id,
+                        tool_name=orphan.tool_name,
+                        content="[工具调用未执行：本轮被中止]",
+                        status="error",
+                    )
+                )
+            compensation_parts.append(AssistantText(content=friendly_text))
+            compensation_parts.append(StepFinish(reason="recursion_limit"))
+
+            await app.aupdate_state(
+                config,
+                {
+                    "messages": [msg],
+                    "transcript": compensation_parts,
+                },
+            )
         yield {"event": "on_recursion_limit", "data": {"message": msg}}

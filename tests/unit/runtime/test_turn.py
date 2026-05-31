@@ -216,10 +216,15 @@ async def test_run_turn_injects_recursion_limit_into_config(monkeypatch) -> None
 
 
 class _RecursionApp:
-    """astream_events 抛 GraphRecursionError 的 fake app。aupdate_state 可被记录。"""
+    """astream_events 抛 GraphRecursionError 的 fake app。
 
-    def __init__(self) -> None:
+    aget_state 返回带可配置 transcript 的 fake StateSnapshot；
+    aupdate_state 记录传入的 (config, values)。
+    """
+
+    def __init__(self, transcript: list[Any] | None = None) -> None:
         self.update_state_called_with: tuple[Any, Any] | None = None
+        self._transcript: list[Any] = transcript if transcript is not None else []
 
     def astream_events(
         self,
@@ -237,17 +242,29 @@ class _RecursionApp:
 
         return gen()
 
+    async def aget_state(self, config: Any) -> Any:
+        class _Snap:
+            def __init__(self, transcript: list[Any]) -> None:
+                self.values = {"transcript": list(transcript)}
+
+        return _Snap(self._transcript)
+
     async def aupdate_state(self, config: Any, values: Any) -> None:
         self.update_state_called_with = (config, values)
 
 
 async def test_run_turn_catches_recursion_error_and_writes_state(monkeypatch) -> None:
-    """GraphRecursionError 被接住、友好 AIMessage 写回 state、合成事件 yield。"""
+    """GraphRecursionError 被接住、友好 AIMessage 写回 state、合成事件 yield。
+
+    无孤儿 transcript：compensation 仅 AssistantText + StepFinish。
+    """
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     from agent_lg.config.settings import get_settings
     get_settings.cache_clear()
 
-    app = _RecursionApp()
+    from agent_lg.transcript import AssistantText, StepFinish, UserText
+
+    app = _RecursionApp(transcript=[UserText(content="hi")])
     events = [ev async for ev in run_turn(app, "hi", thread_id="t1")]  # type: ignore[arg-type]
 
     assert any(ev.get("event") == "on_recursion_limit" for ev in events)
@@ -259,6 +276,125 @@ async def test_run_turn_catches_recursion_error_and_writes_state(monkeypatch) ->
     from langchain_core.messages import AIMessage as _AI
     assert isinstance(msg, _AI)
     assert "最大推理步数" in msg.content
+
+    assert "transcript" in values
+    parts = values["transcript"]
+    # 无孤儿：仅 AssistantText + StepFinish
+    assert len(parts) == 2
+    assert isinstance(parts[0], AssistantText)
+    assert parts[0].content == msg.content  # 同一份文本
+    assert isinstance(parts[1], StepFinish)
+    assert parts[1].reason == "recursion_limit"
+
+
+async def test_run_turn_recursion_compensates_single_orphan(monkeypatch) -> None:
+    """transcript 含一个孤儿 ToolCall：补一条 error 状态的 ToolResult。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    from agent_lg.config.settings import get_settings
+    get_settings.cache_clear()
+
+    from agent_lg.transcript import (
+        AssistantText,
+        StepFinish,
+        ToolCall,
+        ToolResult,
+        UserText,
+    )
+
+    transcript = [
+        UserText(content="hi"),
+        ToolCall(tool_call_id="call_1", tool_name="run_shell", args={"cmd": "ls"}),
+    ]
+    app = _RecursionApp(transcript=transcript)
+    events = [ev async for ev in run_turn(app, "hi", thread_id="t1")]  # type: ignore[arg-type]
+
+    assert any(ev.get("event") == "on_recursion_limit" for ev in events)
+    assert app.update_state_called_with is not None
+    _, values = app.update_state_called_with
+    assert "transcript" in values
+    parts = values["transcript"]
+    # 1 ToolResult + 1 AssistantText + 1 StepFinish
+    assert len(parts) == 3
+    assert isinstance(parts[0], ToolResult)
+    assert parts[0].tool_call_id == "call_1"
+    assert parts[0].tool_name == "run_shell"
+    assert parts[0].status == "error"
+    assert parts[0].content == "[工具调用未执行：本轮被中止]"
+    assert isinstance(parts[1], AssistantText)
+    assert isinstance(parts[2], StepFinish)
+    assert parts[2].reason == "recursion_limit"
+
+
+async def test_run_turn_recursion_compensates_multiple_orphans(monkeypatch) -> None:
+    """多个孤儿 ToolCall：每个都有对应 error ToolResult，顺序保留。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    from agent_lg.config.settings import get_settings
+    get_settings.cache_clear()
+
+    from agent_lg.transcript import (
+        AssistantText,
+        StepFinish,
+        ToolCall,
+        ToolResult,
+        UserText,
+    )
+
+    transcript = [
+        UserText(content="hi"),
+        ToolCall(tool_call_id="call_1", tool_name="run_shell", args={"cmd": "ls"}),
+        ToolCall(tool_call_id="call_2", tool_name="read_file", args={"path": "x"}),
+        ToolCall(tool_call_id="call_3", tool_name="grep", args={"q": "foo"}),
+    ]
+    app = _RecursionApp(transcript=transcript)
+    [ev async for ev in run_turn(app, "hi", thread_id="t1")]  # type: ignore[arg-type]
+
+    assert app.update_state_called_with is not None
+    _, values = app.update_state_called_with
+    parts = values["transcript"]
+    # 3 ToolResult + 1 AssistantText + 1 StepFinish
+    assert len(parts) == 5
+    for i, expected_id in enumerate(["call_1", "call_2", "call_3"]):
+        assert isinstance(parts[i], ToolResult)
+        assert parts[i].tool_call_id == expected_id
+        assert parts[i].status == "error"
+    assert isinstance(parts[3], AssistantText)
+    assert isinstance(parts[4], StepFinish)
+    assert parts[4].reason == "recursion_limit"
+
+
+async def test_run_turn_recursion_compensation_skips_paired_tool_calls(monkeypatch) -> None:
+    """有配对的 ToolCall+ToolResult 不视作孤儿，不重复补偿。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    from agent_lg.config.settings import get_settings
+    get_settings.cache_clear()
+
+    from agent_lg.transcript import (
+        AssistantText,
+        StepFinish,
+        ToolCall,
+        ToolResult,
+        UserText,
+    )
+
+    transcript = [
+        UserText(content="hi"),
+        ToolCall(tool_call_id="call_1", tool_name="run_shell", args={"cmd": "ls"}),
+        ToolResult(tool_call_id="call_1", tool_name="run_shell", content="ok"),
+        ToolCall(tool_call_id="call_2", tool_name="grep", args={"q": "foo"}),  # 孤儿
+    ]
+    app = _RecursionApp(transcript=transcript)
+    [ev async for ev in run_turn(app, "hi", thread_id="t1")]  # type: ignore[arg-type]
+
+    assert app.update_state_called_with is not None
+    _, values = app.update_state_called_with
+    parts = values["transcript"]
+    # 仅 call_2 是孤儿
+    assert len(parts) == 3
+    assert isinstance(parts[0], ToolResult)
+    assert parts[0].tool_call_id == "call_2"
+    assert parts[0].status == "error"
+    assert isinstance(parts[1], AssistantText)
+    assert isinstance(parts[2], StepFinish)
 
 
 async def test_run_turn_recursion_no_thread_id_skips_state_write(monkeypatch) -> None:
