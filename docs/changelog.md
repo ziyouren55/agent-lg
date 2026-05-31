@@ -30,6 +30,16 @@
 - 新增：`src/agent_lg/cli/input_source.py`、`src/agent_lg/cli/stdin_source.py`、`tests/unit/cli/test_input_source.py`、`tests/unit/cli/test_stdin_source.py`
 - 修改：`src/agent_lg/cli/repl.py`、`src/agent_lg/cli/render.py`、`src/agent_lg/cli/slash.py`、`tests/unit/cli/test_repl.py`、`tests/unit/cli/test_render.py`、`tests/unit/cli/test_slash.py`
 
+**手测发现的修复**（同期追加）：
+- `_render_task_write` 字段名错误：spec 写的是 `todos`，实际 schema 是 `tasks`，导致 task_write 工具调用摘要永远显示"0 项"。改 `args.get("todos", [])` → `args.get("tasks", [])`，加 2 个测试覆盖正常计数与空数组边界
+- thinking 折叠阈值兜底：模型偶尔不听 prompt、把代码块/最终答案塞进工具循环 content，非 debug 模式下原本会被折叠成单行用户完全看不到。新增 `THINKING_FOLD_MAX_CHARS = 300` 类常量，超长时即使非 debug 也展开成 Panel，加 2 个边界测试
+- ReAct prompt 两轮迭代：先加"工具循环里 content 不写代码块"约束，再补"最终答案必须完整且独立、汇总表 ≠ 用户要的代码、清单全 completed ≠ 任务完成"。三处规范呼应（调用规范 / 回答规范 / 任务节奏第 4 步），手测验证 4 段语言 hello world 任务能正常输出完整产物
+- `_format_tool_call_summary` 异常收窄：`except Exception` 改为 `except (KeyError, TypeError, AttributeError)`，只兜 args 形状不对的常见情况，不再吞渲染器自身 bug
+- `render()` 异常路径兜 Live：用 `except BaseException + raise` 而非 `try/finally`——只在异常路径 stop Live 并清 handle，正常路径仍由 `finalize()` 收尾。新增 1 个测试 `test_render_exception_path_stops_live_and_clears_handle` 钉死兜底语义
+
+**已知遗留**（归档进 `mydocs/problems/2026-05-31-reflection-node-fragility.md`，不在本期修）：
+- reflection 节点稳健性 bug：`bind_tools(ReflectionVerdict)` 后，message history 里残留的 task_write 等历史 tool_call 会被 LLM 模仿输出，触发 `OutputParserException: Unknown tool type: 'task_write'`；同源 bug 还有 `AttributeError: 'NoneType' object has no attribute 'judgment'`。是 Phase 2A 早期就有的，与本期更新正交，单独修
+
 **Phase 1.5 至此整段关闭，进 Phase 2A reflection 准备阶段。**
 
 ## 2026-05-31 — Phase 1.5: 取消机制基础（CancellationToken）
