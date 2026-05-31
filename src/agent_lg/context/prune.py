@@ -38,4 +38,71 @@ def prune_for_llm(
     protected_tools: frozenset[str] = frozenset({"task_write"}),
 ) -> tuple[list[BaseMessage], PruneStats]:
     """裁剪 messages 给 LLM 看。返回 (新列表, 统计)。原列表不动。"""
-    raise NotImplementedError
+    from langchain_core.messages import HumanMessage, ToolMessage  # 局部 import 减少模块顶层依赖
+
+    if not messages:
+        return [], PruneStats(
+            original_message_count=0,
+            truncated_tool_messages=0,
+            chars_saved=0,
+            turns_kept_intact=0,
+            protected_tools_hit=tuple(),
+            changed=False,
+        )
+
+    user_indices = [i for i, m in enumerate(messages) if isinstance(m, HumanMessage)]
+    if len(user_indices) <= keep_turns:
+        return list(messages), PruneStats(
+            original_message_count=len(messages),
+            truncated_tool_messages=0,
+            chars_saved=0,
+            turns_kept_intact=len(user_indices),
+            protected_tools_hit=tuple(),
+            changed=False,
+        )
+
+    tail_start = user_indices[-keep_turns]
+    head = messages[:tail_start]
+    tail = messages[tail_start:]
+
+    new_head: list[BaseMessage] = []
+    truncated_count = 0
+    chars_saved = 0
+    protected_hit: list[str] = []
+
+    for m in head:
+        if not isinstance(m, ToolMessage):
+            new_head.append(m)
+            continue
+        if m.name in protected_tools:
+            new_head.append(m)
+            protected_hit.append(m.name)
+            continue
+        content_str = m.content if isinstance(m.content, str) else str(m.content)
+        if len(content_str) <= tool_output_max_chars:
+            new_head.append(m)
+            continue
+        truncated_content = (
+            content_str[:tool_output_max_chars]
+            + f"\n... [truncated, original {len(content_str)} chars]"
+        )
+        new_head.append(
+            ToolMessage(
+                content=truncated_content,
+                tool_call_id=m.tool_call_id,
+                name=m.name,
+                status=getattr(m, "status", None) or "success",
+            )
+        )
+        truncated_count += 1
+        chars_saved += len(content_str) - len(truncated_content)
+
+    pruned = new_head + list(tail)
+    return pruned, PruneStats(
+        original_message_count=len(messages),
+        truncated_tool_messages=truncated_count,
+        chars_saved=chars_saved,
+        turns_kept_intact=keep_turns,
+        protected_tools_hit=tuple(protected_hit),
+        changed=truncated_count > 0,
+    )
