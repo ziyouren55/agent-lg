@@ -7,14 +7,11 @@ sys.platform 测 Windows 拒绝路径。
 from __future__ import annotations
 
 import asyncio
-import os
-import signal
-import sys
 
 import pytest
 
 from agent_lg.errors import ToolError
-from agent_lg.tools.shell import _MAX_BYTES, _TIMEOUT_MAX, _TIMEOUT_MIN, run_shell
+from agent_lg.tools.shell import _TIMEOUT_MAX, run_shell
 
 
 async def test_run_shell_rejects_empty_command(tmp_path, monkeypatch):

@@ -8,7 +8,7 @@ no live LLM、no console、no IO。
 from __future__ import annotations
 
 from langchain_core.exceptions import OutputParserException
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from agent_lg.graphs.reflection.node import make_reflect_node
 from agent_lg.graphs.reflection.schema import ReflectionVerdict

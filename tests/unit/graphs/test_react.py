@@ -15,7 +15,6 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from agent_lg.graphs import build_react_graph
 from agent_lg.graphs.react import _make_call_llm
-from agent_lg.graphs.reflection.policy import REFLECTION_HARD_LIMIT
 from agent_lg.graphs.reflection.schema import ReflectionVerdict
 from tests.unit.graphs._fakes import FakeChatModelWithTools, FakeWithStructured
 

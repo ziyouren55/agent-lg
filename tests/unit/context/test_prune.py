@@ -13,7 +13,6 @@ case 列表：
 
 from __future__ import annotations
 
-import pytest
 from langchain_core.messages import (
     AIMessage,
     HumanMessage,
@@ -21,7 +20,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
-from agent_lg.context.prune import PruneStats, prune_for_llm
+from agent_lg.context.prune import prune_for_llm
 
 
 def _ai_with_tool_call(name: str, call_id: str = "c1") -> AIMessage:
