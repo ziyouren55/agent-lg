@@ -38,6 +38,12 @@ from agent_lg.graphs._messages import normalize_for_anthropic
 from agent_lg.graphs.reflection import make_reflect_node, should_reflect
 from agent_lg.graphs.state import ReactState
 from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
+from agent_lg.transcript import (
+    Part,
+    StepFinish,
+    StepStart,
+    parts_from_ai_message,
+)
 
 
 def route_after_agent(state: ReactState) -> str:
@@ -128,8 +134,18 @@ def _make_call_llm(
         # GraphRecursionError 后追加 ⚠️ AIMessage）会留下契约 1 违反，所以
         # 这里 normalize 必须先扫一遍补孤儿。
         normalized = normalize_for_anthropic(pruned)
+        # StepStart 在调 LLM 前一刻写入——即便 LLM 抛异常也算"开始过这一步"。
+        new_parts: list[Part] = [StepStart()]
         reply = await chat.ainvoke([SystemMessage(prompt_text), *normalized])
-        result: dict[str, Any] = {"messages": [reply]}
+        # 把 reply 拆成 AssistantText? + ToolCall*；
+        # 没 tool_calls 表示这一 step 完结，再补一条 StepFinish。
+        new_parts.extend(parts_from_ai_message(reply))
+        if not reply.tool_calls:
+            new_parts.append(StepFinish(reason="normal"))
+        result: dict[str, Any] = {
+            "messages": [reply],
+            "transcript": new_parts,
+        }
         if stats.changed:
             result["prune_events"] = [stats]
         return result
