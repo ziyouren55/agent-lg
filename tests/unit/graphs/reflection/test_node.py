@@ -12,15 +12,66 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from agent_lg.graphs.reflection.node import make_reflect_node
 from agent_lg.graphs.reflection.schema import ReflectionVerdict
+from agent_lg.transcript import (
+    AssistantText,
+    Part,
+    StepFinish,
+    ToolCall,
+    ToolResult,
+    UserText,
+)
 from tests.unit.graphs._fakes import FakeWithStructured
 
 
-def _state(messages: list, reflection_count: int = 0) -> dict:
+def _state(
+    messages: list,
+    reflection_count: int = 0,
+    transcript: list[Part] | None = None,
+) -> dict:
+    """state 助手。
+
+    reflect_node 现在从 state["transcript"] 派生 LLM 视图，但 policy.should_reflect
+    仍然读 state["messages"]（Step 7/8 才切走）。这俩在 Step 6 期间都要存在。
+    若 transcript 未传，自动从 messages 推导一个等价 transcript（够 derive 用）。
+    """
+    if transcript is None:
+        transcript = _messages_to_transcript(messages)
     return {
         "messages": messages,
+        "transcript": transcript,
         "reflection_count": reflection_count,
         "reflection_events": [],
     }
+
+
+def _messages_to_transcript(messages: list) -> list[Part]:
+    """测试辅助：把 hand-built messages 翻成等价 transcript Parts。
+
+    只覆盖 reflect 测试用到的形态：HumanMessage / AIMessage(tool_calls) /
+    AIMessage(text) / ToolMessage。derive_for_reflect 会把它们投影回等价 messages。
+    """
+    parts: list[Part] = []
+    for m in messages:
+        if isinstance(m, HumanMessage):
+            parts.append(UserText(content=str(m.content)))
+        elif isinstance(m, AIMessage):
+            if m.content:
+                parts.append(AssistantText(content=str(m.content)))
+            for tc in m.tool_calls or []:
+                parts.append(ToolCall(
+                    tool_call_id=tc["id"],
+                    tool_name=tc["name"],
+                    args=dict(tc.get("args") or {}),
+                ))
+        elif isinstance(m, ToolMessage):
+            status = "error" if getattr(m, "status", None) == "error" else "ok"
+            parts.append(ToolResult(
+                tool_call_id=m.tool_call_id,
+                tool_name=getattr(m, "name", None) or "unknown",
+                content=str(m.content),
+                status=status,
+            ))
+    return parts
 
 
 def _ai_with_tool(name: str, args: dict, call_id: str) -> AIMessage:
@@ -96,6 +147,36 @@ async def test_reflect_node_force_finish_appends_ai_message_no_tool_calls() -> N
     assert am.additional_kwargs.get("source") == "reflection-finish"
 
 
+async def test_reflect_node_force_finish_dual_writes_transcript() -> None:
+    """force_finish 不止写 legacy messages，也要往 transcript 追加
+    [AssistantText(content=...), StepFinish(reason="normal")]，让 transcript
+    在 Step 8 删 messages 后仍然自洽。
+
+    StepFinish.reason 用 "normal"——这是"被 reflect 收尾的正常完结"，
+    不属于 interrupted / recursion_limit。"""
+    node = _make_node(ReflectionVerdict(
+        judgment="should_finish",
+        reasoning="任务已经做完了",
+        suggested_action="force_finish",
+        hint_message="基于现有信息已能给出答案",
+    ))
+    msgs = [HumanMessage(content="x")] + [
+        AIMessage(content=f"step{i}", tool_calls=[]) for i in range(20)
+    ]
+    update = await node(_state(msgs))
+
+    transcript_update = update.get("transcript")
+    assert transcript_update is not None
+    assert len(transcript_update) == 2
+    at, sf = transcript_update
+    assert isinstance(at, AssistantText)
+    assert at.content == "基于现有信息已能给出答案"
+    assert isinstance(sf, StepFinish)
+    assert sf.reason == "normal"
+    # 同步：transcript 里的 AssistantText.content 必须等于 messages 里 AIMessage.content
+    assert update["messages"][0].content == at.content
+
+
 async def test_reflect_node_continue_does_not_touch_messages() -> None:
     node = _make_node(ReflectionVerdict(
         judgment="on_track",
@@ -111,6 +192,51 @@ async def test_reflect_node_continue_does_not_touch_messages() -> None:
     update = await node(_state(msgs))
     # continue 分支：不应包含 messages 键
     assert "messages" not in update
+    # continue 分支也不写 transcript
+    assert "transcript" not in update
+
+
+async def test_reflect_node_reads_from_transcript_not_messages() -> None:
+    """钉死 Step 6 行为：reflect_node 把 LLM 输入派生自 state["transcript"]。
+
+    构造让 messages 与 transcript 内容明显不同：messages 只放兜底 HumanMessage，
+    transcript 里放一段真实历史。assert LLM 收到的 messages 来自 transcript。
+    """
+    node_factory_verdict = ReflectionVerdict(
+        judgment="on_track", reasoning="ok", suggested_action="continue",
+    )
+    fake = FakeWithStructured(
+        responses=[],
+        structured_responses=[node_factory_verdict],
+    )
+    node = make_reflect_node(fake)
+
+    transcript: list[Part] = [
+        UserText(content="找一下 README"),
+        AssistantText(content="先列一下目录"),
+        ToolCall(tool_call_id="t1", tool_name="ls", args={"path": "."}),
+        ToolResult(
+            tool_call_id="t1",
+            tool_name="ls",
+            content="README.md\nsrc/",
+            status="ok",
+        ),
+    ]
+    state = {
+        # 故意与 transcript 不同：若节点错误读 messages，会拿到这个空列表
+        "messages": [],
+        "transcript": transcript,
+        "reflection_count": 0,
+        "reflection_events": [],
+    }
+    await node(state)
+
+    sent = getattr(fake, "last_structured_input", None)
+    assert isinstance(sent, list)
+    assert sent, "LLM 收到了空 messages，说明仍在读 state['messages']"
+    # 第一条应该是来自 UserText 的 HumanMessage
+    assert isinstance(sent[0], HumanMessage)
+    assert sent[0].content == "找一下 README"
 
 
 async def test_reflect_node_legacy_inject_hint_falls_back_to_continue() -> None:

@@ -18,9 +18,9 @@ from typing import Any, Awaitable, Callable
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 
-from agent_lg.graphs._messages import normalize_for_anthropic
 from agent_lg.graphs.reflection import policy
 from agent_lg.graphs.reflection.schema import ReflectionEvent, ReflectionVerdict
+from agent_lg.transcript import AssistantText, StepFinish, derive_for_reflect
 
 ReflectNode = Callable[[dict], Awaitable[dict[str, Any]]]
 
@@ -48,9 +48,11 @@ def make_reflect_node(reflect_llm: BaseChatModel) -> ReflectNode:
     ).bind(stream=False)
 
     async def reflect_node(state: dict) -> dict[str, Any]:
-        # normalize_for_anthropic 兼容 Anthropic 协议两条契约（孤儿 tool_calls
-        # 占位补齐 + 末尾归一）。OpenAI 协议宽松，归一对它无害。
-        messages = normalize_for_anthropic(state["messages"])
+        # derive_for_reflect 把 transcript Parts 投影成 messages 并跑
+        # ensure_protocol_legal（孤儿 tool_calls 占位补齐 + 末尾归一），保证
+        # Anthropic 协议两条契约——和原先 normalize_for_anthropic 同效，
+        # 数据源换成 transcript（事实流）而非 legacy messages。
+        messages = derive_for_reflect(state["transcript"])
         result = await structured.ainvoke(messages)
         verdict = result.get("parsed") if isinstance(result, dict) else None
         parsing_error = result.get("parsing_error") if isinstance(result, dict) else None
@@ -91,10 +93,20 @@ def make_reflect_node(reflect_llm: BaseChatModel) -> ReflectNode:
         }
 
         if verdict.suggested_action == "force_finish":
+            content = verdict.hint_message or "[reflection: 强制收尾]"
             update["messages"] = [AIMessage(
-                content=verdict.hint_message or "[reflection: 强制收尾]",
+                content=content,
                 additional_kwargs={"source": "reflection-finish"},
             )]
+            # transcript 双写：legacy messages 终将在 Step 8 被删除，届时
+            # 这条 final 仅靠 transcript 表达。AssistantText + StepFinish
+            # 镜像 AIMessage 的语义——"reflect 综合现有信息合成的 final 答案、
+            # 当前 step 正常完结"。reason 用 "normal"，不是 interrupted /
+            # recursion_limit（那两类是 runtime 兜底场景）。
+            update["transcript"] = [
+                AssistantText(content=content),
+                StepFinish(reason="normal"),
+            ]
         # continue：不动 messages，下一轮 LLM 重新决策。
         # inject_hint 已在 schema 层移除——历史 LLM 输出会被 pydantic 拒，
         # include_raw 兜底降级成 continue verdict。
