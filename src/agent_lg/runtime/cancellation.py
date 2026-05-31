@@ -33,10 +33,16 @@ class CancellationToken:
         return self._event.is_set()
 
     async def wait_cancelled(self) -> None:
+        """阻塞直到 cancel() 被调。
+
+        主要用法是 asyncio.wait(..., FIRST_COMPLETED) 这类 race 场景。
+        注意:sentinel token 永不 cancel,直接 await sentinel.wait_cancelled()
+        会永久挂起——只在 race 场景下用才安全。
+        """
         await self._event.wait()
 
     def raise_if_cancelled(self) -> None:
-        if self._event.is_set():
+        if self.cancelled:
             raise asyncio.CancelledError()
 
 
