@@ -4,7 +4,9 @@
 >
 > Phase 0（脚手架）已完成，不再赘述——查 `git log` 与 `changelog.md` 早期条目。
 > Phase 1 实际落地的范围跟原计划有出入，本文以"实际做了什么"为准；原计划里
-> 漏掉的 reflection 节点重新调度到 Phase 2A 主线。
+> 漏掉的 reflection 节点重新调度到 Phase 2A 主线，已完成。
+>
+> **当前位置**：Phase 1 + Phase 1.5 + Phase 2A 已完成，**下一步进 Phase 2B（subagent / Task 委派）**——施工前要先 brainstorm 出 spec。
 
 ## Phase 1 —— 核心图 + 单模式（已完成）
 
@@ -27,14 +29,15 @@ LangGraph 上最小 ReAct 循环。一个 LLM、一组内置工具表、内存 c
 - ~~`ToolRegistry` + `ToolSpec` schema~~ → 推迟，理由见 `mydocs/architecture.md`（当前 LangChain `BaseTool` 够用）
 - ~~Logger 模块~~ → backlog（见 `todo.md`）
 
-## Phase 1.5 —— 基础设施收敛（下一步，可选小步）
+## Phase 1.5 —— 基础设施收敛（已完成）
 
 不阻塞 Phase 2，但是 Phase 2 与未来前端形态的共同前置工作。也是当前 CLI
-观感跟 CC 差距最容易补的部分。
+观感跟 CC 差距最容易补的部分。详见 changelog.md 2026-05-31 的 4 条记录。
 
-- [ ] **Rich 信息密度收敛**：工具调用单行化、thinking 默认折叠、`--debug` 开关展开、answer 套 `rich.markdown.Markdown`、代码块 pygments 高亮、task_write 面板用 `rich.live.Live` 原地刷新
-- [ ] **runtime 上提**：抽 `agent_lg.runtime.run_turn(app, messages) -> AsyncIterator[dict]`，CLI oneshot / REPL 都调它；`InputSource` Protocol 把 stdin 与未来 Web/TUI 输入抽象掉
-- [ ] **取消机制最终方案**：把 SIGINT 路径背后的取消语义抽成 `CancellationToken`，CLI 用 SIGINT 触发它、未来 Web/TUI 用别的事件源触发它；落实节点级 cancel（langgraph interrupt vs. asyncio.Event 的最终选择）
+- [x] **Rich 信息密度收敛**：工具调用单行化、thinking 默认折叠 + `/debug` 热切、answer 套 `rich.markdown.Markdown` + 代码块 pygments 高亮、task_write 面板用 `rich.live.Live` 原地刷新
+- [x] **runtime 上提**：已抽 `agent_lg.runtime.run_turn`，CLI oneshot / REPL 都改用它走同一条路径
+- [x] **`InputSource` Protocol**：已落 `agent_lg.cli.{input_source,stdin_source}`，REPL 主循环用 `asyncio.wait` 双等待 turn 与 cancel_event；前端可替换（未来 TUI / Web 用别的 InputSource 实现）
+- [x] **取消机制最终方案**：已落 `agent_lg.runtime.cancellation.CancellationToken`（薄包装 `asyncio.Event`） + sentinel 兜底 + ContextVar 传递；REPL `_request_cancel` 集中点同时 cancel token + task；SIGINT handler 经 `_request_cancel` 派发。Subagent 级联取消（token 树）留待 Phase 2B
 
 ## Phase 2 —— Agent 能力扩展
 
@@ -44,14 +47,16 @@ Phase 2 拆成两个子阶段，2A / 2B 都是主线；做完 Phase 2 即视为 
 
 ### Phase 2A —— Reflection 节点（已完成）
 
-补 Phase 1 漏掉的"agent 卡住自检"能力。spec 已落 `mydocs/specs/2026-05-30-reflection-design.md`（本仓不追踪），施工见 changelog 2026-05-30。
+补 Phase 1 漏掉的"agent 卡住自检"能力。spec 已落 `mydocs/specs/2026-05-30-reflection-design.md`（本仓不追踪），施工见 changelog 2026-05-30；治本修复见 changelog 2026-05-31 第一条与 `mydocs/specs/2026-05-31-reflection-minimal-fix-design.md`。
 
 **实际落地形态**（设计讨论后跟最初草稿有出入，以这版为准）：
 
-- 触发：纯事件 5 条规则（连续工具失败 / 重复 args / 临近 recursion limit / 准备 final 但有未完成 task / 准备 final 但近期失败）—— 周期触发被废
-- verdict：`with_structured_output(ReflectionVerdict)`，4 字段（judgment / reasoning / suggested_action / hint_message）
+- 触发：3 条事件规则（连续工具失败 / 重复 args / 临近 recursion limit）—— 周期触发被废；最初的 `_finishing_*` 两条规则在 2026-05-31 最小修复里被砍掉，现在 reflect 是纯 final-time 复审者
+- verdict：`with_structured_output(ReflectionVerdict, include_raw=True)`，2 个 action（`continue` / `force_finish`）—— 最初的 `inject_hint` 在 2026-05-31 最小修复里被砍掉（mid-stream SystemMessage 写入会污染 chat protocol）
+- 解析鲁棒性：`include_raw=True` 兜底 `OutputParserException` / `parsed=None` / `parsing_error`，降级成 continue verdict 不抛异常
 - 死循环防护：state 加 `reflection_count` 字段，同轮上限 N=2
-- 渲染：reflect 节点 100% 纯函数写 `reflection_events` 到 state，PanelRenderer 在 `--debug` 模式监听 `on_chain_end` 渲染 dim panel
+- 拓扑：`route_after_reflect` 无条件 → END（continue 放行 final / force_finish 写新 AIMessage 覆盖之），call_llm 入口加断言防御未来谁加新规则又把 final 喂回来
+- 渲染：reflect 节点 100% 纯函数写 `reflection_events` 到 state，PanelRenderer 在 `/debug on` 模式监听 `on_chain_end` 渲染 dim panel
 - `/reflect` slash command：不做（推到 backlog）
 
 ### Phase 2B —— Subagent / Task 委派

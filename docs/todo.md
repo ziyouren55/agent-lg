@@ -2,37 +2,41 @@
 
 > 进行中的任务。完成的条目移到 `changelog.md`。
 
-## 当前
+## 当前 —— Phase 2B 准备：Subagent / Task 委派
 
-- [ ] 写 Phase 1 完成态架构（用户）—— `mydocs/architecture.md` 当前还是 Phase 1 推进早期的占位文档，要把状态形态、节点边界、CLI 渲染层、取消机制等已落定决策填实，并把 Phase 2A reflection 的设计草稿起出来
+施工前要先有 spec。先列设计待办，不写施工任务。
+
+- [ ] 写 `mydocs/specs/<日期>-subagent-design.md`：worker 边界设计——
+  - 状态隔离：worker 用独立 messages，主 agent 只看摘要返回
+  - 工具白名单：worker 启动时主 agent 指定可用工具子集（不是全继承）
+  - 取消级联：主 agent 取消时 cancel token 树自动级联到所有 worker（Phase 1.5 cancellation 已留出钩子）
+  - 摘要协议：worker 跑完返主 agent 的字段集（这是 Phase 2B 与 Phase 3 ContextBuilder 的反向联动点）
+  - 递归层数：worker 能不能再派 worker？建议 1 层先，真出现需求再放
+  - 失败处理：worker 跑挂了主 agent 怎么处理（异常继续 / 摘要里带错误标记 / 重启 worker）
+  - LangGraph 落地形态：subgraph + `compile().as_node()` vs. 独立 graph instance + 显式调用——决策依据是状态隔离强度
+- [ ] 写 Phase 1 + Phase 1.5 + Phase 2A 完成态架构（用户）—— `mydocs/architecture.md` 当前还是 Phase 1 推进早期的占位文档，要把状态形态、节点边界、CLI 渲染层、runtime 抽象、cancellation 模型、reflection 节点（含 2026-05-31 最小修复后的 final-time reviewer 形态）都填实
 
 ## Phase 1（已完成，归档至 changelog / roadmap）
 
 - [x] LLM 工厂、Settings、ReactState、ReAct 图、5 个内置工具、task_write、system prompt、CLI（oneshot + REPL + Ctrl+C 双击退出 + task_write 折叠面板）—— 详见 `roadmap.md` Phase 1 段、`changelog.md`
 
-## Phase 1.5 —— 基础设施收敛（下一步）
+## Phase 1.5（已完成，归档至 changelog / roadmap）
 
-不阻塞 Phase 2，但是 Phase 2 与未来前端形态的共同前置工作。也是当前 CLI
-观感跟 CC 差距最容易补的部分。详见 `roadmap.md` Phase 1.5 段。
+- [x] **Rich 信息密度收敛**：task_write 走 rich.live 原地刷新；工具调用单行化；thinking 默认折叠 + /debug 热切；answer Markdown + 代码高亮
+- [x] **runtime 上提**：已落 `agent_lg.runtime.run_turn`，CLI oneshot / REPL 都改用它；CLI 测改 mock run_turn
+- [x] **`InputSource` Protocol**：已落 `agent_lg.cli.input_source` + `StdinInputSource`，REPL 主循环 asyncio.wait 双等待 turn 与 cancel_event
+- [x] **取消机制最终方案**：已落 `agent_lg.runtime.cancellation.CancellationToken`（薄包装 `asyncio.Event`） + sentinel 兜底 + ContextVar 传递；REPL `_request_cancel` 集中点同时 cancel token + task；SIGINT handler 经 `_request_cancel` 派发。Subagent 级联取消（token 树）留待 Phase 2B
 
-- [x] **Rich 信息密度收敛**：task_write 走 rich.live 原地刷新；工具调用单行化；thinking 默认折叠 + /debug 热切；answer Markdown + 代码高亮。详见 changelog 2026-05-31 第三条。
-- [x] **runtime 上提**：已落 `agent_lg.runtime.run_turn`，CLI oneshot / REPL 都改用它；CLI 测改 mock run_turn。详见 changelog 2026-05-31。
-- [x] **`InputSource` Protocol**：已落 `agent_lg.cli.input_source` + `StdinInputSource`，REPL 主循环 asyncio.wait 双等待 turn 与 cancel_event。详见 changelog 2026-05-31 第三条。
-- [x] **取消机制最终方案**：已落 `agent_lg.runtime.cancellation.CancellationToken`（薄包装 `asyncio.Event`） + sentinel 兜底 + ContextVar 传递；REPL `_request_cancel` 集中点同时 cancel token + task；SIGINT handler 经 `_request_cancel` 派发。详见 changelog 2026-05-31 第二条。Subagent 级联取消（token 树）留待 Phase 2B。
+## Phase 2A —— Reflection 节点（已完成，归档至 changelog / roadmap）
 
-**Phase 1.5 已完成**
-
-## Phase 2A 准备 —— Reflection 节点设计
-
-施工前要先有 spec。先列设计待办，不写施工任务。
-
-- [x] 写 `mydocs/specs/2026-05-30-reflection-design.md` —— 已落 spec + plan，施工已完成（见 changelog）
+- [x] 写 `mydocs/specs/2026-05-30-reflection-design.md`，施工已完成
 - [x] 递归限制兜底 + reflection 联动 —— 已落实 `policy._near_recursion_limit`（step ≥20 触发）
+- [x] **reflection 节点协议污染 / 解析鲁棒性 bug**（最小修复，2026-05-31）：schema 收窄 inject_hint + policy 砍 finishing_* + node 删 inject_hint 分支 + react.py call_llm 入口断言 + route_after_reflect 无条件 END。详见 `mydocs/specs/2026-05-31-reflection-minimal-fix-design.md` 与 changelog 2026-05-31
 
 ## Backlog
 
-- [x] **reflection 节点稳健性 bug**（同源两条）：`OutputParserException: Unknown tool type: 'task_write'` + `AttributeError: 'NoneType' object has no attribute 'judgment'`。已通过最小修复方案完成（schema 收窄 inject_hint + policy 砍 finishing_* + node 删 inject_hint 分支 + react.py call_llm 入口断言 + route_after_reflect 无条件 END）。详见 `mydocs/specs/2026-05-31-reflection-minimal-fix-design.md` 与 docs/changelog.md 2026-05-31 条目
-- [ ] Logger 选型（stdlib `logging` / structlog / rich.console）
+- [ ] **reflect 节点输入隔离（trace_events 通道）**：当前 reflect 节点把整个主 history 喂给 LLM 走 `with_structured_output`，LLM 偶尔会模仿 history 里的 `task_write` / `read_file` 等真实 tool_call 输出非 ReflectionVerdict 的 tool_call，触发 `OutputParserException` / `parsed=None` 兜底（A1/A2 治标已落地，详见 `mydocs/problems/2026-05-31-reflection-node-fragility.md` 第四节）。根本修法是把 reflect 输入从主 history 切成专用 `trace_events` 结构化摘要通道，让 reflect LLM 看不到主 agent 的 tool_call 形式。**触发条件出现再做**：(1) Layer 2 fallback 频率显著上升（手测/日志验证）；(2) 真要做 critic / judge 类特性需要独立观察通道；(3) Phase 2B subagent 需要跨 agent 共享执行 trace。前置依赖：Logger 选型落地后给 fallback 路径加 warning 让频率可观测
+- [ ] Logger 选型（stdlib `logging` / structlog / rich.console）。同时给 reflect 节点的 fallback 路径加 `logger.warning("reflection parsing fallback: %s", reason)`，给上面的 trace_events 隔离条目提供触发信号
 - [ ] UX：用户回车后到 LLM 第一个 panel 之间没有"收到"提示，体感像卡死。候选方向：进 LLM 前先 `console.print("[dim]思考中…[/dim]")` 一行兜底；或用 rich `Live` 起 spinner 至第一个事件到达。取消后再发问的"消化 [CANCELLED] ToolMessage"延迟也属于这同一类问题（这条 Phase 1.5 Rich 信息密度收敛时一起带掉）
 - [ ] 工具契约：`write_file` 对空 content 的语义。手测发现让 LLM 写 100KB 大字符串时，模型一次输出不下，会反复发空 content 的 write_file 自陷循环（schema validation 在当前 ChatOpenAI 路径下宽松，没拦下来）。候选：write_file 拒空 content 抛 ToolError 让模型早死心；或 docstring 里加"分段拼接后一次性写入"的强 hint。需要决定到底允不允许写 0 字节文件
 - [ ] `run_shell` 增强项（phase 1 故意不做，留待真出现需求时再上）：
