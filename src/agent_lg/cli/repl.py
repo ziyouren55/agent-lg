@@ -180,21 +180,23 @@ class Repl:
             "[yellow]再按一次 Ctrl+C 退出（或输入 /exit）。[/yellow]"
         )
 
-    # Task 9 接手：合成 ToolMessage 修圆 graph 状态
     def _request_cancel(self) -> None:
-        """SIGINT handler 经 call_soon_threadsafe 派回来调这里。
+        """取消请求集中点：先 set token flag、再 cancel task。
 
-        顺序：先 set token flag（协作式工具立刻看见），再 cancel task
-        （硬中断 await 边界）。token.cancel() 是同步的、不阻塞。
+        token.cancel() 让协作式工具立刻看见取消标记，task.cancel() 在 await
+        边界硬中断。token.cancel() 是同步的、不阻塞。
+
+        SIGINT handler 接通走 Task 5；当前 commit 内 handler 仍直接 cancel
+        task，本方法暂只由测试/未来 Web handler 调用。
 
         Phase 2B 起 subagent 后这里加"级联 cancel 所有 child token"。
-        handler 不动。
         """
         if self._current_token is not None:
             self._current_token.cancel()
         if self._current_turn_task is not None and not self._current_turn_task.done():
             self._current_turn_task.cancel()
 
+    # Task 9 接手：合成 ToolMessage 修圆 graph 状态
     def _cancel_current_turn(self) -> None:
         """Ctrl+C 后修圆 graph 状态。
 
