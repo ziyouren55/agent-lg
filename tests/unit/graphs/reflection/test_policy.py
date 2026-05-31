@@ -10,7 +10,6 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from agent_lg.graphs.reflection.policy import (
     REFLECTION_HARD_LIMIT,
     NEAR_RECURSION_THRESHOLD,
-    _last_task_write_snapshot,
     _tool_call_signature,
     should_reflect,
 )
@@ -124,8 +123,26 @@ def test_near_recursion_limit_triggers_at_threshold() -> None:
     assert rule == "near_recursion_limit"
 
 
-def test_finishing_with_unfinished_tasks_triggers() -> None:
-    """末尾 AIMessage 无 tool_calls + task_write 快照含 pending → 触发。"""
+def test_finishing_aimessage_with_recent_failures_does_not_trigger() -> None:
+    """末尾是无 tool_calls 的 final AIMessage + 最近有失败工具：本来会被
+    _finishing_after_recent_failures 抓回 reflect。规则砍掉后，final answer
+    不再被拉回 reflect → call_llm，避免 ensure_user_terminal 追加伪
+    HumanMessage 让 LLM 以为用户要继续。"""
+    msgs = [
+        _ai_with_tool("read_file", {"path": "x"}, "1"),
+        _tool_error("not found", "1"),
+        _ai_with_tool("read_file", {"path": "y"}, "2"),
+        _tool_ok("contents", "2"),
+        _ai_no_tools("没找到那个文件，但找到了相关的"),
+    ]
+    triggered, rule = should_reflect(_state(msgs))
+    assert triggered is False
+    assert rule is None
+
+
+def test_finishing_aimessage_with_pending_tasks_does_not_trigger() -> None:
+    """末尾 final AIMessage + task_write 快照含 pending：本来会被
+    _finishing_with_unfinished_tasks 抓走，砍后不触发。"""
     msgs = [
         HumanMessage(content="多步任务"),
         _ai_with_tool(
@@ -140,41 +157,8 @@ def test_finishing_with_unfinished_tasks_triggers() -> None:
         _ai_no_tools("我提前总结一下"),
     ]
     triggered, rule = should_reflect(_state(msgs))
-    assert triggered is True
-    assert rule == "finishing_with_unfinished_tasks"
-
-
-def test_finishing_with_unfinished_tasks_skips_when_all_done() -> None:
-    """全 completed → 不触发任何规则。"""
-    msgs = [
-        _ai_with_tool(
-            "task_write",
-            {"tasks": [
-                {"content": "a", "status": "completed"},
-                {"content": "b", "status": "completed"},
-            ]},
-            "tw1",
-        ),
-        ToolMessage(content="...", tool_call_id="tw1", name="task_write"),
-        _ai_no_tools("done"),
-    ]
-    triggered, rule = should_reflect(_state(msgs))
     assert triggered is False
     assert rule is None
-
-
-def test_finishing_after_recent_failures_triggers() -> None:
-    """末尾 AI 无 tool_calls + 最近 5 条含 error ToolMessage → 触发。"""
-    msgs = [
-        _ai_with_tool("read_file", {"path": "x"}, "1"),
-        _tool_error("not found", "1"),
-        _ai_with_tool("read_file", {"path": "y"}, "2"),
-        _tool_ok("contents", "2"),
-        _ai_no_tools("没找到那个文件，但找到了相关的"),
-    ]
-    triggered, rule = should_reflect(_state(msgs))
-    assert triggered is True
-    assert rule == "finishing_after_recent_failures"
 
 
 def test_tool_call_signature_stable_for_same_args() -> None:
@@ -182,24 +166,3 @@ def test_tool_call_signature_stable_for_same_args() -> None:
     s1 = _tool_call_signature({"name": "x", "args": {"a": 1, "b": 2}})
     s2 = _tool_call_signature({"name": "x", "args": {"b": 2, "a": 1}})
     assert s1 == s2
-
-
-def test_last_task_write_snapshot_returns_latest() -> None:
-    """多次 task_write 取最近一次的 tasks。"""
-    msgs = [
-        _ai_with_tool(
-            "task_write",
-            {"tasks": [{"content": "old", "status": "pending"}]},
-            "tw1",
-        ),
-        ToolMessage(content="...", tool_call_id="tw1", name="task_write"),
-        _ai_with_tool(
-            "task_write",
-            {"tasks": [{"content": "new", "status": "in_progress"}]},
-            "tw2",
-        ),
-        ToolMessage(content="...", tool_call_id="tw2", name="task_write"),
-    ]
-    snapshot = _last_task_write_snapshot(msgs)
-    assert snapshot is not None
-    assert snapshot[0]["content"] == "new"
