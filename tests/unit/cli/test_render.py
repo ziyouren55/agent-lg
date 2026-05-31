@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 import io
+from io import StringIO
 from typing import AsyncIterator
 
 from langchain_core.messages import AIMessage, ToolMessage
 from rich.console import Console
 from rich.console import Console as RichConsole
+from rich.markdown import Markdown
 from rich.panel import Panel
 
 from agent_lg.cli.render import PanelRenderer
@@ -39,6 +41,8 @@ def test_render_chat_model_end_with_only_content_emits_answer_panel() -> None:
     assert len(panels) == 1
     assert isinstance(panels[0], Panel)
     assert "answer" in str(panels[0].title)
+    # answer panel 用 green border
+    assert panels[0].border_style == r.ANSWER_BORDER
     assert r.step == 1
 
 
@@ -118,7 +122,8 @@ def _make_renderer_with_console(force_terminal: bool = True) -> tuple[PanelRende
 
 
 def test_task_write_tool_message_renders_with_cyan_panel() -> None:
-    r, buf = _make_renderer_with_console()
+    """task_write 事件经 _dispatch 出青色面板（routing 验证）。"""
+    r, _ = _make_renderer_with_console()
     r.step = 1
     event = {
         "event": "on_tool_end",
@@ -192,91 +197,119 @@ def test_task_write_routes_via_tool_message_name_fallback() -> None:
     assert "任务清单" in str(panels[0].title)
 
 
-async def test_finalize_in_tty_clears_task_write_panels_and_prints_separator() -> None:
-    """TTY 下 finalize 折叠本轮 task_write 面板并打分隔线。"""
-    r, buf = _make_renderer_with_console(force_terminal=True)
-    # 走完一个 task_write 渲染流程，让 renderer 记住面板高度
+async def test_first_task_write_starts_live() -> None:
+    """第一次遇到 task_write ToolMessage 时，启动 Live 持有面板。"""
+    out = StringIO()
+    console = Console(file=out, force_terminal=True, no_color=True)
+    renderer = PanelRenderer(console)
+
+    tool_msg = ToolMessage(
+        content="清单 v1",
+        tool_call_id="x",
+        name="task_write",
+    )
     event = {
         "event": "on_tool_end",
-        "data": {
-            "name": "task_write",
-            "output": ToolMessage(
-                content="📋 任务清单（共 1 项）\n[ ] 1. x",
-                tool_call_id="tc1",
-                name="task_write",
-            ),
-        },
+        "name": "task_write",
+        "data": {"output": tool_msg},
     }
-    r.step = 1
-    for panel in r._dispatch(event):
-        r._print_and_track(event, panel)
-    await r.finalize()
-    out = buf.getvalue()
-    # ANSI 清行序列（CSI nA cursor up + CSI 2K erase line）应出现
-    assert "\x1b[" in out
-    # 分隔线出现在末尾
-    assert "─" in out
+
+    async def stream() -> AsyncIterator[dict]:
+        yield event
+
+    await renderer.render(stream())
+    assert renderer._task_live is not None
+    # 收尾防止 Live 残留影响后续测试
+    await renderer.finalize()
 
 
-async def test_finalize_in_non_tty_only_prints_separator() -> None:
-    """非 TTY 下 finalize 不发 ANSI，仅打分隔线。"""
-    r, buf = _make_renderer_with_console(force_terminal=False)
-    event = {
-        "event": "on_tool_end",
-        "data": {
+async def test_second_task_write_updates_live_in_place() -> None:
+    """同一 turn 内多次 task_write：复用同一个 Live，update 而非新建。"""
+    out = StringIO()
+    console = Console(file=out, force_terminal=True, no_color=True)
+    renderer = PanelRenderer(console)
+
+    def make_event(content: str) -> dict:
+        return {
+            "event": "on_tool_end",
             "name": "task_write",
-            "output": ToolMessage(
-                content="📋 任务清单（共 1 项）\n[ ] 1. x",
-                tool_call_id="tc1",
-                name="task_write",
-            ),
-        },
-    }
-    r.step = 1
-    for panel in r._dispatch(event):
-        r._print_and_track(event, panel)
-    await r.finalize()
-    out = buf.getvalue()
-    # 非 TTY：cursor up 序列不应出现
-    assert "\x1b[1A" not in out and "\x1b[2A" not in out
-    assert "─" in out
+            "data": {"output": ToolMessage(
+                content=content, tool_call_id="x", name="task_write",
+            )},
+        }
+
+    async def stream() -> AsyncIterator[dict]:
+        yield make_event("清单 v1")
+        yield make_event("清单 v2")
+
+    await renderer.render(stream())
+    assert renderer._task_live is not None
+    # 注：内容更新断言依赖 rich.live 内部 API，这里只断言 live 句柄稳定持有
+    await renderer.finalize()
 
 
-async def test_finalize_without_task_write_panels_only_prints_separator() -> None:
-    """本轮没有过 task_write 面板时，finalize 仅打分隔线。"""
-    r, buf = _make_renderer_with_console(force_terminal=True)
-    await r.finalize()
-    out = buf.getvalue()
-    assert "─" in out
-    # 没有任何 panel 渲染过，不应有 cursor up
-    assert "\x1b[1A" not in out
+async def test_finalize_stops_task_live_and_clears_handle() -> None:
+    """finalize 后 _task_live 清成 None。"""
+    console = Console(file=StringIO(), force_terminal=True, no_color=True)
+    renderer = PanelRenderer(console)
+
+    tool_msg = ToolMessage(content="x", tool_call_id="y", name="task_write")
+
+    async def stream() -> AsyncIterator[dict]:
+        yield {"event": "on_tool_end", "name": "task_write", "data": {"output": tool_msg}}
+
+    await renderer.render(stream())
+    assert renderer._task_live is not None
+
+    await renderer.finalize()
+    assert renderer._task_live is None
 
 
-async def test_finalize_resets_state_for_next_turn() -> None:
-    """finalize 后再渲染下一轮 task_write 面板，记录是从零开始的。"""
-    r, _ = _make_renderer_with_console(force_terminal=True)
-    event = {
-        "event": "on_tool_end",
-        "data": {
-            "name": "task_write",
-            "output": ToolMessage(
-                content="📋 任务清单（共 1 项）\n[ ] 1. x",
-                tool_call_id="tc1",
-                name="task_write",
-            ),
-        },
-    }
-    r.step = 1
-    for panel in r._dispatch(event):
-        r._print_and_track(event, panel)
-    await r.finalize()
-    # 再走一轮
-    r.step = 2
-    for panel in r._dispatch(event):
-        r._print_and_track(event, panel)
-    # finalize 应该把上一轮记录清空，本轮只记录了 1 个面板
-    assert len(r._task_write_panel_lines) == 1
-    assert r._task_write_panel_lines[0] > 0
+async def test_finalize_without_task_live_only_prints_separator() -> None:
+    """没起过 Live 的 turn，finalize 仅打分隔线。"""
+    out = StringIO()
+    console = Console(file=out, force_terminal=False, no_color=True)
+    renderer = PanelRenderer(console)
+    await renderer.finalize()
+    assert "─" in out.getvalue()
+
+
+async def test_finalize_resets_for_next_turn() -> None:
+    """finalize 后 step 不动，但 _task_live 清掉，下轮可以重新起。"""
+    console = Console(file=StringIO(), force_terminal=True, no_color=True)
+    renderer = PanelRenderer(console)
+
+    tool_msg = ToolMessage(content="t1", tool_call_id="a", name="task_write")
+
+    async def stream1() -> AsyncIterator[dict]:
+        yield {"event": "on_tool_end", "name": "task_write", "data": {"output": tool_msg}}
+
+    await renderer.render(stream1())
+    await renderer.finalize()
+    assert renderer._task_live is None
+
+    tool_msg2 = ToolMessage(content="t2", tool_call_id="b", name="task_write")
+
+    async def stream2() -> AsyncIterator[dict]:
+        yield {"event": "on_tool_end", "name": "task_write", "data": {"output": tool_msg2}}
+
+    await renderer.render(stream2())
+    assert renderer._task_live is not None  # 第二轮重新起
+    await renderer.finalize()
+
+
+def test_answer_panel_renders_markdown_with_code_block() -> None:
+    """answer panel 内容是 Markdown 实例（不是裸 str）。"""
+    out = StringIO()
+    console = Console(file=out, force_terminal=False, no_color=True)
+    renderer = PanelRenderer(console)
+
+    ai = AIMessage(content="这是 `code`")
+    panels = renderer._render_ai(ai)
+    assert len(panels) == 1
+    panel = panels[0]
+    assert isinstance(panel, Panel)
+    assert isinstance(panel.renderable, Markdown)
 
 
 def test_renderer_dispatches_reflection_event_in_debug() -> None:

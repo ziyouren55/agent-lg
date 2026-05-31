@@ -1,11 +1,10 @@
 """渲染层：消费 LangGraph astream_events v2 的事件，按 step 分组打印 Rich Panel。
 
-Renderer 是 Protocol（结构化子类），不是 ABC——具体实现只需匹配签名即可。
-PanelRenderer 是默认实现：on_chat_model_end + on_tool_end 两类事件。
+task_write 工具结果走 rich.live.Live 原地刷新（同 turn 多次调用复用同一面板）；
+finalize 时 stop Live，留下最终态在屏幕上（transient=False，与之前的 ANSI
+折叠"消失"行为不同）。
 
-任务收尾：调用方（oneshot / repl）每完成一轮调一次 renderer.finalize()。
-TTY 下用 ANSI cursor up + erase line 折叠本轮 task_write 面板并打分隔线；
-非 TTY 仅打分隔线。
+answer panel 用 rich.markdown.Markdown 渲染，自动出代码块语法高亮。
 """
 
 from __future__ import annotations
@@ -14,7 +13,9 @@ import json
 from typing import AsyncIterator, Callable, Protocol
 
 from langchain_core.messages import AIMessage, ToolMessage
-from rich.console import Console
+from rich.console import Console, ConsoleRenderable
+from rich.live import Live
+from rich.markdown import Markdown
 from rich.panel import Panel
 
 _TASK_WRITE_TOOL_NAME = "task_write"
@@ -37,9 +38,9 @@ RendererFactory = Callable[[], Renderer]
 class PanelRenderer:
     """把 ReAct 一轮的事件拆成 thinking / tool_call / tool_result / answer 四种 Panel。
 
-    task_write 工具的 ToolMessage 走青色 `📋 任务清单` 特殊面板（不走通用
-    yellow tool_result 面板）。每渲染一次 task_write 面板，记录其行高，便于
-    finalize() 时折叠。
+    task_write 工具的 ToolMessage 走青色 `📋 任务清单` 特殊面板，并通过
+    `rich.live.Live` 在同一 turn 内原地刷新（多次 task_write 复用同一面板，
+    不会刷屏）。`finalize()` 时 stop Live 并打分隔线，最终态保留在屏幕上。
 
     step 计数器累在实例上，跨 turn 单调递增；REPL 切 thread_id 时由 REPL
     通过 renderer_factory() 换实例自然归零。
@@ -55,44 +56,39 @@ class PanelRenderer:
         self.console = console
         self.debug = debug
         self.step = 0
-        # 本轮（finalize 之前）渲染过的每个 task_write 面板的行高，用于 ANSI 折叠
-        self._task_write_panel_lines: list[int] = []
+        # 本轮持有的 task_write Live 句柄；finalize 后清成 None
+        self._task_live: Live | None = None
 
     async def render(self, events: AsyncIterator[dict]) -> None:
         async for event in events:
-            for panel in self._dispatch(event):
-                self._print_and_track(event, panel)
+            for renderable in self._dispatch(event):
+                self._emit(event, renderable)
 
     async def finalize(self) -> None:
-        """一轮结束的视觉收束。
-
-        TTY：把本轮 task_write 面板从屏幕上清掉，打分隔线。
-        非 TTY：仅打分隔线（ANSI 清除不工作）。
-        总是清空内部记录，准备下一轮。
-        """
-        if self.console.is_terminal and self._task_write_panel_lines:
-            total_lines = sum(self._task_write_panel_lines)
-            # CSI nA: 光标上移 n 行；CSI 0J: 从光标到屏幕末尾擦除
-            self.console.file.write(f"\x1b[{total_lines}A\x1b[0J")
-            self.console.file.flush()
+        """一轮结束的视觉收束：stop Live（保留最终态在屏幕上），打分隔线。"""
+        if self._task_live is not None:
+            self._task_live.stop()
+            self._task_live = None
         self.console.print(_SEPARATOR, style="dim")
-        self._task_write_panel_lines = []
 
-    def _print_and_track(self, event: dict, panel: Panel) -> None:
-        """打印面板；如果是 task_write 面板，记录实际行高用于稍后折叠。"""
-        if self._is_task_write_panel(event, panel):
-            with self.console.capture() as cap:
-                self.console.print(panel)
-            text = cap.get()
-            self.console.file.write(text)
-            self.console.file.flush()
-            line_count = text.count("\n")
-            self._task_write_panel_lines.append(line_count)
-        else:
-            self.console.print(panel)
+    def _emit(self, event: dict, renderable: ConsoleRenderable) -> None:
+        """task_write panel → Live update / start；其他 → console.print。"""
+        if self._is_task_write_panel(event, renderable):
+            if self._task_live is None:
+                self._task_live = Live(
+                    renderable,
+                    console=self.console,
+                    transient=False,
+                    auto_refresh=False,
+                )
+                self._task_live.start()
+            else:
+                self._task_live.update(renderable, refresh=True)
+            return
+        self.console.print(renderable)
 
     @staticmethod
-    def _is_task_write_panel(event: dict, panel: Panel) -> bool:
+    def _is_task_write_panel(event: dict, renderable: ConsoleRenderable) -> bool:
         if event.get("event") != "on_tool_end":
             return False
         # LangGraph astream_events v2 把工具名放在顶层 event["name"]；
@@ -102,7 +98,7 @@ class PanelRenderer:
         output = event.get("data", {}).get("output")
         return getattr(output, "name", None) == _TASK_WRITE_TOOL_NAME
 
-    def _dispatch(self, event: dict) -> list[Panel]:
+    def _dispatch(self, event: dict) -> list[ConsoleRenderable]:
         kind = event.get("event")
         if kind == "on_chat_model_end":
             self.step += 1
@@ -117,7 +113,7 @@ class PanelRenderer:
             return self._render_reflection_if_any(event)
         return []
 
-    def _render_reflection_if_any(self, event: dict) -> list[Panel]:
+    def _render_reflection_if_any(self, event: dict) -> list[ConsoleRenderable]:
         """LangGraph 节点结束事件里，只有 name=='reflect' 的节点输出我们关心。"""
         if event.get("name") != "reflect":
             return []
@@ -140,8 +136,8 @@ class PanelRenderer:
             border_style="dim",
         )
 
-    def _render_ai(self, msg: AIMessage) -> list[Panel]:
-        panels: list[Panel] = []
+    def _render_ai(self, msg: AIMessage) -> list[ConsoleRenderable]:
+        panels: list[ConsoleRenderable] = []
         has_content = bool(msg.content)
         has_tool_calls = bool(msg.tool_calls)
 
@@ -159,14 +155,15 @@ class PanelRenderer:
                     border_style=self.TOOL_CALL_BORDER,
                 ))
         elif has_content:
+            # answer 走 Markdown 渲染：代码块自动语法高亮、列表/标题正常排版
             panels.append(Panel(
-                str(msg.content),
+                Markdown(str(msg.content)),
                 title=f"step {self.step} · answer",
                 border_style=self.ANSWER_BORDER,
             ))
         return panels
 
-    def _render_tool(self, msg: ToolMessage, tool_name: str = "") -> list[Panel]:
+    def _render_tool(self, msg: ToolMessage, tool_name: str = "") -> list[ConsoleRenderable]:
         if tool_name == _TASK_WRITE_TOOL_NAME:
             return [Panel(
                 str(msg.content),
