@@ -535,3 +535,28 @@ def test_tool_call_renderer_exception_falls_back_safely() -> None:
     s = _format_tool_call_summary("write_file", None)  # type: ignore[arg-type]
     # fallback 接住
     assert isinstance(s, str)
+
+
+async def test_render_exception_path_stops_live_and_clears_handle() -> None:
+    """render() 中途抛异常时，兜底 stop Live 并清 handle，避免泄漏。
+
+    场景：reflection 节点崩、事件流上游异常等情况下，REPL 来不及调
+    finalize()，Live 留在 started 会污染下一轮终端状态。
+    """
+    console = Console(file=StringIO(), force_terminal=True, no_color=True)
+    renderer = PanelRenderer(console)
+
+    tool_msg = ToolMessage(content="清单 v1", tool_call_id="x", name="task_write")
+
+    async def stream() -> AsyncIterator[dict]:
+        # 第一条事件先把 Live 起起来
+        yield {"event": "on_tool_end", "name": "task_write", "data": {"output": tool_msg}}
+        # 第二条事件抛异常，模拟下游崩溃
+        raise RuntimeError("simulated downstream crash")
+
+    import pytest
+    with pytest.raises(RuntimeError, match="simulated downstream crash"):
+        await renderer.render(stream())
+
+    # 关键断言：异常冒出去之前 Live 已经被兜底清了
+    assert renderer._task_live is None

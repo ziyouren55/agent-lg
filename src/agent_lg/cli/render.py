@@ -90,7 +90,9 @@ def _format_tool_call_summary(name: str, args: dict) -> str:
     if fn is not None:
         try:
             return fn(args)
-        except Exception:
+        except (KeyError, TypeError, AttributeError):
+            # 只兜 args 形状不对的常见情况（缺字段 / 不是 dict / None）。
+            # 其它异常（ValueError 等）该崩就崩，不掩盖渲染器自身 bug。
             return _fallback_summary(args if isinstance(args, dict) else {})
     return _fallback_summary(args if isinstance(args, dict) else {})
 
@@ -138,9 +140,21 @@ class PanelRenderer:
         self._task_live: Live | None = None
 
     async def render(self, events: AsyncIterator[dict]) -> None:
-        async for event in events:
-            for renderable in self._dispatch(event):
-                self._emit(event, renderable)
+        try:
+            async for event in events:
+                for renderable in self._dispatch(event):
+                    self._emit(event, renderable)
+        except BaseException:
+            # 异常路径兜底：reflection 节点崩等情况会让 finalize() 不被调用，
+            # Live 泄漏会让下一轮终端状态错乱。正常路径不动 _task_live，
+            # 留给 finalize() 收尾（这样 REPL 还能在 finalize 前 update Live）。
+            if self._task_live is not None:
+                try:
+                    self._task_live.stop()
+                except Exception:
+                    pass
+                self._task_live = None
+            raise
 
     async def finalize(self) -> None:
         """一轮结束的视觉收束：stop Live（保留最终态在屏幕上），打分隔线。"""
