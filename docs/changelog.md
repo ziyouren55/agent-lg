@@ -1,5 +1,37 @@
 # 变更记录
 
+## 2026-05-31 — Phase 1.5 收尾包：Rich 信息密度收敛 + InputSource Protocol
+
+**Rich 信息密度收敛**：
+- task_write 工具结果改用 `rich.live.Live` 原地刷新，同 turn 多次调 task_write 复用同一面板（`transient=False` 保留最终态，与之前的 ANSI 折叠"消失"行为不同）
+- tool_call panel 内容从多行 JSON 改成按工具名查表的单行摘要：read_file/write_file/run_shell/web_search/glob_search/task_write 各自定制关键字段；未知工具走 fallback（args 首键截断）。表落 `cli/render.py` 入口层，核心层零污染
+- thinking panel 默认折叠成单行 `💭 思考 (N 字)`，`debug=True` 出原 panel
+- answer panel 用 `rich.markdown.Markdown` 渲染，自动出代码块语法高亮
+- `_dispatch` 返回类型从 `list[Panel]` 放宽到 `list[ConsoleRenderable]`（thinking 折叠后是 `Text` 而非 `Panel`）
+
+**InputSource Protocol（级别 2）**：
+- 新增 `agent_lg.cli.input_source.InputSource` Protocol：`read_line()` + `cancel_event` + `close()`
+- 新增 `agent_lg.cli.stdin_source.StdinInputSource`，搬迁 `_install_sigint_guard*` 系列从 `repl.py` 过来；签名改为 `(loop, cancel_event, has_current_turn)` —— SIGINT handler 不再直接调 callable，改为 `cancel_event.set()`，REPL 主循环 `asyncio.wait` 监听后调 `_request_cancel`
+- `Repl.__init__` 加 `source: InputSource` 必填参数；删除 `_session` / `_read_line` / sigint guard 内联代码（~80 行）；主循环改 `asyncio.wait([turn_task, cancel_waiter], FIRST_COMPLETED)` 双等待
+- REPL 主循环负责每轮开始前 `source.cancel_event.clear()`（前端只 set 不 clear）
+- `run_repl` 工厂用 closure + `repl_holder` 字典解决 forward reference（StdinInputSource 构造时要 has_current_turn callable，但 has_current_turn 要读 repl 字段）
+
+**`/debug` 热切**：
+- `slash.py` dispatch 签名从 `cmd(repl)` 改为 `cmd(repl, args)`，现有 3 个命令加形参不读
+- 新增 `/debug [on|off]` 命令，无参数时 toggle；用 `hasattr(repl.renderer, "debug")` 防御非 PanelRenderer 实现
+
+**测试**：
+- 新增 `tests/unit/cli/test_input_source.py`、`tests/unit/cli/test_stdin_source.py`
+- `tests/unit/cli/test_repl.py` 改：`scripted_input` fixture 改返 fake `InputSource` 实例（不再 patch `PromptSession.prompt_async`）；`_make_repl` 加 `source` 参数；4 个 sigint 相关测试搬到 test_stdin_source.py；新增 cancel_event 触发链测试 2 个
+- `tests/unit/cli/test_render.py`：重写 5 个 finalize/task_write 测试（去 ANSI 折叠断言，改 Live 句柄断言）；新增 7 个测试覆盖 Live 行为、thinking 折叠、tool_call 单行化、answer Markdown、fallback
+- `tests/unit/cli/test_slash.py`：dispatch 签名变更适配；新增 6 个 `/debug` 测试
+
+**涉及文件**：
+- 新增：`src/agent_lg/cli/input_source.py`、`src/agent_lg/cli/stdin_source.py`、`tests/unit/cli/test_input_source.py`、`tests/unit/cli/test_stdin_source.py`
+- 修改：`src/agent_lg/cli/repl.py`、`src/agent_lg/cli/render.py`、`src/agent_lg/cli/slash.py`、`tests/unit/cli/test_repl.py`、`tests/unit/cli/test_render.py`、`tests/unit/cli/test_slash.py`
+
+**Phase 1.5 至此整段关闭，进 Phase 2A reflection 准备阶段。**
+
 ## 2026-05-31 — Phase 1.5: 取消机制基础（CancellationToken）
 
 加显式 `CancellationToken` 抽象，作为 Phase 2B Subagent 与未来 Web/TUI 前端的取消机制基础。这一步**不改变任何现有用户行为**：现有 SIGINT → task.cancel → `[CANCELLED]` ToolMessage 路径完整保留；新机制把"cancel 要做的事"集中到 `Repl._request_cancel`，由它同时 cancel token + task。

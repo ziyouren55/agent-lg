@@ -15,14 +15,12 @@
 不阻塞 Phase 2，但是 Phase 2 与未来前端形态的共同前置工作。也是当前 CLI
 观感跟 CC 差距最容易补的部分。详见 `roadmap.md` Phase 1.5 段。
 
-- [ ] **Rich 信息密度收敛（PR 级，~1-2 天）**：
-  - `rich.live.Live` 让 task_write 面板原地刷新而非堆叠（替换现有 finalize 折叠方案）
-  - 工具调用收纳成单行（参数 hash + 关键字段，长 args 折叠）
-  - thinking 默认折叠，`--debug` 开关展开
-  - answer panel 套 `rich.markdown.Markdown` 渲染 Markdown + pygments 代码块高亮
+- [x] **Rich 信息密度收敛**：task_write 走 rich.live 原地刷新；工具调用单行化；thinking 默认折叠 + /debug 热切；answer Markdown + 代码高亮。详见 changelog 2026-05-31 第三条。
 - [x] **runtime 上提**：已落 `agent_lg.runtime.run_turn`，CLI oneshot / REPL 都改用它；CLI 测改 mock run_turn。详见 changelog 2026-05-31。
-- [ ] **`InputSource` Protocol**：把 stdin 与未来 Web/TUI 输入抽象掉
+- [x] **`InputSource` Protocol**：已落 `agent_lg.cli.input_source` + `StdinInputSource`，REPL 主循环 asyncio.wait 双等待 turn 与 cancel_event。详见 changelog 2026-05-31 第三条。
 - [x] **取消机制最终方案**：已落 `agent_lg.runtime.cancellation.CancellationToken`（薄包装 `asyncio.Event`） + sentinel 兜底 + ContextVar 传递；REPL `_request_cancel` 集中点同时 cancel token + task；SIGINT handler 经 `_request_cancel` 派发。详见 changelog 2026-05-31 第二条。Subagent 级联取消（token 树）留待 Phase 2B。
+
+**Phase 1.5 已完成**
 
 ## Phase 2A 准备 —— Reflection 节点设计
 
