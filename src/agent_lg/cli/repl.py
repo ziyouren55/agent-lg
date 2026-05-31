@@ -21,7 +21,6 @@ from typing import Any
 from uuid import uuid4
 
 from dotenv import load_dotenv
-from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from rich.console import Console
@@ -36,6 +35,7 @@ from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
 from agent_lg.runtime import CancellationToken, run_turn
 from agent_lg.tools import BUILTIN_TOOLS
+from agent_lg.transcript import ToolResult, find_orphan_tool_calls
 
 DOUBLE_INTERRUPT_WINDOW_SEC = 1.0
 
@@ -192,47 +192,34 @@ class Repl:
         if self._current_turn_task is not None and not self._current_turn_task.done():
             self._current_turn_task.cancel()
 
-    # Task 9 接手：合成 ToolMessage 修圆 graph 状态
+    # Step 8.2：合成 ToolResult Parts 修圆 transcript
     def _cancel_current_turn(self) -> None:
-        """Ctrl+C 后修圆 graph 状态。
+        """Ctrl+C 后修圆 graph 状态（transcript 路径）。
 
-        如果最后一条 AIMessage 含未配对的 tool_calls，给每个补一条
-        [CANCELLED] ToolMessage，避免下一轮 OpenAI 协议报错。
+        扫 transcript 找未配对的 ToolCall（孤儿），给每个补一条
+        [CANCELLED] ToolResult Part，避免下一轮 derive_for_llm 派出的
+        messages 违反 contract-1（tool_call 必须有对应 tool_result）。
         """
         config = {"configurable": {"thread_id": self.thread_id}}
         snap = self.app.get_state(config)
-        messages = snap.values.get("messages", [])
-        if not messages:
+        transcript = snap.values.get("transcript", [])
+        if not transcript:
             return
 
-        last_ai: AIMessage | None = None
-        last_ai_idx = -1
-        for i in range(len(messages) - 1, -1, -1):
-            m = messages[i]
-            if isinstance(m, AIMessage) and getattr(m, "tool_calls", None):
-                last_ai = m
-                last_ai_idx = i
-                break
-        if last_ai is None:
-            return
-
-        paired_ids: set[str] = set()
-        for m in messages[last_ai_idx + 1:]:
-            if isinstance(m, ToolMessage):
-                paired_ids.add(m.tool_call_id)
-
-        unpaired = [tc for tc in last_ai.tool_calls if tc["id"] not in paired_ids]
-        if not unpaired:
+        orphans = find_orphan_tool_calls(transcript)
+        if not orphans:
             return
 
         synthetic = [
-            ToolMessage(
+            ToolResult(
+                tool_call_id=tc.tool_call_id,
+                tool_name=tc.tool_name,
                 content="[CANCELLED] User pressed Ctrl+C. This tool call was not executed.",
-                tool_call_id=tc["id"],
+                status="error",
             )
-            for tc in unpaired
+            for tc in orphans
         ]
-        self.app.update_state(config, {"messages": synthetic})
+        self.app.update_state(config, {"transcript": synthetic})
 
     def _print_banner(self) -> None:
         self.console.print(
