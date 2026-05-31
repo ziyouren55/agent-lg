@@ -1,5 +1,34 @@
 # 变更记录
 
+## 2026-05-31 — reflection 最小修复：schema 收窄 + policy 精简 + call_llm 入口断言
+
+**背景**：之前手测出"主 agent 给完 final answer 后 reflect 把 critique 当用户输入开演下一轮"症状（symptom B），加上更早的 `OutputParserException: Unknown tool type: 'task_write'` / `NoneType.judgment` 解析崩溃（A1/A2，已在 `1f79821` 通过 include_raw 兜底治标）。最小修复方案治本：把 reflect 的角色从"mid-loop 干预者"收敛成"final-time 复审者"，删除 mid-stream SystemMessage/HumanMessage 写入路径。
+
+**变更内容**：
+
+- **schema 收窄**（`src/agent_lg/graphs/reflection/schema.py`）：`ReflectionVerdict.suggested_action` 从 `Literal["continue", "inject_hint", "force_finish"]` 收窄成 `Literal["continue", "force_finish"]`。旧 LLM 万一仍输出 inject_hint 被 pydantic 拦在解析层，include_raw 兜底降级成 continue。`hint_message` docstring 改为只服务 force_finish。
+- **policy 精简**（`src/agent_lg/graphs/reflection/policy.py`）：删除 `_finishing_after_recent_failures` / `_finishing_with_unfinished_tasks` 两条规则；保留 3 条核心（consecutive_tool_failures / repeated_tool_args / near_recursion_limit）。补"触发时机说明"段，澄清 policy 在图拓扑上是 final-time reviewer 触发器（mid-loop AIMessage(tool_calls) 会被 route_after_agent 抢先送去 tools，policy 拿不到判断权）。
+- **node 简化**（`src/agent_lg/graphs/reflection/node.py`）：删 `inject_hint` 分支与 SystemMessage 导入；只剩 continue（不动 messages）/ force_finish（写 `source=reflection-finish` AIMessage）两条出口。Layer 2 include_raw 兜底（`1f79821`）保留。
+- **react.py 加固**（`src/agent_lg/graphs/react.py`）：
+  - `route_after_reflect` 改成无条件 → END。设计要义：reflect 是 final-time 复审者，continue 放行 final / force_finish 覆盖 final，无论哪种 verdict 都不该回 call_llm 让 LLM 重写答案——回 call_llm 的边正是 mid-stream 协议污染源（`ensure_user_terminal` 见末尾 AIMessage 会追加伪 HumanMessage）
+  - 抽 `_make_call_llm` 工厂便于单测（之前是 build 内部 closure）
+  - call_llm 入口断言：末尾是无 tool_calls 的 AIMessage 时直接 `RuntimeError`，防御未来谁加新规则又把 final 形态喂回 call_llm 时立刻爆炸而非静默演下去
+
+**测试**：
+
+- `tests/unit/graphs/reflection/test_schema.py` 新增 2 条钉死 schema 收窄行为
+- `tests/unit/graphs/reflection/test_policy.py` 新增 2 条 `test_finishing_*_does_not_trigger` 钉死规则已删
+- `tests/unit/graphs/reflection/test_node.py` 删 inject_hint 分支测试，Layer 2 兜底测试改用新 schema
+- `tests/unit/graphs/test_react.py` 重写 3 条 reflection-flow 测试（boom→tool(err) 失败堆积触发 final-time reflect → continue/force_finish → END）；新增 4 条 `test_call_llm_*_terminal` 钉死 call_llm 入口的合法/非法终端形态
+
+**涉及 commits**：`9df9125` schema+node 删 inject_hint；`40b8e68` policy 砍 finishing_*；`4f6b36f` react.py 入口断言 + route_after_reflect → END
+
+**设计文档**：`mydocs/specs/2026-05-31-reflection-minimal-fix-design.md`、`mydocs/plans/2026-05-31-reflection-minimal-fix-plan.md`、`mydocs/problems/2026-05-31-reflection-node-fragility.md`（状态更新到已修）
+
+**验证**：`uv run pytest tests/unit -v` 206 passed。
+
+---
+
 ## 2026-05-31 — Phase 1.5 收尾包：Rich 信息密度收敛 + InputSource Protocol
 
 **Rich 信息密度收敛**：

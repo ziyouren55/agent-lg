@@ -31,7 +31,7 @@
 
 ## Backlog
 
-- [ ] **reflection 节点稳健性 bug**（同源两条）：`OutputParserException: Unknown tool type: 'task_write'` + `AttributeError: 'NoneType' object has no attribute 'judgment'`。根因：`bind_tools(ReflectionVerdict)` 后 message history 里残留的历史 tool_call 被 LLM 模仿输出，binding 表里没有就抛 ParserException；或 LLM 不出 ReflectionVerdict 时 verdict=None 访问 `.judgment` 直接炸。三个候选修法（S1 try/except 兜底 / S2 裁剪 history / S3 换 with_structured_output）+ 详细分析见 `mydocs/problems/2026-05-31-reflection-node-fragility.md`（本地不追踪）
+- [x] **reflection 节点稳健性 bug**（同源两条）：`OutputParserException: Unknown tool type: 'task_write'` + `AttributeError: 'NoneType' object has no attribute 'judgment'`。已通过最小修复方案完成（schema 收窄 inject_hint + policy 砍 finishing_* + node 删 inject_hint 分支 + react.py call_llm 入口断言 + route_after_reflect 无条件 END）。详见 `mydocs/specs/2026-05-31-reflection-minimal-fix-design.md` 与 docs/changelog.md 2026-05-31 条目
 - [ ] Logger 选型（stdlib `logging` / structlog / rich.console）
 - [ ] UX：用户回车后到 LLM 第一个 panel 之间没有"收到"提示，体感像卡死。候选方向：进 LLM 前先 `console.print("[dim]思考中…[/dim]")` 一行兜底；或用 rich `Live` 起 spinner 至第一个事件到达。取消后再发问的"消化 [CANCELLED] ToolMessage"延迟也属于这同一类问题（这条 Phase 1.5 Rich 信息密度收敛时一起带掉）
 - [ ] 工具契约：`write_file` 对空 content 的语义。手测发现让 LLM 写 100KB 大字符串时，模型一次输出不下，会反复发空 content 的 write_file 自陷循环（schema validation 在当前 ChatOpenAI 路径下宽松，没拦下来）。候选：write_file 拒空 content 抛 ToolError 让模型早死心；或 docstring 里加"分段拼接后一次性写入"的强 hint。需要决定到底允不允许写 0 字节文件
