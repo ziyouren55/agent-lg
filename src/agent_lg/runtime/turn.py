@@ -21,7 +21,11 @@ from typing import Any, AsyncIterator
 from langgraph.graph.state import CompiledStateGraph
 
 from agent_lg.graphs.state import initial_react_state
-from agent_lg.runtime.cancellation import CancellationToken, _set_current_token
+from agent_lg.runtime.cancellation import (
+    CancellationToken,
+    _SENTINEL,
+    _set_current_token,
+)
 
 
 async def run_turn(
@@ -51,11 +55,11 @@ async def run_turn(
     什么就抛什么，由调用方按场景决策——oneshot 让其冒泡到 main 走非零
     退出码（决策 #12），REPL 自己 try/except 渲染错误面板。
 
-    ContextVar 不显式 reset：set 是 task-local 的，task 结束自动作废。
-    下一轮 turn 走新 task、新 set，不会串味。
+    ContextVar 每轮显式 set：无论调用方是否传 token，都调用
+    _set_current_token（传 sentinel 或真 token），确保同一 asyncio task
+    内连续跑多轮时不会让上一轮的 token 泄漏到下一轮。
     """
-    if token is not None:
-        _set_current_token(token)
+    _set_current_token(token if token is not None else _SENTINEL)
     inputs = initial_react_state(user_input)
     config: dict[str, Any] | None = None
     if thread_id is not None:

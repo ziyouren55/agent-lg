@@ -13,6 +13,7 @@ from typing import Any
 from langchain_core.messages import HumanMessage
 
 from agent_lg.runtime import CancellationToken, current_token, run_turn
+from agent_lg.runtime.cancellation import _SENTINEL
 
 
 class _FakeApp:
@@ -74,7 +75,7 @@ class _CapturingApp:
     """astream_events 调用时从 ContextVar 读 current_token() 并记录下来。"""
 
     def __init__(self) -> None:
-        self.captured_token: Any = None
+        self.captured_token: CancellationToken | None = None
         self.captured_cancelled_before: bool | None = None
         self.captured_cancelled_after: bool | None = None
 
@@ -154,7 +155,8 @@ async def test_run_turn_cooperative_cancellation_via_token() -> None:
 
 
 async def test_run_turn_token_does_not_leak_across_turns() -> None:
-    """前一轮 token 不污染下一轮:每轮 run_turn 新 set。"""
+    """前一轮 token 不污染下一轮:第二轮不传 token 应拿到 sentinel,
+    而不是上一轮的 token。"""
     seen: list[CancellationToken] = []
 
     class _SeenApp:
@@ -175,8 +177,7 @@ async def test_run_turn_token_does_not_leak_across_turns() -> None:
 
     app = _SeenApp()
     t1 = CancellationToken()
-    t2 = CancellationToken()
     [ev async for ev in run_turn(app, "a", token=t1)]  # type: ignore[arg-type]
-    [ev async for ev in run_turn(app, "b", token=t2)]  # type: ignore[arg-type]
+    [ev async for ev in run_turn(app, "b")]  # type: ignore[arg-type]  第二轮不传
     assert seen[0] is t1
-    assert seen[1] is t2
+    assert seen[1] is _SENTINEL
