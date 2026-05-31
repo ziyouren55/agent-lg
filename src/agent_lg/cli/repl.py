@@ -77,7 +77,11 @@ class Repl:
         loop = asyncio.get_running_loop()
         reinstall, cleanup = _install_sigint_guard(
             loop,
-            get_current_task=lambda: self._current_turn_task,
+            request_cancel=self._request_cancel,
+            has_current_turn=lambda: (
+                self._current_turn_task is not None
+                and not self._current_turn_task.done()
+            ),
         )
         try:
             while True:
@@ -186,8 +190,8 @@ class Repl:
         token.cancel() 让协作式工具立刻看见取消标记，task.cancel() 在 await
         边界硬中断。token.cancel() 是同步的、不阻塞。
 
-        SIGINT handler 接通走 Task 5；当前 commit 内 handler 仍直接 cancel
-        task，本方法暂只由测试/未来 Web handler 调用。
+        SIGINT handler（任务期）经 loop.call_soon_threadsafe 派回这里；未来
+        Web/TUI 前端的取消按钮也调这一个入口。
 
         Phase 2B 起 subagent 后这里加"级联 cancel 所有 child token"。
         """
@@ -257,24 +261,27 @@ SigintGuard = tuple[Callable[[], None], Callable[[], None]]
 
 def _install_sigint_guard(
     loop: asyncio.AbstractEventLoop | None,
-    get_current_task: Callable[[], asyncio.Task[Any] | None],
+    request_cancel: Callable[[], None],
+    has_current_turn: Callable[[], bool],
 ) -> SigintGuard:
     """装 SIGINT 哨兵。Windows 走 stub（警告 + no-op），Unix 走真实现。"""
     if sys.platform == "win32":
         return _install_sigint_guard_windows_stub()
     assert loop is not None, "unix path requires a running loop"
-    return _install_sigint_guard_unix(loop, get_current_task)
+    return _install_sigint_guard_unix(loop, request_cancel, has_current_turn)
 
 
 def _install_sigint_guard_unix(
     loop: asyncio.AbstractEventLoop,
-    get_current_task: Callable[[], asyncio.Task[Any] | None],
+    request_cancel: Callable[[], None],
+    has_current_turn: Callable[[], bool],
 ) -> SigintGuard:
     """Unix 实现：signal.signal + set_wakeup_fd + loop.add_reader 三件套。
 
     与 loop.add_signal_handler 不同，signal.signal 与 prompt_toolkit 在同一层
     API 共享资源——prompt_toolkit 进 prompt push 自己的 handler，退出时 restore
-    我们装的；任务期我们的 handler 在岗，把 cancel 派给当前 turn task。
+    我们装的；任务期我们的 handler 在岗，把 cancel 派给 request_cancel
+    集中点，由它同时 cancel token 和 task。
     """
     rfd, wfd = os.pipe()
     os.set_blocking(rfd, False)
@@ -284,13 +291,11 @@ def _install_sigint_guard_unix(
     old_wakeup_fd = signal.set_wakeup_fd(wfd)
 
     def handler(signum: int, frame: Any) -> None:
-        t = get_current_task()
-        if t is not None and not t.done():
-            loop.call_soon_threadsafe(t.cancel)
+        if has_current_turn():
+            loop.call_soon_threadsafe(request_cancel)
             return
-        # 空闲态没 turn task 可 cancel：回退到默认语义抛 KI，让
-        # _read_line 的 except KeyboardInterrupt 路径接管走双击窗口。
-        # 不退则 SIGINT 在空闲态变 no-op，单击 Ctrl+C 退不了 REPL。
+        # 空闲态：回退到默认语义抛 KI，让 _read_line 的 except KeyboardInterrupt
+        # 路径接管走双击窗口。不退则 SIGINT 在空闲态变 no-op，单击 Ctrl+C 退不了 REPL。
         signal.default_int_handler(signum, frame)
 
     def reinstall() -> None:

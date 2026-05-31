@@ -365,7 +365,8 @@ def test_install_sigint_guard_windows_stub_warns(monkeypatch):
         warnings.simplefilter("always")
         reinstall, cleanup = _install_sigint_guard(
             loop=None,  # stub 不用
-            get_current_task=lambda: None,
+            request_cancel=lambda: None,
+            has_current_turn=lambda: False,
         )
 
     assert any(
@@ -391,7 +392,7 @@ async def test_repl_run_installs_and_cleans_up_sigint_guard(
     reinstall_calls: list[str] = []
     cleanup_calls: list[str] = []
 
-    def fake_install(loop: Any, get_current_task: Any) -> Any:
+    def fake_install(loop: Any, request_cancel: Any, has_current_turn: Any) -> Any:
         install_calls.append("called")
 
         def reinstall() -> None:
@@ -424,7 +425,7 @@ async def test_repl_run_reinstalls_after_each_prompt(
 
     reinstall_calls: list[str] = []
 
-    def fake_install(loop: Any, get_current_task: Any) -> Any:
+    def fake_install(loop: Any, request_cancel: Any, has_current_turn: Any) -> Any:
         def reinstall() -> None:
             reinstall_calls.append("called")
 
@@ -504,3 +505,46 @@ async def test_repl_clears_token_after_turn(
     await repl.run()
     assert repl._current_token is None
     assert repl._current_turn_task is None
+
+
+async def test_sigint_during_turn_calls_request_cancel(
+    scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """模拟 SIGINT handler 路径：sigint guard 收到信号 → 调 request_cancel。
+
+    这里不真发信号，而是验证 _install_sigint_guard_unix 装出的 handler
+    在 has_current_turn=True 时，会经事件循环调到 _request_cancel。
+
+    依赖：_install_sigint_guard_unix 改成接 (loop, request_cancel,
+    has_current_turn) 三参数。
+    """
+    import asyncio
+
+    from agent_lg.cli.repl import _install_sigint_guard_unix
+
+    loop = asyncio.get_running_loop()
+    cancel_calls: list[int] = []
+
+    def request_cancel() -> None:
+        cancel_calls.append(1)
+
+    has_turn = True
+
+    reinstall, cleanup = _install_sigint_guard_unix(
+        loop,
+        request_cancel=request_cancel,
+        has_current_turn=lambda: has_turn,
+    )
+    try:
+        # 模拟 signal.signal 已装好，直接调 handler 路径——
+        # 但 handler 是闭包内函数，没有公开访问。改用真实信号路径：
+        # 通过 os.kill 给自己进程发 SIGINT，让 handler 触发。
+        import os
+        import signal as _signal
+
+        os.kill(os.getpid(), _signal.SIGINT)
+        # 给事件循环一拍把 call_soon_threadsafe 排到的回调跑了
+        await asyncio.sleep(0.05)
+        assert cancel_calls == [1]
+    finally:
+        cleanup()
