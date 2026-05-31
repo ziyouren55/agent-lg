@@ -34,7 +34,7 @@ from langgraph.prebuilt import ToolNode
 
 from agent_lg.config.settings import get_settings
 from agent_lg.context.prune import prune_for_llm
-from agent_lg.graphs._messages import ensure_user_terminal
+from agent_lg.graphs._messages import normalize_for_anthropic
 from agent_lg.graphs.reflection import make_reflect_node, should_reflect
 from agent_lg.graphs.state import ReactState
 from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
@@ -119,11 +119,15 @@ def _make_call_llm(
             tool_output_max_chars=tool_output_max_chars,
             protected_tools=protected_tools,
         )
-        # ensure_user_terminal 兼容 Anthropic 协议（要求 conversation 末尾
-        # 是 user message）。reflect 判 continue 后回 call_llm 时 state
-        # 末尾通常是 ToolMessage 或 AIMessage(with tool_calls)，归一对
-        # 这两种是 no-op；上面的断言已挡住"末尾 final AIMessage"非法形态。
-        normalized = ensure_user_terminal(pruned)
+        # normalize_for_anthropic 兼容 Anthropic 协议两条契约：
+        # 1. 孤儿 tool_calls（中断态留下的残缺尾巴）合成 fake ToolMessage 占位
+        # 2. 末尾不是 user-side message 时追加占位 HumanMessage
+        # reflect 判 continue 后回 call_llm 时 state 末尾通常是 ToolMessage 或
+        # AIMessage(with tool_calls)，对这两种契约 2 是 no-op；上面的断言已
+        # 挡住"末尾 final AIMessage"非法形态，但中断兜底（runtime 兜
+        # GraphRecursionError 后追加 ⚠️ AIMessage）会留下契约 1 违反，所以
+        # 这里 normalize 必须先扫一遍补孤儿。
+        normalized = normalize_for_anthropic(pruned)
         reply = await chat.ainvoke([SystemMessage(prompt_text), *normalized])
         result: dict[str, Any] = {"messages": [reply]}
         if stats.changed:
