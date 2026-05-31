@@ -1,13 +1,16 @@
 # tests/unit/cli/test_repl.py
 """REPL 行为测试。
 
-策略：用 _FakeApp + _FakeRenderer 替代真 graph 与渲染器；用一个 _ScriptedInputs
-fixture 把 PromptSession.prompt_async 替换成"按预设序列吐 lines"。
+策略：用 _FakeApp + _FakeRenderer 替代真 graph 与渲染器；用 _ScriptedInputSource
+fake 实现 InputSource Protocol，按预设序列吐 lines / 抛异常。
 不测 Rich 字符级渲染。
+
+sigint guard 自身行为已搬到 test_stdin_source.py，本文件不再覆盖。
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 from io import StringIO
 from typing import Any, AsyncIterator
@@ -16,9 +19,10 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from rich.console import Console
 
+from agent_lg.cli import repl as repl_mod
+from agent_lg.cli.input_source import InputSource
 from agent_lg.cli.repl import Repl
 from agent_lg.errors import ConfigError
-from agent_lg.cli import repl as repl_mod
 
 
 class _FakeRenderer:
@@ -77,11 +81,47 @@ class _StatefulFakeApp:
         self._messages.extend(new_msgs)
 
 
-def _make_repl(app: _FakeApp, renderer_factory: Any | None = None) -> tuple[Repl, StringIO]:
+class _ScriptedInputSource:
+    """fake InputSource：按预设序列吐 lines / 抛异常。
+
+    cancel_event 用 asyncio.Event 占位；测试如果要触发取消通过显式
+    `source.cancel_event.set()` 实现。
+    """
+
+    def __init__(self, seq: list[Any]) -> None:
+        self._seq = list(seq)
+        self._cancel_event = asyncio.Event()
+        self.closed = False
+
+    async def read_line(self) -> str:
+        if not self._seq:
+            raise EOFError()
+        v = self._seq.pop(0)
+        if isinstance(v, BaseException):
+            raise v
+        return v
+
+    @property
+    def cancel_event(self) -> asyncio.Event:
+        return self._cancel_event
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def _make_repl(
+    app: Any,
+    renderer_factory: Any | None = None,
+    source: InputSource | None = None,
+) -> tuple[Repl, StringIO]:
     out = StringIO()
     console = Console(file=out, force_terminal=False, no_color=True)
     factory = renderer_factory or (lambda: _FakeRenderer())
-    return Repl(app=app, console=console, renderer_factory=factory), out
+    src = source if source is not None else _ScriptedInputSource([])
+    return (
+        Repl(app=app, console=console, renderer_factory=factory, source=src),
+        out,
+    )
 
 
 def _install_fake_run_turn(
@@ -124,43 +164,28 @@ def _install_fake_run_turn(
 
 
 @pytest.fixture
-def scripted_input(monkeypatch: pytest.MonkeyPatch):
-    """把 PromptSession.prompt_async 替换成按预设序列吐 lines。
-    用法：scripted_input(["line1", "line2", EOFError()])
+def scripted_input():
+    """返回一个 builder：scripted_input([...]) -> _ScriptedInputSource。
 
-    注意：patch 的是 PromptSession.prompt_async 这个 unbound method。
-    fake 函数签名带 self，因为 prompt_async 是实例方法。
+    与旧版差异：旧版 patch PromptSession.prompt_async；新版直接返一个
+    InputSource 实例，调用方传给 _make_repl(app, source=source)。
     """
 
-    def install(seq: list[Any]) -> None:
-        it = iter(seq)
-
-        async def fake_prompt_async(self: Any, *args: Any, **kwargs: Any) -> Any:
-            try:
-                v = next(it)
-            except StopIteration as e:
-                raise EOFError() from e
-            if isinstance(v, BaseException):
-                raise v
-            return v
-
-        monkeypatch.setattr(
-            "prompt_toolkit.PromptSession.prompt_async",
-            fake_prompt_async,
-        )
+    def install(seq: list[Any]) -> _ScriptedInputSource:
+        return _ScriptedInputSource(seq)
 
     return install
 
 
 async def test_repl_exits_on_slash_exit(scripted_input: Any) -> None:
-    scripted_input(["/exit"])
-    repl, _ = _make_repl(_FakeApp())
+    source = scripted_input(["/exit"])
+    repl, _ = _make_repl(_FakeApp(), source=source)
     await repl.run()  # 应正常返回，不抛
 
 
 async def test_repl_exits_on_eof(scripted_input: Any) -> None:
-    scripted_input([EOFError()])
-    repl, out = _make_repl(_FakeApp())
+    source = scripted_input([EOFError()])
+    repl, out = _make_repl(_FakeApp(), source=source)
     await repl.run()
     assert "bye" in out.getvalue()
 
@@ -168,9 +193,9 @@ async def test_repl_exits_on_eof(scripted_input: Any) -> None:
 async def test_repl_skips_blank_lines(
     scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    scripted_input(["", "   ", "/exit"])
+    source = scripted_input(["", "   ", "/exit"])
     calls = _install_fake_run_turn(monkeypatch)
-    repl, _ = _make_repl(_FakeApp())
+    repl, _ = _make_repl(_FakeApp(), source=source)
     await repl.run()
     assert calls == []  # 空行不触发 run_turn
 
@@ -178,10 +203,14 @@ async def test_repl_skips_blank_lines(
 async def test_repl_runs_normal_turn(
     scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    scripted_input(["hello agent", "/exit"])
+    source = scripted_input(["hello agent", "/exit"])
     calls = _install_fake_run_turn(monkeypatch)
     fake_renderer = _FakeRenderer()
-    repl, _ = _make_repl(_FakeApp(), renderer_factory=lambda: fake_renderer)
+    repl, _ = _make_repl(
+        _FakeApp(),
+        renderer_factory=lambda: fake_renderer,
+        source=source,
+    )
     await repl.run()
     assert len(calls) == 1
     assert calls[0]["user_input"] == "hello agent"
@@ -191,9 +220,9 @@ async def test_repl_runs_normal_turn(
 async def test_repl_clear_starts_new_thread_id(
     scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    scripted_input(["hi", "/clear", "hi again", "/exit"])
+    source = scripted_input(["hi", "/clear", "hi again", "/exit"])
     calls = _install_fake_run_turn(monkeypatch)
-    repl, _ = _make_repl(_FakeApp())
+    repl, _ = _make_repl(_FakeApp(), source=source)
     await repl.run()
     assert len(calls) == 2
     assert calls[0]["thread_id"] != calls[1]["thread_id"]
@@ -202,7 +231,7 @@ async def test_repl_clear_starts_new_thread_id(
 
 
 async def test_repl_clear_creates_new_renderer_instance(scripted_input: Any) -> None:
-    scripted_input(["/clear", "/exit"])
+    source = scripted_input(["/clear", "/exit"])
     app = _FakeApp()
     instances: list[_FakeRenderer] = []
 
@@ -211,7 +240,7 @@ async def test_repl_clear_creates_new_renderer_instance(scripted_input: Any) -> 
         instances.append(r)
         return r
 
-    repl, _ = _make_repl(app, renderer_factory=factory)
+    repl, _ = _make_repl(app, renderer_factory=factory, source=source)
     await repl.run()
     # 1 个初始 + 1 个 /clear 后
     assert len(instances) == 2
@@ -221,12 +250,12 @@ async def test_repl_clear_creates_new_renderer_instance(scripted_input: Any) -> 
 async def test_repl_handles_agent_error_with_friendly_panel(
     scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    scripted_input(["hi", "/exit"])
+    source = scripted_input(["hi", "/exit"])
     _install_fake_run_turn(
         monkeypatch,
         raise_per_call=[ConfigError("env missing")],
     )
-    repl, out = _make_repl(_FakeApp())
+    repl, out = _make_repl(_FakeApp(), source=source)
     await repl.run()
     text = out.getvalue()
     assert "ConfigError" in text or "env missing" in text
@@ -242,9 +271,9 @@ async def test_repl_cancelled_error_during_turn_cancels_and_returns_to_prompt(
     """
     import asyncio as _asyncio
 
-    scripted_input(["q1", "/exit"])
+    source = scripted_input(["q1", "/exit"])
     app = _FakeApp()
-    repl, out = _make_repl(app)
+    repl, out = _make_repl(app, source=source)
 
     call_count = {"n": 0}
 
@@ -267,8 +296,8 @@ async def test_repl_idle_first_ctrl_c_does_not_exit(
 
     防误触：单次手抖 Ctrl+C 不应让用户丢掉 REPL 会话与跨轮记忆。
     """
-    scripted_input([KeyboardInterrupt(), "/exit"])
-    repl, out = _make_repl(_FakeApp())
+    source = scripted_input([KeyboardInterrupt(), "/exit"])
+    repl, out = _make_repl(_FakeApp(), source=source)
     await repl.run()  # 不应抛 SystemExit
     text = out.getvalue()
     assert "再按一次" in text
@@ -278,8 +307,8 @@ async def test_repl_idle_double_ctrl_c_within_window_exits(
     scripted_input: Any,
 ) -> None:
     """空闲提示符 1 秒内连按两次 Ctrl+C：退出。"""
-    scripted_input([KeyboardInterrupt(), KeyboardInterrupt()])
-    repl, out = _make_repl(_FakeApp())
+    source = scripted_input([KeyboardInterrupt(), KeyboardInterrupt()])
+    repl, out = _make_repl(_FakeApp(), source=source)
     with pytest.raises(SystemExit):
         await repl.run()
     assert "bye" in out.getvalue()
@@ -287,8 +316,6 @@ async def test_repl_idle_double_ctrl_c_within_window_exits(
 
 async def test_repl_idle_double_ctrl_c_outside_window_does_not_exit() -> None:
     """空闲提示符两次 Ctrl+C 间隔超过窗口：仍只提示，不退出。"""
-    from agent_lg.cli import repl as repl_mod
-
     repl, _ = _make_repl(_FakeApp())
     repl._handle_idle_interrupt()
     repl._last_interrupt_at = time.monotonic() - (
@@ -354,101 +381,8 @@ async def test_repl_cancel_noop_when_last_is_not_ai_with_tool_calls() -> None:
     assert fake_app.update_calls == []
 
 
-def test_install_sigint_guard_windows_stub_warns(monkeypatch):
-    """Windows 平台走 stub，打 RuntimeWarning 且返回 no-op (reinstall, cleanup)。"""
-    import warnings
-    from agent_lg.cli.repl import _install_sigint_guard
-
-    monkeypatch.setattr("sys.platform", "win32")
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        reinstall, cleanup = _install_sigint_guard(
-            loop=None,  # stub 不用
-            request_cancel=lambda: None,
-            has_current_turn=lambda: False,
-        )
-
-    assert any(
-        issubclass(w.category, RuntimeWarning) and "REPL" in str(w.message)
-        for w in caught
-    ), f"expected RuntimeWarning about REPL, got: {[str(w.message) for w in caught]}"
-
-    # 调用应不抛
-    reinstall()
-    cleanup()
-
-
-async def test_repl_run_installs_and_cleans_up_sigint_guard(
-    monkeypatch: pytest.MonkeyPatch, scripted_input: Any,
-) -> None:
-    """Repl.run() 应装哨兵、退出时 cleanup。
-
-    模拟 /exit 路径——读到 "/exit" 后正常返回，cleanup 必被调一次。
-    """
-    from agent_lg.cli import repl as repl_module
-
-    install_calls: list[str] = []
-    reinstall_calls: list[str] = []
-    cleanup_calls: list[str] = []
-
-    def fake_install(loop: Any, request_cancel: Any, has_current_turn: Any) -> Any:
-        install_calls.append("called")
-
-        def reinstall() -> None:
-            reinstall_calls.append("called")
-
-        def cleanup() -> None:
-            cleanup_calls.append("called")
-
-        return reinstall, cleanup
-
-    monkeypatch.setattr(repl_module, "_install_sigint_guard", fake_install)
-    scripted_input(["/exit"])
-
-    repl, _ = _make_repl(_FakeApp())
-    await repl.run()
-
-    assert install_calls == ["called"], "guard should be installed exactly once"
-    assert cleanup_calls == ["called"], "cleanup should run on normal exit"
-
-
-async def test_repl_run_reinstalls_after_each_prompt(
-    monkeypatch: pytest.MonkeyPatch, scripted_input: Any,
-) -> None:
-    """每次 prompt_async 退出（含 KeyboardInterrupt 与正常返回）后都应 reinstall。
-
-    脚本：先一次 KeyboardInterrupt（空闲 Ctrl+C，会被 _handle_idle_interrupt 消化），
-    再 "/exit" 正常返回。两次 prompt 退出 → 两次 reinstall。
-    """
-    from agent_lg.cli import repl as repl_module
-
-    reinstall_calls: list[str] = []
-
-    def fake_install(loop: Any, request_cancel: Any, has_current_turn: Any) -> Any:
-        def reinstall() -> None:
-            reinstall_calls.append("called")
-
-        def cleanup() -> None:
-            pass
-
-        return reinstall, cleanup
-
-    monkeypatch.setattr(repl_module, "_install_sigint_guard", fake_install)
-    scripted_input([KeyboardInterrupt(), "/exit"])
-
-    repl, _ = _make_repl(_FakeApp())
-    await repl.run()
-
-    assert len(reinstall_calls) == 2, (
-        f"expected 2 reinstalls (after idle KI + after /exit prompt), "
-        f"got {len(reinstall_calls)}"
-    )
-
-
 async def test_request_cancel_cancels_both_token_and_task() -> None:
     """_request_cancel 同时 cancel token 和 task。"""
-    import asyncio
     import contextlib
 
     from agent_lg.runtime import CancellationToken
@@ -483,9 +417,9 @@ async def test_repl_creates_fresh_token_each_turn(
     scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """REPL 主循环每轮创建新 token，不复用上一轮的。"""
-    scripted_input(["a", "b", "/exit"])
+    source = scripted_input(["a", "b", "/exit"])
     calls = _install_fake_run_turn(monkeypatch)
-    repl, _ = _make_repl(_FakeApp())
+    repl, _ = _make_repl(_FakeApp(), source=source)
     await repl.run()
     assert len(calls) == 2
     t0 = calls[0]["token"]
@@ -499,52 +433,62 @@ async def test_repl_clears_token_after_turn(
     scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """一轮跑完后，repl._current_token 清成 None（与 _current_turn_task 同步）。"""
-    scripted_input(["hi", "/exit"])
+    source = scripted_input(["hi", "/exit"])
     _install_fake_run_turn(monkeypatch)
-    repl, _ = _make_repl(_FakeApp())
+    repl, _ = _make_repl(_FakeApp(), source=source)
     await repl.run()
     assert repl._current_token is None
     assert repl._current_turn_task is None
 
 
-async def test_sigint_during_turn_calls_request_cancel(
+async def test_cancel_event_triggers_request_cancel_during_turn(
     scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """模拟 SIGINT handler 路径：sigint guard 收到信号 → 调 request_cancel。
+    """模拟前端 set cancel_event：REPL 主循环监听到后调 _request_cancel。"""
+    source = scripted_input(["q1", "/exit"])
 
-    这里不真发信号，而是验证 _install_sigint_guard_unix 装出的 handler
-    在 has_current_turn=True 时，会经事件循环调到 _request_cancel。
-
-    依赖：_install_sigint_guard_unix 改成接 (loop, request_cancel,
-    has_current_turn) 三参数。
-    """
-    import asyncio
-
-    from agent_lg.cli.repl import _install_sigint_guard_unix
-
-    loop = asyncio.get_running_loop()
     cancel_calls: list[int] = []
 
-    def request_cancel() -> None:
+    async def fake_run_turn(prompt: str, token: Any = None) -> None:
+        # 等被外部取消
+        await asyncio.sleep(10)
+
+    repl, out = _make_repl(_FakeApp(), source=source)
+    monkeypatch.setattr(repl, "_run_turn", fake_run_turn)
+
+    original_request_cancel = repl._request_cancel
+
+    def tracked_request_cancel() -> None:
         cancel_calls.append(1)
+        original_request_cancel()
 
-    has_turn = True
+    monkeypatch.setattr(repl, "_request_cancel", tracked_request_cancel)
 
-    reinstall, cleanup = _install_sigint_guard_unix(
-        loop,
-        request_cancel=request_cancel,
-        has_current_turn=lambda: has_turn,
-    )
-    try:
-        # 模拟 signal.signal 已装好，直接调 handler 路径——
-        # 但 handler 是闭包内函数，没有公开访问。改用真实信号路径：
-        # 通过 os.kill 给自己进程发 SIGINT，让 handler 触发。
-        import os
-        import signal as _signal
-
-        os.kill(os.getpid(), _signal.SIGINT)
-        # 给事件循环一拍把 call_soon_threadsafe 排到的回调跑了
+    # 起一个 task 在 50ms 后 set cancel_event
+    async def fire_cancel() -> None:
         await asyncio.sleep(0.05)
-        assert cancel_calls == [1]
-    finally:
-        cleanup()
+        source.cancel_event.set()
+
+    asyncio.create_task(fire_cancel())
+    await repl.run()
+
+    assert cancel_calls, "cancel_event set 后应触发 _request_cancel"
+    assert "任务已取消" in out.getvalue()
+
+
+async def test_repl_clears_cancel_event_each_turn(
+    scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """每轮开始前 source.cancel_event.clear()，避免上一轮残留触发本轮取消。"""
+    source = scripted_input(["a", "b", "/exit"])
+
+    # 预先 set，让"上一轮残留"成立
+    source.cancel_event.set()
+
+    calls = _install_fake_run_turn(monkeypatch)
+    repl, _ = _make_repl(_FakeApp(), source=source)
+    await repl.run()
+
+    assert len(calls) == 2
+    # cancel_event 在每轮 run_turn 完成时已被 clear；最后一轮跑完应是清状态
+    assert not source.cancel_event.is_set()
