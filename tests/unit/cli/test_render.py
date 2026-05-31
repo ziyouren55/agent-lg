@@ -98,25 +98,29 @@ def test_render_recursion_limit_emits_red_panel() -> None:
     """runtime 兜住 GraphRecursionError 后 yield on_recursion_limit 合成事件，
     render 应画一条红色 ⚠️ Panel；step 跟着自增。"""
     r = _make_renderer()
-    msg = AIMessage(content="⚠️ 已达最大推理步数（10 步），本轮中止。")
+    content = "⚠️ 已达最大推理步数（10 步），本轮中止。"
     panels = r._dispatch({
         "event": "on_recursion_limit",
-        "data": {"message": msg},
+        "data": {"content": content},
     })
     assert len(panels) == 1
     assert isinstance(panels[0], Panel)
     assert "已中止" in str(panels[0].title)
     assert panels[0].border_style == "red"
     assert r.step == 1
+    assert isinstance(panels[0].renderable, Markdown)
+    assert "已达最大推理步数" in panels[0].renderable.markup
 
 
-def test_render_recursion_limit_handles_missing_message() -> None:
-    """防御性：data.message 缺失时不崩，画一条 generic 红色 panel。"""
+def test_render_recursion_limit_handles_missing_content() -> None:
+    """防御性：data.content 缺失时不崩，画一条 generic 红色 panel。"""
     r = _make_renderer()
     panels = r._dispatch({"event": "on_recursion_limit", "data": {}})
     assert len(panels) == 1
     assert isinstance(panels[0], Panel)
     assert panels[0].border_style == "red"
+    assert isinstance(panels[0].renderable, Markdown)
+    assert "本轮中止" in panels[0].renderable.markup
 
 
 async def test_render_consumes_async_event_stream() -> None:

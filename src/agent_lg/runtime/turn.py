@@ -14,8 +14,9 @@
 详见 mydocs/specs/2026-05-31-runtime-design.md § 未来扩展。
 
 2026-05-31 起：注入 recursion_limit（来自 settings）；接 GraphRecursionError
-写友好 AIMessage 回 state（仅在有 thread_id 时）。
-设计见 mydocs/specs/2026-05-31-prune-context-design.md。
+往 transcript 追加补偿 Parts（孤儿 ToolResult + AssistantText + StepFinish）
+回 state（仅在有 thread_id 时）。
+设计见 mydocs/specs/2026-05-31-message-stream-layering-design.md §5.2。
 """
 
 from __future__ import annotations
@@ -64,8 +65,8 @@ async def run_turn(
 
     Args:
         app: 已编译的 graph（来自 build_react_graph 等工厂）。
-        user_input: 用户原始输入字符串。runtime 内部会包成 HumanMessage
-            放进初始 state。
+        user_input: 用户原始输入字符串。runtime 内部会包成 UserText Part
+            放进初始 transcript。
         thread_id: 可选 LangGraph thread 标识。REPL 模式传 UUID 维持跨轮
             checkpointer 状态；oneshot 模式不传（无状态）。
         token: 可选取消把柄。caller 持有它以便 cancel 当前 turn。
