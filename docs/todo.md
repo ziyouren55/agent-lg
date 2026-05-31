@@ -22,7 +22,7 @@
   - answer panel 套 `rich.markdown.Markdown` 渲染 Markdown + pygments 代码块高亮
 - [x] **runtime 上提**：已落 `agent_lg.runtime.run_turn`，CLI oneshot / REPL 都改用它；CLI 测改 mock run_turn。详见 changelog 2026-05-31。
 - [ ] **`InputSource` Protocol**：把 stdin 与未来 Web/TUI 输入抽象掉
-- [ ] **取消机制最终方案**：抽 `CancellationToken`；CLI SIGINT 触发它，未来 Web/TUI 用别的事件源；落实节点级 cancel（`langgraph interrupt` vs. `asyncio.Event` 的最终选择）
+- [x] **取消机制最终方案**：已落 `agent_lg.runtime.cancellation.CancellationToken`（薄包装 `asyncio.Event`） + sentinel 兜底 + ContextVar 传递；REPL `_request_cancel` 集中点同时 cancel token + task；SIGINT handler 经 `_request_cancel` 派发。详见 changelog 2026-05-31 第二条。Subagent 级联取消（token 树）留待 Phase 2B。
 
 ## Phase 2A 准备 —— Reflection 节点设计
 

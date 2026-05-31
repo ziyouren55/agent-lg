@@ -1,5 +1,22 @@
 # 变更记录
 
+## 2026-05-31 — Phase 1.5: 取消机制基础（CancellationToken）
+
+加显式 `CancellationToken` 抽象，作为 Phase 2B Subagent 与未来 Web/TUI 前端的取消机制基础。这一步**不改变任何现有用户行为**：现有 SIGINT → task.cancel → `[CANCELLED]` ToolMessage 路径完整保留；新机制把"cancel 要做的事"集中到 `Repl._request_cancel`，由它同时 cancel token + task。
+
+- 新增 `agent_lg.runtime.cancellation`：`CancellationToken`（薄包装 `asyncio.Event`，cancel 不可逆）+ `_SentinelToken` 兜底（永不 cancel 的 dummy） + `_current_token` ContextVar + `current_token()` 函数 + `_set_current_token` 内部 setter。
+- `agent_lg.runtime` 包级 re-export `CancellationToken` / `current_token`。
+- `runtime.run_turn` 加可选关键字参数 `token: CancellationToken | None = None`。每轮显式 set ContextVar（None 时 set sentinel），保证同一 asyncio task 内连续跑多轮不会让上一轮 token 泄漏到下一轮——施工期发现这条边界 case，spec § 「ContextVar 不显式 reset」原文不再准确，改成"每轮显式 set"。
+- `Repl.__init__` 加 `_current_token: CancellationToken | None = None`；`run` 主循环每轮新建/清空 token（与 `_current_turn_task` 同节奏）；`_run_turn(prompt, token)` 接 token 透传；新增 `_request_cancel` 集中点（同时 cancel token 与 task，空闲态幂等）。
+- `_install_sigint_guard` / `_install_sigint_guard_unix` 接口从 `(loop, get_current_task)` 换成 `(loop, request_cancel, has_current_turn)`。handler 闭包变薄——所有"取消要做的事"集中在 `Repl._request_cancel`，Phase 2B 加 subagent 级联取消时只动那里。
+- 6 个内置工具一行不改（read_file / write_file / glob_search / web_search / run_shell / task_write 都是单 await 形态，task.cancel 已覆盖）；oneshot.py 一行不改（无外部 cancel 需求，工具拿到 sentinel）。
+- 测试：`tests/unit/runtime/test_cancellation.py` 8 case；`tests/unit/runtime/test_turn.py` +4 case（ContextVar 透传 / sentinel 兜底 / 协作式取消端到端 / 不串味）；`tests/unit/cli/test_repl.py` +5 case（`_request_cancel` 集中点 / 空闲 noop / 每轮新 token / token 清理 / SIGINT → request_cancel 路径）+ 3 case 适配新 sigint guard 接口。`uv run pytest tests/unit -q` → 177 passed。
+- 作用域：单 token / 单 turn。Subagent 级联取消（token 树）留待 Phase 2B 起 subagent spec 时一并设计。
+- 涉及文件：
+  - 新增：`src/agent_lg/runtime/cancellation.py`、`tests/unit/runtime/test_cancellation.py`
+  - 修改：`src/agent_lg/runtime/__init__.py`、`src/agent_lg/runtime/turn.py`、`src/agent_lg/cli/repl.py`、`tests/unit/runtime/test_turn.py`、`tests/unit/cli/test_repl.py`
+- 设计文档：`mydocs/specs/2026-05-31-cancellation-design.md`、`mydocs/plans/2026-05-31-cancellation-plan.md`（本地不追踪）。
+
 ## 2026-05-31 — Phase 1.5: runtime 上提
 
 把"跑一轮 graph"的核心逻辑从 CLI 收回 `agent_lg.runtime`，让 CLI 只做渲染，为后续 TUI / Web 化奠基。
