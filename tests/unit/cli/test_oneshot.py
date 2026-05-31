@@ -1,5 +1,8 @@
-"""oneshot 流程测试：用 FakeApp 替代真 graph + FakeRenderer 替代 PanelRenderer，
-验证流程串联正确、异常自然冒泡。
+"""oneshot 流程测试：mock run_turn 替代真 graph runtime + FakeRenderer 替代
+PanelRenderer，验证流程串联正确、异常自然冒泡。
+
+策略：spec 决策 #5——CLI 测不再走 graph runtime 协议（astream_events），
+只 mock 上游的 run_turn，断言 oneshot 把它接进 renderer + 处理异常的方式正确。
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ from agent_lg.errors import ConfigError
 
 
 class _FakeRenderer:
-    """记录 render() 是否被调以及消费了多少事件。"""
+    """记录 render() 是否被调以及消费了多少事件 / finalize 调用次数。"""
 
     def __init__(self) -> None:
         self.consumed: list[dict] = []
@@ -28,38 +31,54 @@ class _FakeRenderer:
         self.finalize_calls += 1
 
 
-class _FakeApp:
-    def __init__(self, events: list[dict] | None = None, *, raise_exc: Exception | None = None) -> None:
-        self._events = events or []
-        self._raise = raise_exc
+def _make_fake_run_turn(
+    events: list[dict] | None = None,
+    *,
+    raise_exc: Exception | None = None,
+) -> tuple:
+    """造一个假的 run_turn + 暴露 calls 列表。
 
-    def astream_events(self, inputs: dict, *, version: str = "v2") -> AsyncIterator[dict]:
-        events = self._events
-        raise_exc = self._raise
+    - events: 要 yield 的事件序列；None / [] 时不 yield 直接结束
+    - raise_exc: 设了就在 yield 前 raise（模拟 graph / LLM 抛错）
+    """
+    calls: list[dict] = []
+    seq = events or []
 
-        async def gen() -> AsyncIterator[dict]:
-            if raise_exc:
-                raise raise_exc
-            for ev in events:
-                yield ev
+    async def fake_run_turn(app, user_input, *, thread_id=None):
+        calls.append({"app": app, "user_input": user_input, "thread_id": thread_id})
+        if raise_exc is not None:
+            raise raise_exc
+        for ev in seq:
+            yield ev
 
-        return gen()
+    return fake_run_turn, calls
 
 
 async def test_oneshot_runs_to_completion(monkeypatch: pytest.MonkeyPatch) -> None:
-    fake_app = _FakeApp(events=[{"event": "on_chat_model_end", "data": {"output": None}}])
+    """正常路径：run_turn 正确接收 prompt + thread_id=None；事件流落到 renderer；finalize 被调。"""
+    sentinel_app = object()
     fake_renderer = _FakeRenderer()
-    monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", lambda: fake_app)
+    fake_run_turn, calls = _make_fake_run_turn(
+        events=[{"event": "on_chat_model_end", "data": {"output": None}}]
+    )
+
+    monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", lambda: sentinel_app)
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_renderer", lambda console, debug: fake_renderer)
     monkeypatch.setattr(oneshot_mod, "load_dotenv", lambda: None)
+    monkeypatch.setattr(oneshot_mod, "run_turn", fake_run_turn)
 
     await oneshot_mod.run_oneshot(Namespace(prompt="hello", debug=False))
 
+    assert len(calls) == 1
+    assert calls[0]["app"] is sentinel_app
+    assert calls[0]["user_input"] == "hello"
+    assert calls[0]["thread_id"] is None
     assert len(fake_renderer.consumed) == 1
+    assert fake_renderer.finalize_calls == 1
 
 
-async def test_oneshot_propagates_agent_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """决策 #12：单次模式不 catch 任何异常。ConfigError 必须冒泡。"""
+async def test_oneshot_propagates_agent_error_from_app_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """决策 #12：app 组装阶段抛 ConfigError 必须冒泡（env 缺 key 等）。"""
 
     def _boom() -> NoReturn:
         raise ConfigError("missing LLM_API_KEY")
@@ -69,3 +88,23 @@ async def test_oneshot_propagates_agent_error(monkeypatch: pytest.MonkeyPatch) -
 
     with pytest.raises(ConfigError, match="missing LLM_API_KEY"):
         await oneshot_mod.run_oneshot(Namespace(prompt="hello", debug=False))
+
+
+async def test_oneshot_propagates_error_from_run_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """决策 #12：runtime 抛异常也必须冒泡，不被 oneshot 吃掉。
+
+    同时 finalize 仍要被调（try/finally 保证收尾）。
+    """
+    sentinel_app = object()
+    fake_renderer = _FakeRenderer()
+    fake_run_turn, _ = _make_fake_run_turn(raise_exc=ConfigError("LLM rejected"))
+
+    monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", lambda: sentinel_app)
+    monkeypatch.setattr(oneshot_mod, "_build_oneshot_renderer", lambda console, debug: fake_renderer)
+    monkeypatch.setattr(oneshot_mod, "load_dotenv", lambda: None)
+    monkeypatch.setattr(oneshot_mod, "run_turn", fake_run_turn)
+
+    with pytest.raises(ConfigError, match="LLM rejected"):
+        await oneshot_mod.run_oneshot(Namespace(prompt="hello", debug=False))
+
+    assert fake_renderer.finalize_calls == 1

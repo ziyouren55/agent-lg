@@ -5,11 +5,11 @@ from __future__ import annotations
 import argparse
 
 from dotenv import load_dotenv
-from langchain_core.messages import HumanMessage
 from langgraph.graph.state import CompiledStateGraph
 from rich.console import Console
 
 from agent_lg.cli.render import PanelRenderer, Renderer
+from agent_lg.runtime import run_turn
 from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
 from agent_lg.tools import BUILTIN_TOOLS
@@ -37,12 +37,7 @@ async def run_oneshot(args: argparse.Namespace) -> None:
     console = Console()
     app = _build_oneshot_app()
     renderer = _build_oneshot_renderer(console, debug=args.debug)
-    inputs = {
-        "messages": [HumanMessage(content=args.prompt)],
-        "reflection_count": 0,
-        "reflection_events": [],
-    }
     try:
-        await renderer.render(app.astream_events(inputs, version="v2"))
+        await renderer.render(run_turn(app, args.prompt))
     finally:
         await renderer.finalize()
