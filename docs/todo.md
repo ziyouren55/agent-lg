@@ -2,29 +2,13 @@
 
 > 进行中的任务。完成的条目移到 `changelog.md`。
 
-## 当前 —— 消息流分层 + Part 化（走向 A，根治"到处打补丁"）
+## 当前 —— Compact / 摘要式上下文压缩
 
-prune-context 主线收尾时暴露的更深问题：`state["messages"]` 同时承担"Anthropic 协议层 / LangGraph 节点 IPC / 用户可见日志"三种角色，三者不变量打架——任何中断（GraphRecursionError、未来 Ctrl-C、工具异常未捕获）都会留下违反协议契约 1（孤儿 tool_calls）的尾巴；reflect 节点合法 return 的末尾 AIMessage 违反契约 2（必须 user-side 收尾）。当前 `normalize_for_anthropic` 是 hotfix（合成 fake ToolMessage 占位），但每加一个新中断路径都得记得过 normalizer，长期看是补丁堆。
+消息流分层已落地（2026-06-01，feat/transcript-layering 15 commits），transcript 层稳定 + Part 类型集稳定 + derive 函数测试覆盖到位。compact 是它的天然下一步：transcript 层把更早的多轮对话摘要成一条 `compaction` Part 替换原始 messages，protocol view 派生时只看摘要。在 prune（机械裁剪）之上做"语义压缩"，对应 Claude Code `/compact` 命令的能力。
 
-**根治方向**（参考 opencode SessionLegacy / ModelMessage 双体系）：消息流分两层——transcript（事实记录，append-only，包含完整 Part 类型如 text / tool_call / tool_result / step_start / step_finish / reasoning / patch / compaction）+ protocol view（按消费者派生的视图，调 LLM 前从 transcript 单向 derive 出符合协议的形态）。runtime 层只动 transcript，所有"协议层归一"自然内置在 derive 函数里。
-
-- [ ] 写 `mydocs/specs/<日期>-message-stream-layering-design.md`：
-  - 2 层切分边界（transcript 层 vs. protocol view 派生），单向 derive 不双向同步
-  - Part 类型集合（先列必须 12 类，YAGNI 砍冗余）
-  - 中断处理 3 层（流清理 / transform 防护 / compaction 重放），每层职责
-  - prune 怎么从 _make_call_llm 内联挪到 derive 函数里
-  - 渐进迁移路径：state["messages"] 先保留作为兼容层，新代码走 transcript，旧代码逐步切换
-  - 与 reflect 节点 `trace_events` 隔离 backlog 条的关系（同一类问题——观察通道与协议通道分层）
-- [ ] 写施工 plan，按子任务拆（estimated 7-10 天）
-- [ ] 实施 + 测试 + 拆掉 hotfix B normalizer
-
-## 下一步 —— Compact / 摘要式上下文压缩
-
-消息流分层落地后，compact 是它的天然下一步：transcript 层把更早的多轮对话摘要成一条 `compaction` Part 替换原始 messages，protocol view 派生时只看摘要。在 prune（机械裁剪）之上做"语义压缩"，对应 Claude Code `/compact` 命令的能力。
-
-- [ ] 等消息流分层落地后再设计——前置依赖：transcript 层稳定 + Part 类型集稳定 + derive 函数测试覆盖
-- [ ] 候选触发条件：用户 `/compact` 显式调；或 token 估算超阈值自动触发（先做手动版，自动版等用例）
-- [ ] 摘要 LLM 选型（与主 agent 同模型 vs. 单独 cheap 模型）
+- [ ] 写 `mydocs/specs/<日期>-compact-design.md`：触发条件（用户 `/compact` 显式调；或 token 估算超阈值自动触发——先做手动版，自动版等用例）；摘要 LLM 选型（与主 agent 同模型 vs. 单独 cheap 模型）；新增 `Compaction` Part 类型 + derive_for_llm 怎么处理它（替换被摘要的 turn 还是夹在尾部）；与 prune 的关系（prune 是机械字节裁剪，compact 是 LLM 语义压缩，两者可叠加）
+- [ ] 写施工 plan 按子任务拆
+- [ ] 实施 + 测试
 
 ## 后续 —— Phase 2B 准备：Subagent / Task 委派
 
@@ -57,6 +41,7 @@ prune-context 主线收尾时暴露的更深问题：`state["messages"]` 同时�
 - [x] 递归限制兜底 + reflection 联动 —— 已落实 `policy._near_recursion_limit`（step ≥20 触发），后被 prune-context 主线砍除（与 prune 重复了）
 - [x] **reflection 节点协议污染 / 解析鲁棒性 bug**（最小修复，2026-05-31）：schema 收窄 inject_hint + policy 砍 finishing_* + node 删 inject_hint 分支 + react.py call_llm 入口断言 + route_after_reflect 无条件 END。详见 `mydocs/specs/2026-05-31-reflection-minimal-fix-design.md` 与 changelog 2026-05-31
 - [x] **prune-context 上下文裁剪**（2026-05-31，feat/prune-context 分支）：`prune_for_llm` 纯函数 + state.prune_events + settings 4 字段 + runtime recursion_limit 注入 + render `📦 上下文裁剪` 面板。同期两个 hotfix（render 漏 on_recursion_limit + msgpack 警告 / 孤儿 tool_calls normalizer）。详见 changelog 2026-05-31 Phase 2A 收尾包条目
+- [x] **消息流分层 + Part 化**（2026-06-01，feat/transcript-layering 分支，15 commits）：`state["messages"]` 拆成 transcript（list[Part]，append-only 事实流）+ protocol view（`derive_for_llm` 单向投影）。删除 `state.messages` / `_messages.py` / hotfix B 的 `normalize_for_anthropic`——所有"协议层归一"内置在 derive 里。同步迁移：call_llm / tools 节点 / reflect / runtime / REPL Ctrl+C 取消 / GraphRecursionError 补偿全部走 transcript 写。详见 changelog 2026-06-01 条目
 
 ## Backlog
 
