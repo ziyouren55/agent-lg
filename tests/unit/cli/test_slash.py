@@ -19,6 +19,13 @@ class _DummyRenderer:
     pass
 
 
+class _DebugRenderer:
+    """用于 /debug 命令测试的 stub renderer。"""
+
+    def __init__(self) -> None:
+        self.debug = False
+
+
 class _StubRepl:
     def __init__(self) -> None:
         self.out = StringIO()
@@ -65,3 +72,68 @@ def test_dispatch_slash_with_only_whitespace_does_not_crash() -> None:
     result = dispatch("/   ", repl)
     assert result is False
     assert "未知命令" in repl.out.getvalue()
+
+
+def test_dispatch_passes_args_to_command() -> None:
+    """新签名：cmd(repl, args) —— args 是 / 后第二个 token 起的 list。"""
+    from agent_lg.cli import slash
+
+    captured: list[list[str]] = []
+
+    @slash._register("_test_args", "测试用：捕获 args")
+    def _cmd(repl, args: list[str]) -> bool:
+        captured.append(args)
+        return False
+
+    try:
+        repl = _StubRepl()
+        slash.dispatch("/_test_args foo bar baz", repl)
+        assert captured == [["foo", "bar", "baz"]]
+
+        slash.dispatch("/_test_args", repl)
+        assert captured[-1] == []
+    finally:
+        slash._COMMANDS.pop("_test_args", None)
+        slash._HELP_TEXT.pop("_test_args", None)
+
+
+def test_dispatch_debug_on_sets_renderer_debug_true() -> None:
+    repl = _StubRepl()
+    repl.renderer = _DebugRenderer()
+    repl.renderer.debug = False
+    dispatch("/debug on", repl)
+    assert repl.renderer.debug is True
+
+
+def test_dispatch_debug_off_sets_renderer_debug_false() -> None:
+    repl = _StubRepl()
+    repl.renderer = _DebugRenderer()
+    repl.renderer.debug = True
+    dispatch("/debug off", repl)
+    assert repl.renderer.debug is False
+
+
+def test_dispatch_debug_no_arg_toggles() -> None:
+    repl = _StubRepl()
+    repl.renderer = _DebugRenderer()
+    repl.renderer.debug = False
+    dispatch("/debug", repl)
+    assert repl.renderer.debug is True
+    dispatch("/debug", repl)
+    assert repl.renderer.debug is False
+
+
+def test_dispatch_debug_invalid_arg_keeps_state_and_warns() -> None:
+    repl = _StubRepl()
+    repl.renderer = _DebugRenderer()
+    repl.renderer.debug = False
+    dispatch("/debug bogus", repl)
+    assert repl.renderer.debug is False  # 不变
+    assert "无效" in repl.out.getvalue() or "invalid" in repl.out.getvalue().lower()
+
+
+def test_dispatch_debug_renderer_without_debug_attr_does_not_crash() -> None:
+    """非 PanelRenderer（hypothetical Web renderer 未来无 debug 字段）也不该挂。"""
+    repl = _StubRepl()
+    # _DummyRenderer 没有 debug 属性
+    dispatch("/debug on", repl)  # 不应抛
