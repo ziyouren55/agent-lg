@@ -21,6 +21,7 @@ from typing import Any, AsyncIterator
 from langgraph.graph.state import CompiledStateGraph
 
 from agent_lg.graphs.state import initial_react_state
+from agent_lg.runtime.cancellation import CancellationToken, _set_current_token
 
 
 async def run_turn(
@@ -28,6 +29,7 @@ async def run_turn(
     user_input: str,
     *,
     thread_id: str | None = None,
+    token: CancellationToken | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """跑一轮 agent，吐 LangGraph astream_events v2 的事件流。
 
@@ -37,6 +39,9 @@ async def run_turn(
             放进初始 state。
         thread_id: 可选 LangGraph thread 标识。REPL 模式传 UUID 维持跨轮
             checkpointer 状态；oneshot 模式不传（无状态）。
+        token: 可选取消把柄。caller 持有它以便 cancel 当前 turn。
+            None 时 runtime 不 set ContextVar，工具拿到的是 sentinel
+            （永不 cancel）——oneshot 模式走这条路。
 
     Yields:
         astream_events v2 的事件 dict（on_chat_model_end / on_tool_end /
@@ -45,7 +50,12 @@ async def run_turn(
     异常处理：runtime **不 catch 任何异常**。底层 graph / LLM / 工具抛
     什么就抛什么，由调用方按场景决策——oneshot 让其冒泡到 main 走非零
     退出码（决策 #12），REPL 自己 try/except 渲染错误面板。
+
+    ContextVar 不显式 reset：set 是 task-local 的，task 结束自动作废。
+    下一轮 turn 走新 task、新 set，不会串味。
     """
+    if token is not None:
+        _set_current_token(token)
     inputs = initial_react_state(user_input)
     config: dict[str, Any] | None = None
     if thread_id is not None:

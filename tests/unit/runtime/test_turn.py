@@ -7,11 +7,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from langchain_core.messages import HumanMessage
 
-from agent_lg.runtime import run_turn
+from agent_lg.runtime import CancellationToken, current_token, run_turn
 
 
 class _FakeApp:
@@ -67,3 +68,115 @@ async def test_run_turn_no_thread_id_passes_none_config() -> None:
     app = _FakeApp(events=[])
     [ev async for ev in run_turn(app, "hi")]  # type: ignore[arg-type]
     assert app.received_config is None
+
+
+class _CapturingApp:
+    """astream_events 调用时从 ContextVar 读 current_token() 并记录下来。"""
+
+    def __init__(self) -> None:
+        self.captured_token: Any = None
+        self.captured_cancelled_before: bool | None = None
+        self.captured_cancelled_after: bool | None = None
+
+    def astream_events(
+        self,
+        inputs: dict[str, Any],
+        *,
+        config: dict[str, Any] | None = None,
+        version: str = "v2",
+    ):
+        self.captured_token = current_token()
+        self.captured_cancelled_before = current_token().cancelled
+        # 试着 cancel 一下:如果是真 token 应翻 True,sentinel 不动
+        current_token().cancel()
+        self.captured_cancelled_after = current_token().cancelled
+
+        async def gen():
+            if False:
+                yield  # type: ignore[unreachable]
+
+        return gen()
+
+
+async def test_run_turn_sets_context_var_when_token_provided() -> None:
+    """工具节点内 current_token() 拿到的应该是传进来的那个 token。"""
+    app = _CapturingApp()
+    token = CancellationToken()
+    [ev async for ev in run_turn(app, "hi", token=token)]  # type: ignore[arg-type]
+    assert app.captured_token is token
+
+
+async def test_run_turn_no_token_leaves_sentinel() -> None:
+    """不传 token 时,工具拿到的是 sentinel:cancel 后 cancelled 仍 False。"""
+    app = _CapturingApp()
+    [ev async for ev in run_turn(app, "hi")]  # type: ignore[arg-type]
+    assert app.captured_cancelled_before is False
+    assert app.captured_cancelled_after is False  # sentinel 不动
+
+
+async def test_run_turn_cooperative_cancellation_via_token() -> None:
+    """端到端:token.cancel() 后协作式工具立刻看见。
+
+    用 fake app 模拟"工具循环 + 每轮 check token",验证 ContextVar
+    从 run_turn 透到工具体内的全链路。
+    """
+    iterations: list[int] = []
+
+    class _LoopingApp:
+        def astream_events(
+            self,
+            inputs: dict[str, Any],
+            *,
+            config: dict[str, Any] | None = None,
+            version: str = "v2",
+        ):
+            async def gen():
+                for i in range(100):
+                    if current_token().cancelled:
+                        return
+                    iterations.append(i)
+                    yield {"event": "on_chat_model_end", "i": i}
+                    await asyncio.sleep(0)
+
+            return gen()
+
+    app = _LoopingApp()
+    token = CancellationToken()
+
+    async def consume() -> None:
+        async for ev in run_turn(app, "loop", token=token):  # type: ignore[arg-type]
+            if ev.get("i") == 3:
+                token.cancel()
+
+    await asyncio.wait_for(consume(), timeout=1.0)
+    assert 3 in iterations
+    assert len(iterations) < 100  # 没跑满
+
+
+async def test_run_turn_token_does_not_leak_across_turns() -> None:
+    """前一轮 token 不污染下一轮:每轮 run_turn 新 set。"""
+    seen: list[CancellationToken] = []
+
+    class _SeenApp:
+        def astream_events(
+            self,
+            inputs: dict[str, Any],
+            *,
+            config: dict[str, Any] | None = None,
+            version: str = "v2",
+        ):
+            seen.append(current_token())
+
+            async def gen():
+                if False:
+                    yield  # type: ignore[unreachable]
+
+            return gen()
+
+    app = _SeenApp()
+    t1 = CancellationToken()
+    t2 = CancellationToken()
+    [ev async for ev in run_turn(app, "a", token=t1)]  # type: ignore[arg-type]
+    [ev async for ev in run_turn(app, "b", token=t2)]  # type: ignore[arg-type]
+    assert seen[0] is t1
+    assert seen[1] is t2
