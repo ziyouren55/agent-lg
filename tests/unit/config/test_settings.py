@@ -70,3 +70,26 @@ def test_get_settings_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     a = get_settings()
     b = get_settings()
     assert a is b
+
+
+def test_settings_defaults_include_prune_and_recursion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """新加的 4 个字段有合理默认值。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert s.react_recursion_limit == 100
+    assert s.prune_keep_turns == 2
+    assert s.prune_tool_output_max_chars == 2000
+    assert s.prune_protected_tools == ["task_write"]
+
+
+def test_settings_recursion_limit_overridable_via_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("REACT_RECURSION_LIMIT", "200")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert s.react_recursion_limit == 200
