@@ -18,6 +18,7 @@ from rich.console import Console
 
 from agent_lg.cli.repl import Repl
 from agent_lg.errors import ConfigError
+from agent_lg.cli import repl as repl_mod
 
 
 class _FakeRenderer:
@@ -35,28 +36,23 @@ class _FakeRenderer:
 
 
 class _FakeApp:
-    def __init__(self) -> None:
-        self.astream_calls: list[tuple[dict, dict]] = []
-        self.raise_on_next: Exception | None = None
+    """REPL 测试用占位 app。
 
-    def astream_events(self, inputs: dict, *, config: dict, version: str) -> AsyncIterator[dict]:
-        self.astream_calls.append((inputs, config))
-        raise_exc = self.raise_on_next
-        self.raise_on_next = None
-
-        async def gen() -> AsyncIterator[dict]:
-            if raise_exc:
-                raise raise_exc
-            return
-            yield  # 让函数变成 async generator
-
-        return gen()
+    新版 REPL 走 runtime.run_turn 而非直接 app.astream_events，所以这里
+    astream_events 不该再被调到——一旦被调说明回归。`get_state` /
+    `update_state` 仍保留，给 _cancel_current_turn 路径用。
+    """
 
     def get_state(self, config: dict) -> Any:
         return type("S", (), {"values": {"messages": []}})()
 
     def update_state(self, config: dict, values: dict) -> None:
         return None
+
+    def astream_events(self, *args: Any, **kwargs: Any) -> AsyncIterator[dict]:
+        raise AssertionError(
+            "_FakeApp.astream_events 不应再被调到——REPL 现在走 runtime.run_turn"
+        )
 
 
 class _StatefulFakeApp:
@@ -86,6 +82,32 @@ def _make_repl(app: _FakeApp, renderer_factory: Any | None = None) -> tuple[Repl
     console = Console(file=out, force_terminal=False, no_color=True)
     factory = renderer_factory or (lambda: _FakeRenderer())
     return Repl(app=app, console=console, renderer_factory=factory), out
+
+
+def _install_fake_run_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    raise_per_call: list[Exception | None] | None = None,
+) -> list[dict[str, Any]]:
+    """把 repl_mod.run_turn 替换成假货，返回 calls 列表。
+
+    每次调用都 append 一条 {"app", "user_input", "thread_id"}；
+    raise_per_call[i] 设了的话，第 i 次调用 yield 前 raise（模拟 graph / LLM 抛错）。
+    """
+    calls: list[dict[str, Any]] = []
+    seq = list(raise_per_call or [])
+
+    async def fake_run_turn(app: Any, user_input: str, *, thread_id: str | None = None):
+        idx = len(calls)
+        calls.append({"app": app, "user_input": user_input, "thread_id": thread_id})
+        exc = seq[idx] if idx < len(seq) else None
+        if exc is not None:
+            raise exc
+        return
+        yield  # 让函数变成 async generator
+
+    monkeypatch.setattr(repl_mod, "run_turn", fake_run_turn)
+    return calls
 
 
 @pytest.fixture
@@ -130,33 +152,40 @@ async def test_repl_exits_on_eof(scripted_input: Any) -> None:
     assert "bye" in out.getvalue()
 
 
-async def test_repl_skips_blank_lines(scripted_input: Any) -> None:
+async def test_repl_skips_blank_lines(
+    scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     scripted_input(["", "   ", "/exit"])
-    app = _FakeApp()
-    repl, _ = _make_repl(app)
+    calls = _install_fake_run_turn(monkeypatch)
+    repl, _ = _make_repl(_FakeApp())
     await repl.run()
-    assert app.astream_calls == []  # 空行不触发 astream_events
+    assert calls == []  # 空行不触发 run_turn
 
 
-async def test_repl_runs_normal_turn(scripted_input: Any) -> None:
+async def test_repl_runs_normal_turn(
+    scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     scripted_input(["hello agent", "/exit"])
-    app = _FakeApp()
+    calls = _install_fake_run_turn(monkeypatch)
     fake_renderer = _FakeRenderer()
-    repl, _ = _make_repl(app, renderer_factory=lambda: fake_renderer)
+    repl, _ = _make_repl(_FakeApp(), renderer_factory=lambda: fake_renderer)
     await repl.run()
-    assert len(app.astream_calls) == 1
+    assert len(calls) == 1
+    assert calls[0]["user_input"] == "hello agent"
     assert fake_renderer.calls == 1
 
 
-async def test_repl_clear_starts_new_thread_id(scripted_input: Any) -> None:
+async def test_repl_clear_starts_new_thread_id(
+    scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     scripted_input(["hi", "/clear", "hi again", "/exit"])
-    app = _FakeApp()
-    repl, _ = _make_repl(app)
+    calls = _install_fake_run_turn(monkeypatch)
+    repl, _ = _make_repl(_FakeApp())
     await repl.run()
-    assert len(app.astream_calls) == 2
-    cfg1 = app.astream_calls[0][1]
-    cfg2 = app.astream_calls[1][1]
-    assert cfg1["configurable"]["thread_id"] != cfg2["configurable"]["thread_id"]
+    assert len(calls) == 2
+    assert calls[0]["thread_id"] != calls[1]["thread_id"]
+    assert calls[0]["thread_id"] is not None
+    assert calls[1]["thread_id"] is not None
 
 
 async def test_repl_clear_creates_new_renderer_instance(scripted_input: Any) -> None:
@@ -176,11 +205,15 @@ async def test_repl_clear_creates_new_renderer_instance(scripted_input: Any) -> 
     assert instances[0] is not instances[1]
 
 
-async def test_repl_handles_agent_error_with_friendly_panel(scripted_input: Any) -> None:
+async def test_repl_handles_agent_error_with_friendly_panel(
+    scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     scripted_input(["hi", "/exit"])
-    app = _FakeApp()
-    app.raise_on_next = ConfigError("env missing")
-    repl, out = _make_repl(app)
+    _install_fake_run_turn(
+        monkeypatch,
+        raise_per_call=[ConfigError("env missing")],
+    )
+    repl, out = _make_repl(_FakeApp())
     await repl.run()
     text = out.getvalue()
     assert "ConfigError" in text or "env missing" in text

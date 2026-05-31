@@ -28,7 +28,7 @@ from typing import Any
 from uuid import uuid4
 
 from dotenv import load_dotenv
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from prompt_toolkit import PromptSession
@@ -40,6 +40,7 @@ from agent_lg.cli.slash import dispatch
 from agent_lg.errors import AgentError
 from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
+from agent_lg.runtime import run_turn
 from agent_lg.tools import BUILTIN_TOOLS
 
 DOUBLE_INTERRUPT_WINDOW_SEC = 1.0
@@ -140,13 +141,8 @@ class Repl:
 
     async def _run_turn(self, prompt: str) -> None:
         try:
-            inputs = {
-                "messages": [HumanMessage(content=prompt)],
-                "reflection_count": 0,
-                "reflection_events": [],
-            }
             await self.renderer.render(
-                self.app.astream_events(inputs, config=self.config, version="v2")
+                run_turn(self.app, prompt, thread_id=self.thread_id)
             )
         except AgentError as exc:
             self.console.print(Panel(
