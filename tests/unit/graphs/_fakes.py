@@ -31,6 +31,12 @@ class FakeWithStructured(FakeChatModelWithTools):
 
     构造时传 structured_responses 列表，每次 ainvoke 弹一条；
     list 共享 mutation——测试如果意外多调用一次，IndexError 会立即暴露。
+
+    适配 include_raw=True：reflect 节点用 include_raw 拿 raw/parsed/parsing_error
+    三件套兜底解析错误。fake 行为：
+    - 列表里弹出的元素若已是 dict，原样返回（测试可以模拟 parsing_error 场景）
+    - 否则当作 ReflectionVerdict 实例，自动包成 {"raw": None, "parsed": v,
+      "parsing_error": None}——让现有"正常路径"测试不用改
     """
 
     def __init__(
@@ -45,14 +51,22 @@ class FakeWithStructured(FakeChatModelWithTools):
     def with_structured_output(self, schema: Any, **kwargs: Any) -> Runnable:  # noqa: ARG002
         responses = self._structured_responses
         owner = self
+        include_raw = kwargs.get("include_raw", False)
+
+        def _wrap(value: Any) -> Any:
+            if not include_raw:
+                return value
+            if isinstance(value, dict):
+                return value  # 测试已显式传完整三件套
+            return {"raw": None, "parsed": value, "parsing_error": None}
 
         class _Stub(Runnable):
             async def ainvoke(self, input: Any, config: Any = None, **kw: Any) -> Any:  # noqa: ARG002
                 object.__setattr__(owner, "last_structured_input", input)
-                return responses.pop(0)
+                return _wrap(responses.pop(0))
 
             def invoke(self, input: Any, config: Any = None, **kw: Any) -> Any:  # noqa: ARG002
                 object.__setattr__(owner, "last_structured_input", input)
-                return responses.pop(0)
+                return _wrap(responses.pop(0))
 
         return _Stub()

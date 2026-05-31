@@ -7,6 +7,7 @@ no live LLM、no console、no IO。
 
 from __future__ import annotations
 
+from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from agent_lg.graphs.reflection.node import make_reflect_node
@@ -213,3 +214,102 @@ async def test_reflect_node_appends_user_message_for_provider_compat() -> None:
     assert len(sent) == len(msgs) + 1
     assert isinstance(sent[-1], HumanMessage)
     assert sent[-1].content
+
+
+async def test_reflect_node_falls_back_when_parsing_error() -> None:
+    """include_raw 兜底：langchain 解析失败时 result["parsing_error"] 非 None，
+    节点应降级成 continue verdict 而非抛 OutputParserException。
+
+    复现 bug A：主 history 里有 task_write 调用，LLM 模仿历史输出
+    name=task_write 的 tool_call，langchain 在 with_structured_output 模式下
+    挑不出 ReflectionVerdict 抛 OutputParserException。include_raw=True 时
+    异常被打包进 parsing_error 字段，节点应识别并降级。
+    """
+    fake_error = OutputParserException(
+        "Unknown tool type: 'task_write'. Available tools: ReflectionVerdict"
+    )
+    fake = FakeWithStructured(
+        responses=[],
+        # 直接传 dict 模拟 include_raw 的失败形态：parsed=None + parsing_error 非 None
+        structured_responses=[{
+            "raw": AIMessage(content="", tool_calls=[
+                {"name": "task_write", "args": {"tasks": []}, "id": "x", "type": "tool_call"}
+            ]),
+            "parsed": None,
+            "parsing_error": fake_error,
+        }],
+    )
+    node = make_reflect_node(fake)
+    msgs = [
+        _ai_with_tool("read_file", {"path": "x"}, "1"),
+        _tool_error("not found", "1"),
+        _ai_with_tool("read_file", {"path": "x"}, "2"),
+        _tool_error("not found", "2"),
+    ]
+    update = await node(_state(msgs))
+
+    # 不抛异常 + reflection_count 仍 +1
+    assert update["reflection_count"] == 1
+    # 写了一条降级事件，judgment=on_track / action=continue
+    events = update["reflection_events"]
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["judgment"] == "on_track"
+    assert ev["suggested_action"] == "continue"
+    assert ev["hint_message"] is None
+    # reasoning 里有失败原因摘要，方便 debug 模式看到
+    assert "解析失败" in ev["reasoning"]
+    assert "task_write" in ev["reasoning"]  # raw 摘要带上了
+    # continue 分支不动 messages
+    assert "messages" not in update
+
+
+async def test_reflect_node_falls_back_when_parsed_is_none() -> None:
+    """复现 bug B：LLM 输出纯文本（没调任何 tool_call），langchain 拿不到 schema
+    实例返回 parsed=None、parsing_error=None。节点应同样降级而非访问 None.judgment。
+    """
+    fake = FakeWithStructured(
+        responses=[],
+        structured_responses=[{
+            "raw": AIMessage(content="我觉得继续就好"),
+            "parsed": None,
+            "parsing_error": None,
+        }],
+    )
+    node = make_reflect_node(fake)
+    msgs = [
+        _ai_with_tool("read_file", {"path": "x"}, "1"),
+        _tool_error("not found", "1"),
+        _ai_with_tool("read_file", {"path": "x"}, "2"),
+        _tool_error("not found", "2"),
+    ]
+    update = await node(_state(msgs))
+
+    assert update["reflection_count"] == 1
+    events = update["reflection_events"]
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["judgment"] == "on_track"
+    assert ev["suggested_action"] == "continue"
+    # raw 摘要带上原始文本
+    assert "继续" in ev["reasoning"]
+    assert "messages" not in update
+
+
+async def test_reflect_node_truncates_long_raw_in_reasoning() -> None:
+    """raw response 很长时摘要要截断，避免 reasoning 字段爆。"""
+    long_text = "x" * 1000
+    fake = FakeWithStructured(
+        responses=[],
+        structured_responses=[{
+            "raw": AIMessage(content=long_text),
+            "parsed": None,
+            "parsing_error": None,
+        }],
+    )
+    node = make_reflect_node(fake)
+    update = await node(_state([HumanMessage(content="x")]))
+    reasoning = update["reflection_events"][0]["reasoning"]
+    # 整个 reasoning（含前缀）不应超过 ~300 字（前缀 ~80 + raw 上限 200 = ~280）
+    assert len(reasoning) < 400
+    assert "..." in reasoning  # 截断标记
