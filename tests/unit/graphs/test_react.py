@@ -12,6 +12,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END
 
 from agent_lg.graphs import build_react_graph
 from agent_lg.graphs.react import _make_call_llm
@@ -708,3 +709,82 @@ async def test_tools_node_writes_error_status_for_tool_exception() -> None:
     assert tr.tool_name == "boom"
     assert tr.status == "error"
     assert "boom on kaboom" in tr.content
+
+
+# ---------------------------------------------------------------------------
+# route_after_agent 直接派给 transcript（Step 8.1）
+# ---------------------------------------------------------------------------
+# 8.1 起 router 不再读 state["messages"]——直接对 transcript 末尾派路由。
+# 这里用最小 state dict 喂 route_after_agent 函数本体，钉死三条路径。
+
+
+def test_route_after_agent_routes_to_tools_when_transcript_tail_is_tool_call() -> None:
+    """transcript 末尾是 ToolCall（跳过 StepStart/StepFinish 标记）→ tools。"""
+    from agent_lg.graphs.react import route_after_agent
+    from agent_lg.transcript import (
+        AssistantText,
+        StepFinish,
+        StepStart,
+        ToolCall,
+        UserText,
+    )
+
+    state = {
+        "messages": [],
+        "transcript": [
+            UserText(content="x"),
+            StepStart(),
+            AssistantText(content="thinking"),
+            ToolCall(tool_call_id="c1", tool_name="echo", args={"text": "hi"}),
+            # 模拟 step 结束标记不影响路由（仍视为待执行的 ToolCall）
+            StepFinish(reason="normal"),
+        ],
+        "reflection_count": 0,
+        "reflection_events": [],
+        "prune_events": [],
+    }
+    assert route_after_agent(state) == "tools"
+
+
+def test_route_after_agent_routes_to_end_when_tail_is_assistant_text_clean() -> None:
+    """末尾 AssistantText（无后续 ToolCall）+ policy 不触发 → END。"""
+    from agent_lg.graphs.react import route_after_agent
+    from agent_lg.transcript import AssistantText, UserText
+
+    state = {
+        "messages": [],
+        "transcript": [
+            UserText(content="x"),
+            AssistantText(content="final answer"),
+        ],
+        "reflection_count": 0,
+        "reflection_events": [],
+        "prune_events": [],
+    }
+    assert route_after_agent(state) == END
+
+
+def test_route_after_agent_routes_to_reflect_on_consecutive_failures() -> None:
+    """末尾 AssistantText + 历史 ToolResult 全 error → reflect。"""
+    from agent_lg.graphs.react import route_after_agent
+    from agent_lg.transcript import AssistantText, ToolCall, ToolResult, UserText
+
+    state = {
+        "messages": [],
+        "transcript": [
+            UserText(content="x"),
+            ToolCall(tool_call_id="1", tool_name="boom", args={"x": "a"}),
+            ToolResult(
+                tool_call_id="1", tool_name="boom", content="err", status="error"
+            ),
+            ToolCall(tool_call_id="2", tool_name="boom", args={"x": "b"}),
+            ToolResult(
+                tool_call_id="2", tool_name="boom", content="err", status="error"
+            ),
+            AssistantText(content="放弃"),
+        ],
+        "reflection_count": 0,
+        "reflection_events": [],
+        "prune_events": [],
+    }
+    assert route_after_agent(state) == "reflect"

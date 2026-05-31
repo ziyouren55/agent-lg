@@ -2,8 +2,8 @@
 
 调用入口 should_reflect(state) -> (bool, rule_name | None)。规则按以下顺序
 判定，命中即返回（短路）：
-1. consecutive_tool_failures —— 历史倒数 N 条 ToolMessage 全 error
-2. repeated_tool_args —— 历史倒数 N 条 AIMessage(tool_calls) 同名同 args
+1. consecutive_tool_failures —— 历史倒数 N 条 ToolResult 全 status="error"
+2. repeated_tool_args —— 历史倒数 N 条 ToolCall 同名同 args
 
 reflection_count >= REFLECTION_HARD_LIMIT 时直接返 False，防同轮死循环。
 
@@ -24,14 +24,19 @@ mydocs/specs/2026-05-31-reflection-minimal-fix-design.md。
 "step ≥ 20 触发"的阈值无意义；且"临近递归上限"是 runtime 层职责
 （GraphRecursionError 兜底已处理），不该让 reflect 当兜底。
 详见 mydocs/specs/2026-05-31-prune-context-design.md。
+
+Step 8.1（2026-06-01）：规则改读 state["transcript"]（Part 序列），不再读
+state["messages"]。failures 看 ToolResult.status=="error"；repeated 看
+ToolCall.tool_name + .args。语义偏移：旧实现按 AIMessage 切片 + 每条 AIMessage
+只比 tool_calls[0]；新实现按 ToolCall Part 切片，"最近 N 条 ToolCall（不分批）"
+更贴近规则本意——并行多 tool_calls 时不再被静默忽略。
 """
 
 from __future__ import annotations
 
 import json
-from typing import Any
 
-from langchain_core.messages import AIMessage, ToolMessage
+from agent_lg.transcript import ToolCall, ToolResult
 
 REFLECTION_HARD_LIMIT = 2  # 同轮 reflect 触发上限
 CONSECUTIVE_FAILURE_THRESHOLD = 2
@@ -55,38 +60,34 @@ def should_reflect(state: dict) -> tuple[bool, str | None]:
 
 
 def _consecutive_tool_failures(state: dict) -> bool:
-    """历史倒数 N 条 ToolMessage 全是 error。"""
-    msgs = state["messages"]
-    tool_msgs = [m for m in reversed(msgs) if isinstance(m, ToolMessage)]
-    if len(tool_msgs) < CONSECUTIVE_FAILURE_THRESHOLD:
+    """历史倒数 N 条 ToolResult 全是 error。"""
+    transcript = state["transcript"]
+    tool_results = [p for p in reversed(transcript) if isinstance(p, ToolResult)]
+    if len(tool_results) < CONSECUTIVE_FAILURE_THRESHOLD:
         return False
-    return all(_is_tool_error(m) for m in tool_msgs[:CONSECUTIVE_FAILURE_THRESHOLD])
+    return all(
+        p.status == "error" for p in tool_results[:CONSECUTIVE_FAILURE_THRESHOLD]
+    )
 
 
 def _repeated_tool_args(state: dict) -> bool:
-    """历史倒数 N 条 AIMessage(tool_calls) 同名同 args。"""
-    msgs = state["messages"]
-    ai_with_calls = [
-        m for m in reversed(msgs)
-        if isinstance(m, AIMessage) and m.tool_calls
-    ]
-    if len(ai_with_calls) < REPEATED_ARGS_THRESHOLD:
+    """历史倒数 N 条 ToolCall 同名同 args。
+
+    Part 化后每个 ToolCall 是一个独立 Part，并行调用展开为多条；这里"最近 N
+    条 ToolCall"不分批次——即同一 AIMessage 发的多 tool_calls 也参与比对。
+    相比旧实现（按 AIMessage 切片 + 只比 tool_calls[0]），更贴近规则本意：
+    若 agent 反复打同一组并行调用，新实现会触发；若并行调用之间 args 不同，
+    则签名不一致、不触发。
+    """
+    transcript = state["transcript"]
+    tool_calls = [p for p in reversed(transcript) if isinstance(p, ToolCall)]
+    if len(tool_calls) < REPEATED_ARGS_THRESHOLD:
         return False
-    # 简化：只看每条 AIMessage 的首个 tool_call；并行调用暂不展开比对。
-    sigs = [
-        _tool_call_signature(m.tool_calls[0])
-        for m in ai_with_calls[:REPEATED_ARGS_THRESHOLD]
-    ]
+    sigs = [_tool_call_signature(tc) for tc in tool_calls[:REPEATED_ARGS_THRESHOLD]]
     return len(set(sigs)) == 1
 
 
-def _is_tool_error(msg: ToolMessage) -> bool:
-    """判定 ToolMessage 是不是失败。LangGraph ToolNode 失败时 status='error'。"""
-    return getattr(msg, "status", None) == "error"
-
-
-def _tool_call_signature(tc: dict[str, Any]) -> str:
-    """把 tool_call 序列化成可比签名。dict key 顺序无关。"""
-    name = tc.get("name", "")
-    args = tc.get("args", {})
-    return f"{name}::{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
+def _tool_call_signature(tc: ToolCall) -> str:
+    """把 ToolCall Part 序列化成可比签名。dict key 顺序无关。"""
+    args_canon = json.dumps(tc.args, sort_keys=True, ensure_ascii=False)
+    return f"{tc.tool_name}::{args_canon}"

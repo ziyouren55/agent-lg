@@ -24,7 +24,7 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -56,16 +56,25 @@ def route_after_agent(state: ReactState) -> str:
     """三选一路由：tools / reflect / END。
 
     判断顺序：
-    1. 末尾 AIMessage 有 tool_calls → tools
+    1. transcript 末尾（跳过 StepStart/StepFinish）是 ToolCall → tools
     2. policy.should_reflect 命中规则 → reflect
     3. 否则 → END
 
     router 严格只做分流，不做业务判断；规则全在 reflection.policy。
+
+    Step 8.1 起：从 transcript 派路由信号，不再读 state["messages"]——
+    "末尾 AIMessage 有 tool_calls" 等价于 "transcript 末尾（跳过 step
+    标记）是 ToolCall Part"。call_llm 写 transcript 时，AIMessage 拆成
+    AssistantText? + ToolCall*，所以倒序扫到的第一个非 step 标记 Part
+    若是 ToolCall，就是 LLM 想调工具。
     """
-    msgs = state["messages"]
-    last = msgs[-1] if msgs else None
-    if isinstance(last, AIMessage) and last.tool_calls:
-        return "tools"
+    transcript = state["transcript"]
+    for part in reversed(transcript):
+        if isinstance(part, (StepStart, StepFinish)):
+            continue
+        if isinstance(part, ToolCall):
+            return "tools"
+        break
     triggered, _rule = should_reflect(state)
     if triggered:
         return "reflect"
