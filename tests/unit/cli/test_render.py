@@ -426,6 +426,42 @@ def test_thinking_panel_shown_in_debug() -> None:
     assert len(thinking_panels) == 1
 
 
+def test_thinking_long_content_expands_in_non_debug() -> None:
+    """非 debug 但 content 超阈值时也展开成 Panel。
+
+    兜底场景：模型偶尔不听 prompt，把代码块/最终答案塞进工具循环 content。
+    若仍折叠成单行，用户在非 debug 模式下完全看不到内容。
+    """
+    console = Console(file=StringIO(), force_terminal=False, no_color=True)
+    renderer = PanelRenderer(console, debug=False)
+    long_content = "x" * (PanelRenderer.THINKING_FOLD_MAX_CHARS + 1)
+    ai = AIMessage(
+        content=long_content,
+        tool_calls=[{"id": "x", "name": "read_file", "args": {"path": "a.py"}}],
+    )
+    items = renderer._render_ai(ai)
+    thinking_panels = [
+        x for x in items
+        if isinstance(x, Panel) and "thinking" in str(x.title)
+    ]
+    assert len(thinking_panels) == 1
+    # 没有 dim 单行兜底
+    assert not any(isinstance(x, Text) for x in items)
+
+
+def test_thinking_at_threshold_still_collapses() -> None:
+    """边界：长度恰等于阈值仍折叠（严格大于才展开）。"""
+    console = Console(file=StringIO(), force_terminal=False, no_color=True)
+    renderer = PanelRenderer(console, debug=False)
+    boundary_content = "x" * PanelRenderer.THINKING_FOLD_MAX_CHARS
+    ai = AIMessage(
+        content=boundary_content,
+        tool_calls=[{"id": "x", "name": "read_file", "args": {"path": "a.py"}}],
+    )
+    items = renderer._render_ai(ai)
+    assert isinstance(items[0], Text)
+
+
 def test_tool_call_renders_single_line_for_known_tool() -> None:
     """read_file → path 单行；不是多行 JSON。"""
     console = Console(file=StringIO(), force_terminal=False, no_color=True)

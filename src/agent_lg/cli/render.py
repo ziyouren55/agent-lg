@@ -125,6 +125,11 @@ class PanelRenderer:
     ANSWER_BORDER = "green"
     TASK_WRITE_BORDER = "cyan"
 
+    # 折叠阈值：thinking content 超过这个字数时即使非 debug 也展开成 Panel。
+    # 兜住模型偶尔不听 prompt、把代码块/长答案塞进工具循环 content 的场景，
+    # 避免用户在非 debug 模式下完全看不到内容。
+    THINKING_FOLD_MAX_CHARS = 300
+
     def __init__(self, console: Console, debug: bool = False) -> None:
         self.console = console
         self.debug = debug
@@ -215,8 +220,12 @@ class PanelRenderer:
         has_tool_calls = bool(msg.tool_calls)
 
         if has_content and has_tool_calls:
-            if self.debug:
-                # debug 模式保留原 thinking Panel，便于排查
+            n_chars = len(str(msg.content))
+            # debug 或超长 content 都展开成原 Panel：
+            # - debug：开发者主动要看
+            # - 超长：模型可能把代码块/最终答案塞进了工具循环的 content，
+            #   不展开用户就完全看不到（参见 prompts/react.py 的"输出规范"）
+            if self.debug or n_chars > self.THINKING_FOLD_MAX_CHARS:
                 panels.append(Panel(
                     str(msg.content),
                     title=f"step {self.step} · thinking",
@@ -224,7 +233,6 @@ class PanelRenderer:
                 ))
             else:
                 # 默认折叠成 dim 单行，减少视觉噪音
-                n_chars = len(str(msg.content))
                 panels.append(Text.from_markup(
                     f"[dim]💭 思考 ({n_chars} 字)[/dim]"
                 ))
