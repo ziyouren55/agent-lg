@@ -9,7 +9,6 @@ answer panel 用 rich.markdown.Markdown 渲染，自动出代码块语法高亮�
 
 from __future__ import annotations
 
-import json
 from typing import AsyncIterator, Callable, Protocol
 
 from langchain_core.messages import AIMessage, ToolMessage
@@ -17,9 +16,83 @@ from rich.console import Console, ConsoleRenderable
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
+from rich.text import Text
 
 _TASK_WRITE_TOOL_NAME = "task_write"
 _SEPARATOR = "─" * 60
+
+
+def _render_read_file(args: dict) -> str:
+    """read_file 工具调用单行摘要：仅显示 path。"""
+    return str(args.get("path", "?"))
+
+
+def _render_write_file(args: dict) -> str:
+    """write_file 工具调用单行摘要：path + content 字数。"""
+    path = args.get("path", "?")
+    content = args.get("content", "")
+    return f"{path} ({len(content)} 字)"
+
+
+def _render_run_shell(args: dict) -> str:
+    """run_shell 工具调用单行摘要：command 截断到 60 字。"""
+    cmd = str(args.get("command", ""))
+    return cmd if len(cmd) <= 60 else cmd[:57] + "..."
+
+
+def _render_web_search(args: dict) -> str:
+    """web_search 工具调用单行摘要：仅显示 query。"""
+    return str(args.get("query", "?"))
+
+
+def _render_glob_search(args: dict) -> str:
+    """glob_search 工具调用单行摘要：pattern (+ 可选 root)。"""
+    pattern = args.get("pattern", "?")
+    root = args.get("root", "")
+    return f"{pattern}" + (f" @ {root}" if root else "")
+
+
+def _render_task_write(args: dict) -> str:
+    """task_write 工具调用单行摘要：todos 项数。"""
+    todos = args.get("todos", [])
+    return f"{len(todos)} 项"
+
+
+_TOOL_CALL_RENDERERS: dict[str, Callable[[dict], str]] = {
+    "read_file": _render_read_file,
+    "write_file": _render_write_file,
+    "run_shell": _render_run_shell,
+    "web_search": _render_web_search,
+    "glob_search": _render_glob_search,
+    "task_write": _render_task_write,
+}
+
+
+def _fallback_summary(args: dict) -> str:
+    """未知工具：取 args 第一个键值对，截断到 60 字。"""
+    if not args:
+        return "(无参数)"
+    try:
+        k, v = next(iter(args.items()))
+    except (TypeError, AttributeError):
+        return "(无参数)"
+    s = f"{k}={v}"
+    return s if len(s) <= 60 else s[:57] + "..."
+
+
+def _format_tool_call_summary(name: str, args: dict) -> str:
+    """按工具名查表渲染单行摘要；未知工具或渲染器异常走 fallback。
+
+    红线：表落在入口层（render.py），不污染 tools/。键是工具名字符串。
+    未知工具不报错（fallback），加新工具不写表也能用。
+    """
+    fn = _TOOL_CALL_RENDERERS.get(name)
+    if fn is not None:
+        try:
+            return fn(args)
+        except Exception:
+            return _fallback_summary(args if isinstance(args, dict) else {})
+    return _fallback_summary(args if isinstance(args, dict) else {})
 
 
 class Renderer(Protocol):
@@ -142,16 +215,26 @@ class PanelRenderer:
         has_tool_calls = bool(msg.tool_calls)
 
         if has_content and has_tool_calls:
-            panels.append(Panel(
-                str(msg.content),
-                title=f"step {self.step} · thinking",
-                border_style=self.THINKING_BORDER,
-            ))
+            if self.debug:
+                # debug 模式保留原 thinking Panel，便于排查
+                panels.append(Panel(
+                    str(msg.content),
+                    title=f"step {self.step} · thinking",
+                    border_style=self.THINKING_BORDER,
+                ))
+            else:
+                # 默认折叠成 dim 单行，减少视觉噪音
+                n_chars = len(str(msg.content))
+                panels.append(Text.from_markup(
+                    f"[dim]💭 思考 ({n_chars} 字)[/dim]"
+                ))
         if has_tool_calls:
             for tc in msg.tool_calls:
+                name = tc.get("name", "?")
+                summary = _format_tool_call_summary(name, tc.get("args", {}))
                 panels.append(Panel(
-                    self._format_args(tc.get("args", {})),
-                    title=f"step {self.step} · tool_call {tc.get('name', '?')}",
+                    summary,
+                    title=f"step {self.step} · tool_call {name}",
                     border_style=self.TOOL_CALL_BORDER,
                 ))
         elif has_content:
@@ -175,10 +258,6 @@ class PanelRenderer:
             title=f"step {self.step} · tool_result",
             border_style=self.TOOL_RESULT_BORDER,
         )]
-
-    @staticmethod
-    def _format_args(args: dict) -> str:
-        return json.dumps(args, ensure_ascii=False, indent=2)
 
 
 def default_renderer_factory(console: Console, debug: bool = False) -> RendererFactory:

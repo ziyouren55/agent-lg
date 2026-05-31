@@ -15,6 +15,7 @@ from rich.console import Console
 from rich.console import Console as RichConsole
 from rich.markdown import Markdown
 from rich.panel import Panel
+from rich.text import Text
 
 from agent_lg.cli.render import PanelRenderer
 
@@ -57,7 +58,9 @@ def test_render_chat_model_end_with_content_and_tool_calls_emits_thinking_plus_c
     }
     panels = r._dispatch(event)
     assert len(panels) == 2
-    assert "thinking" in str(panels[0].title)
+    # 默认（非 debug）thinking 折叠成 dim 单行 Text，不是 Panel
+    assert isinstance(panels[0], Text)
+    assert "💭" in str(panels[0]) or "思考" in str(panels[0])
     assert "tool_call read_file" in str(panels[1].title)
 
 
@@ -387,3 +390,91 @@ def test_renderer_reflection_panel_includes_hint_when_present() -> None:
     r.console.print(panels[0])
     out = buf.getvalue()
     assert "改用 glob_search 找文件" in out
+
+
+def test_thinking_collapsed_to_dim_line_in_non_debug() -> None:
+    """has_content + has_tool_calls 且 debug=False：出 Text 单行，不出 thinking Panel。"""
+    console = Console(file=StringIO(), force_terminal=False, no_color=True)
+    renderer = PanelRenderer(console, debug=False)
+
+    ai = AIMessage(
+        content="先想一想",
+        tool_calls=[{"id": "x", "name": "read_file", "args": {"path": "a.py"}}],
+    )
+    items = renderer._render_ai(ai)
+    # 第一项是 thinking 折叠后的 Text 单行；后面是 tool_call panel(s)
+    assert isinstance(items[0], Text)
+    rendered = str(items[0])
+    assert "💭" in rendered or "思考" in rendered
+    # 仍然有 tool_call panel
+    assert any(isinstance(x, Panel) for x in items[1:])
+
+
+def test_thinking_panel_shown_in_debug() -> None:
+    """debug=True：出原 thinking panel，不折叠。"""
+    console = Console(file=StringIO(), force_terminal=False, no_color=True)
+    renderer = PanelRenderer(console, debug=True)
+    ai = AIMessage(
+        content="先想一想",
+        tool_calls=[{"id": "x", "name": "read_file", "args": {"path": "a.py"}}],
+    )
+    items = renderer._render_ai(ai)
+    thinking_panels = [
+        x for x in items
+        if isinstance(x, Panel) and "thinking" in str(x.title)
+    ]
+    assert len(thinking_panels) == 1
+
+
+def test_tool_call_renders_single_line_for_known_tool() -> None:
+    """read_file → path 单行；不是多行 JSON。"""
+    console = Console(file=StringIO(), force_terminal=False, no_color=True)
+    renderer = PanelRenderer(console)
+    ai = AIMessage(
+        content="",
+        tool_calls=[{"id": "x", "name": "read_file", "args": {"path": "src/a.py"}}],
+    )
+    items = renderer._render_ai(ai)
+    panel = next(x for x in items if isinstance(x, Panel))
+    assert "src/a.py" in str(panel.renderable)
+    assert "\n" not in str(panel.renderable).strip()
+
+
+def test_tool_call_renders_write_file_with_size() -> None:
+    """write_file 显示 path + 字数。"""
+    from agent_lg.cli.render import _format_tool_call_summary
+    summary = _format_tool_call_summary("write_file", {"path": "x.py", "content": "abc"})
+    assert "x.py" in summary
+    assert "3" in summary  # 3 字
+
+
+def test_tool_call_renders_run_shell_truncated() -> None:
+    """run_shell 长命令截断到 60 字。"""
+    from agent_lg.cli.render import _format_tool_call_summary
+    long_cmd = "echo " + "x" * 200
+    summary = _format_tool_call_summary("run_shell", {"command": long_cmd})
+    assert len(summary) <= 60
+    assert summary.endswith("...")
+
+
+def test_tool_call_falls_back_for_unknown_tool() -> None:
+    """未知工具：取 args 第一个键值对截断。"""
+    from agent_lg.cli.render import _format_tool_call_summary
+    s = _format_tool_call_summary("mystery_tool", {"foo": "bar"})
+    assert "foo" in s and "bar" in s
+
+
+def test_tool_call_fallback_no_args() -> None:
+    from agent_lg.cli.render import _format_tool_call_summary
+    s = _format_tool_call_summary("mystery_tool", {})
+    assert "无参数" in s
+
+
+def test_tool_call_renderer_exception_falls_back_safely() -> None:
+    """已知工具的渲染器抛异常时，降级到 fallback 而非崩溃。"""
+    from agent_lg.cli.render import _format_tool_call_summary
+    # write_file 期望 path/content；缺 content 时 len("") = 0，不抛
+    # 真造一个会抛的：args 是 None 让 dict.get 抛
+    s = _format_tool_call_summary("write_file", None)  # type: ignore[arg-type]
+    # fallback 接住
+    assert isinstance(s, str)
