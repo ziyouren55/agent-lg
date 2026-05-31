@@ -1,5 +1,39 @@
 # 变更记录
 
+## 2026-05-31 — Phase 2A 收尾包：prune-context 上下文裁剪 + 两个 hotfix
+
+**主线（prune-context，13 个 commit）**：给 `_make_call_llm` 加上下文裁剪环节，避免长会话把 token 喂爆 LLM。每次进 LLM 前对 `state["messages"]` 做临时拷贝裁剪（不写回 state），保留最近 N 轮完整对话 + 早期 ToolMessage 截断到 K 字节；`task_write` 工具调用受白名单保护不截断。整个特性可由设置 `prune_keep_turns` / `prune_tool_output_max_chars` / `prune_protected_tools` 三项配置；裁剪事件落 `state["prune_events"]`，`/debug` 模式下 PanelRenderer 渲染分组面板。
+
+- **context 模块**（`src/agent_lg/context/prune.py` 新建）：`PruneStats`（pydantic frozen BaseModel）+ `prune_for_llm(messages, *, keep_turns, tool_output_max_chars, protected_tools)` 纯函数。turn 边界以 HumanMessage 为锚——保留最后 N 个 HumanMessage 起算的"近端"完整不动；早期 ToolMessage（不在保护表里的）content 截断到 `tool_output_max_chars` + 末尾追加 `[...truncated K chars]`；保护表里的工具调用一字不改。同时返 PruneStats（原始消息数 / 截断条数 / 节省字符数 / 完整保留轮数 / 命中保护工具）。
+- **settings**（`src/agent_lg/config/settings.py`）：新增 4 个字段 —— `react_recursion_limit: int = 50`（之前裸用 LangGraph 默认 25）、`prune_keep_turns: int = 2`、`prune_tool_output_max_chars: int = 2000`、`prune_protected_tools: list[str] = ["task_write"]`。
+- **state**（`src/agent_lg/graphs/state.py`）：`ReactState` 加 `prune_events: Annotated[list[PruneStats], operator.add]`，让多轮裁剪事件在一个 thread 里累积。
+- **react.py 接线**（`src/agent_lg/graphs/react.py`）：`_make_call_llm` 入口先调 `prune_for_llm`，stats.changed 时 return 的 update dict 带 `prune_events: [stats]`；裁剪后再过 `normalize_for_anthropic`（见 hotfix B）。`build_react_graph` 从 settings 读 3 个 prune 参数透传给工厂。
+- **runtime 注入 recursion_limit**（`src/agent_lg/runtime/turn.py`）：`run_turn` 把 `app.astream_events` 的 config 加 `recursion_limit: settings.react_recursion_limit`，并 try/except 捕 `langgraph.errors.GraphRecursionError`，转成合成 `on_recursion_limit` 事件 yield 给上层（带兜底 AIMessage 写入 state）。
+- **render**（`src/agent_lg/cli/render.py`）：`/debug` 模式下，`prune_events` 渲染成 `📦 上下文裁剪` 分组面板（节省字符数 / 截断条数 / 命中工具）；`on_recursion_limit` 渲染成 `⚠️ 已中止` 红边 Panel（详见 hotfix）。
+- **policy 砍 _near_recursion_limit**（`src/agent_lg/graphs/reflection/policy.py`）：原本 step ≥ HARD_LIMIT-5 触发 reflect 的规则与 prune 重复了——prune 已经能让长 history 不撑爆 LLM，reflect 在临近 limit 时即使判 force_finish 也会再走一轮 call_llm 导致 RecursionError。删规则、删对应 policy 测试，保留另两条。
+
+**Hotfix（同期发现的两个 bug）**：
+
+1. **render 漏 on_recursion_limit + PruneStats msgpack 警告**（commit `748d37d`）：
+   - render `_dispatch` 没处理 runtime 合成的 `on_recursion_limit` 事件，用户触发 RecursionError 后看到的是空白退出而非红色 ⚠️ panel；新增 `_render_recursion_limit` 走红边 Panel + Markdown 渲染兜底 content。
+   - `PruneStats` 从 dataclass 改 pydantic BaseModel 后仍报"Deserializing unregistered type"——LangGraph 1.2 起 checkpointer 默认 permissive 模式下 `JsonPlusSerializer.with_msgpack_allowlist()` 是 no-op；改成 REPL 启动时显式构造 `JsonPlusSerializer(allowed_msgpack_modules=(PruneStats,))` 注入 `InMemorySaver(serde=...)`，警告消除。
+
+2. **孤儿 tool_calls 修复 normalizer**（commit `8c82f48`）：
+   - `GraphRecursionError` 等中断会留下 `AIMessage(tool_calls=[...])` 后面没对应 `ToolMessage` 的"残缺尾巴"，下一轮调 LLM 时 Anthropic 协议直接 400 `tool_use ids were found without tool_result blocks`。这是 state["messages"] 同时承担"协议层 / 节点 IPC / 用户日志"三种角色的固有冲突——任何中断都会留下违反契约 1（每个 tool_call 必须配对 ToolMessage）的形态。
+   - 修法：所有调 LLM 的入口（`call_llm` / `reflect_node`）先过新的 `normalize_for_anthropic`，链式跑 `repair_orphan_tool_calls + ensure_user_terminal`。给每个孤儿 tool_call 合成一条 `status="error"` 的 fake ToolMessage 占位，content 标明"工具调用未执行：本轮被中止"，name 用原 tool_call.name 让 LLM 看清是哪个工具断了。
+   - 幂等：`_has_orphan_tool_calls` 预扫 + `ensure_user_terminal` 末尾合法时 `return msgs`，合法 messages 直接返回原对象不做无效拷贝。
+   - **这是 hotfix 不是根治**——根治方案见下面 todo "下一步：消息流分层 + Part 化"，参考 opencode SessionLegacy/ModelMessage 双体系。
+
+**测试**：`tests/unit/context/test_prune.py` 新增 prune_for_llm 的 13 个 case；`tests/unit/graphs/test_messages.py` 新增 normalize_for_anthropic + repair_orphan_tool_calls 的 16 个 case；`tests/unit/cli/test_render.py` 加 `on_recursion_limit` 红 Panel 渲染 + missing message 兜底 2 个 case；`tests/integration/test_prune_multi_turn.py` 起多轮裁剪集成测试。最终 `uv run pytest tests/unit tests/integration -q` 235 passed，ruff 0 警告。
+
+**涉及 commits**（feat/prune-context 分支，按时间从早到晚）：`9071212` scaffold → `63e217a` 失败测试 → `bdfc8fe` 实现 → `073ef75` review 清理 → `b54b732` settings 4 项 → `f8a092d` state prune_events → `7ded6b7` 失败的 wiring 测试 → `6227ba1` 接线 → `ccd33ec` 砍 _near_recursion_limit → `82dd658` runtime recursion_limit + GraphRecursionError → `dc22652` 多轮 prune 集成测试 → `f517214` /debug 渲染 → `a6b15b0` ruff F401 清理 → `748d37d` hotfix render + msgpack → `8c82f48` hotfix orphan tool_calls。
+
+**手测验证**（用户）：长任务正常裁剪不爆 token；REACT_RECURSION_LIMIT=10 触发 GraphRecursionError 后看到红色 ⚠️ panel + 下一轮提问不再 400；`/debug` 模式下能看到 `📦 上下文裁剪` 面板；msgpack 警告消失。
+
+**设计文档**：`mydocs/specs/2026-05-31-prune-context-design.md`、`mydocs/plans/2026-05-31-prune-context-plan.md`（本地不追踪）
+
+---
+
 ## 2026-05-31 — reflection 最小修复：schema 收窄 + policy 精简 + call_llm 入口断言
 
 **背景**：之前手测出"主 agent 给完 final answer 后 reflect 把 critique 当用户输入开演下一轮"症状（symptom B），加上更早的 `OutputParserException: Unknown tool type: 'task_write'` / `NoneType.judgment` 解析崩溃（A1/A2，已在 `1f79821` 通过 include_raw 兜底治标）。最小修复方案治本：把 reflect 的角色从"mid-loop 干预者"收敛成"final-time 复审者"，删除 mid-stream SystemMessage/HumanMessage 写入路径。
