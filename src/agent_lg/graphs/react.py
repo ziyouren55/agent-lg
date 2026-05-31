@@ -34,14 +34,18 @@ from langgraph.prebuilt import ToolNode
 
 from agent_lg.config.settings import get_settings
 from agent_lg.context.prune import prune_for_llm
-from agent_lg.graphs._messages import normalize_for_anthropic
 from agent_lg.graphs.reflection import make_reflect_node, should_reflect
 from agent_lg.graphs.state import ReactState
 from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
 from agent_lg.transcript import (
+    AssistantText,
     Part,
     StepFinish,
     StepStart,
+    ToolCall,
+    ToolResult,
+    UserText,
+    derive_for_llm,
     part_from_tool_message,
     parts_from_ai_message,
 )
@@ -89,6 +93,40 @@ def route_after_reflect(state: ReactState) -> str:
 CallLLMNode = Callable[[ReactState], Awaitable[dict[str, Any]]]
 
 
+def _transcript_tail_is_final_answer(transcript: list[Part]) -> bool:
+    """transcript 末尾是否是"无后续 ToolCall 的 AssistantText"形态。
+
+    定义：从尾部倒着扫，跳过 StepStart/StepFinish；若第一个非跳过 Part 是
+    AssistantText，且该 AssistantText 与上一个分组边界（UserText / ToolResult /
+    列表起点）之间没有 ToolCall，则视为 final answer 形态。
+
+    存在 ToolCall（无论在 AssistantText 之前还是之后没有 StepFinish 关闭分组）
+    都说明这条 step 还没"完结成纯文本回答"，路由层会让它走 tools；不属于 bug。
+    """
+    # 从尾部跳过 StepStart / StepFinish
+    i = len(transcript) - 1
+    while i >= 0 and isinstance(transcript[i], (StepStart, StepFinish)):
+        i -= 1
+    if i < 0:
+        return False
+    if not isinstance(transcript[i], AssistantText):
+        return False
+    # 倒扫 AssistantText 之前，看 ToolCall 之前是否先碰到分组边界
+    j = i - 1
+    while j >= 0:
+        p = transcript[j]
+        if isinstance(p, (UserText, ToolResult)):
+            # 边界先到——AssistantText 与边界之间无 ToolCall
+            return True
+        if isinstance(p, ToolCall):
+            # ToolCall 在 AssistantText 之前 → 这是 mixed reply（thinking + tool_calls）
+            # 但当前 step 还在执行（无 StepFinish 已被跳过），不算 final
+            return False
+        j -= 1
+    # 走到列表头都没碰到边界 → AssistantText 之前只有 StepStart/StepFinish
+    return True
+
+
 def _make_call_llm(
     chat: Runnable,
     prompt_text: str,
@@ -100,44 +138,39 @@ def _make_call_llm(
     """call_llm 节点工厂。提到模块级是为了能被单测直接拿到（之前是
     build_react_graph 内部 closure 不易测）。
 
-    入口断言：末尾是无 tool_calls 的 AIMessage 时直接 RuntimeError。
-    防御未来路由层错把 final answer 喂回来——砍 policy._finishing_*
-    后理论上没路径会出现这种 state，断言确保未来谁加新规则又把这条边
-    引回来时立刻爆炸；不让 ensure_user_terminal 静默追加伪 HumanMessage
-    让 LLM 演下去（即"自作主张第 N 轮"症状）。
+    入口断言：transcript 末尾是"无后续 ToolCall 的 AssistantText"（即 final
+    answer 形态）时直接 RuntimeError。防御未来路由层错把 final answer 喂回来——
+    砍 policy._finishing_* 后理论上没路径会出现这种 state，断言确保未来谁加
+    新规则又把这条边引回来时立刻爆炸；不让 ensure_protocol_legal 静默追加伪
+    HumanMessage 让 LLM 演下去（即"自作主张第 N 轮"症状）。
     详见 mydocs/specs/2026-05-31-reflection-minimal-fix-design.md。
 
-    prune：每次进 LLM 前对 state["messages"] 做临时拷贝裁剪（不写回 state）。
+    read 路径（Step 5 起）：从 state["transcript"] 派生 messages 喂 LLM——
+    derive_for_llm 内部已包含 ensure_protocol_legal（孤儿 tool_calls 修补 +
+    user-side 终止），不再单独跑 normalize_for_anthropic。
+
+    prune：每次进 LLM 前对 derive 后的 messages 做临时拷贝裁剪（不写回 state）。
     设计见 mydocs/specs/2026-05-31-prune-context-design.md。
     """
 
     async def call_llm(state: ReactState) -> dict[str, Any]:
-        msgs = state["messages"]
-        last = msgs[-1] if msgs else None
-        if isinstance(last, AIMessage) and not last.tool_calls:
+        transcript = state["transcript"]
+        if _transcript_tail_is_final_answer(transcript):
             raise RuntimeError(
-                "call_llm received final AIMessage at messages tail. "
+                "call_llm received final AssistantText at transcript tail. "
                 "Routing layer should have ended the turn. "
                 "Bug in route_after_agent / route_after_reflect."
             )
+        msgs = derive_for_llm(transcript)
         pruned, stats = prune_for_llm(
             list(msgs),
             keep_turns=keep_turns,
             tool_output_max_chars=tool_output_max_chars,
             protected_tools=protected_tools,
         )
-        # normalize_for_anthropic 兼容 Anthropic 协议两条契约：
-        # 1. 孤儿 tool_calls（中断态留下的残缺尾巴）合成 fake ToolMessage 占位
-        # 2. 末尾不是 user-side message 时追加占位 HumanMessage
-        # reflect 判 continue 后回 call_llm 时 state 末尾通常是 ToolMessage 或
-        # AIMessage(with tool_calls)，对这两种契约 2 是 no-op；上面的断言已
-        # 挡住"末尾 final AIMessage"非法形态，但中断兜底（runtime 兜
-        # GraphRecursionError 后追加 ⚠️ AIMessage）会留下契约 1 违反，所以
-        # 这里 normalize 必须先扫一遍补孤儿。
-        normalized = normalize_for_anthropic(pruned)
         # StepStart 在调 LLM 前一刻写入——即便 LLM 抛异常也算"开始过这一步"。
         new_parts: list[Part] = [StepStart()]
-        reply = await chat.ainvoke([SystemMessage(prompt_text), *normalized])
+        reply = await chat.ainvoke([SystemMessage(prompt_text), *pruned])
         # 把 reply 拆成 AssistantText? + ToolCall*；
         # 没 tool_calls 表示这一 step 完结，再补一条 StepFinish。
         new_parts.extend(parts_from_ai_message(reply))

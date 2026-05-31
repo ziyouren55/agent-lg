@@ -5,6 +5,9 @@
 - 多 turn 累积后，喂给 LLM 的 messages 的 ToolMessage（老 turn 的）被截断
 - state["messages"] 完整无损
 - state["prune_events"] 累积正确次数
+
+Step 5 起：read 路径切到 transcript，所以多 turn 测要在 transcript 上构造
+历史（messages 仍写但已不影响 LLM 输入）。
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from agent_lg.graphs import build_react_graph
 from agent_lg.graphs.state import initial_react_state
+from agent_lg.transcript import ToolCall, ToolResult, UserText
 
 
 class _RecordingFake(FakeMessagesListChatModel):
@@ -56,6 +60,8 @@ async def test_multi_turn_prune_truncates_old_tool_messages(monkeypatch) -> None
 
     long_content = "X" * 500
     initial = initial_react_state("q1")
+    # 同时给 messages 和 transcript 注入"前置工具调用"历史，让 derive_for_llm
+    # 看到 ToolMessage 进入 prune 路径。
     initial["messages"].extend(
         [
             AIMessage(
@@ -72,12 +78,24 @@ async def test_multi_turn_prune_truncates_old_tool_messages(monkeypatch) -> None
             ToolMessage(content=long_content, name="read_file", tool_call_id="c1"),
         ]
     )
+    initial["transcript"].extend(
+        [
+            ToolCall(tool_call_id="c1", tool_name="read_file", args={}),
+            ToolResult(
+                tool_call_id="c1",
+                tool_name="read_file",
+                content=long_content,
+                status="ok",
+            ),
+        ]
+    )
     async for _ in app.astream_events(initial, config=config, version="v2"):
         pass
 
     for turn_idx in range(2, 6):
         inp = {
             "messages": [HumanMessage(content=f"q{turn_idx}")],
+            "transcript": [UserText(content=f"q{turn_idx}")],
             "reflection_count": 0,
             "reflection_events": [],
             "prune_events": [],

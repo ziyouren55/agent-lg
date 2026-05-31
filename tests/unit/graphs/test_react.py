@@ -151,6 +151,8 @@ async def test_react_tool_error_returned_as_tool_message() -> None:
 
 async def test_react_graph_compiles_with_checkpointer() -> None:
     """checkpointer 注入后，跨 ainvoke 共享同一 thread_id 的 messages。"""
+    from agent_lg.transcript import UserText
+
     fake = FakeChatModelWithTools(
         responses=[
             AIMessage(content="first reply"),
@@ -164,6 +166,7 @@ async def test_react_graph_compiles_with_checkpointer() -> None:
     r1 = await app.ainvoke(
         {
             "messages": [HumanMessage(content="hi 1")],
+            "transcript": [UserText(content="hi 1")],
             "reflection_count": 0,
             "reflection_events": [],
         },
@@ -171,10 +174,12 @@ async def test_react_graph_compiles_with_checkpointer() -> None:
     )
     assert any(isinstance(m, HumanMessage) and m.content == "hi 1" for m in r1["messages"])
 
-    # 第二轮：只传新 HumanMessage，老 messages 应被 checkpointer 自动恢复
+    # 第二轮：传新 HumanMessage + 新 UserText（appended via transcript reducer），
+    # 老 messages / transcript 应被 checkpointer 自动恢复
     r2 = await app.ainvoke(
         {
             "messages": [HumanMessage(content="hi 2")],
+            "transcript": [UserText(content="hi 2")],
             "reflection_count": 0,
             "reflection_events": [],
         },
@@ -406,86 +411,118 @@ async def test_force_finish_without_hint_still_terminates() -> None:
 
 
 # ---------------------------------------------------------------------------
-# call_llm 入口断言（Task 4）
+# call_llm 入口断言（Step 5：扫 transcript 末尾）
 # ---------------------------------------------------------------------------
-# 防御断言：路由层正常工作时 call_llm 永远看不到末尾是无 tool_calls 的
-# AIMessage（final answer）。一旦未来谁加了新规则把这条边引回来，断言
-# 立刻 RuntimeError 暴露 bug，不让 ensure_user_terminal 静默追加伪
-# HumanMessage 让 LLM 演下去（即"自作主张第 N 轮"症状）。
+# 防御断言：路由层正常工作时 call_llm 永远看不到 transcript 末尾形如
+# "AssistantText（无后续 ToolCall）"的形态（即 final answer）。一旦未来谁
+# 加了新规则把这条边引回来，断言立刻 RuntimeError 暴露 bug，不让
+# ensure_protocol_legal 静默追加伪 HumanMessage 让 LLM 演下去（即"自作主张
+# 第 N 轮"症状）。
 
 
-async def test_call_llm_raises_on_final_aimessage_input() -> None:
-    """末尾是无 tool_calls 的 AIMessage（final answer）→ 立刻 RuntimeError。"""
+async def test_call_llm_raises_on_final_assistant_text_at_transcript_tail() -> None:
+    """transcript 末尾是 AssistantText（final answer 形态）→ 立刻 RuntimeError。"""
+    from agent_lg.transcript import AssistantText, UserText
+
     fake = FakeChatModelWithTools(responses=[AIMessage(content="ignored")])
     chat = fake.bind_tools([])
     call_llm = _make_call_llm(chat, "test prompt")
     state = {
-        "messages": [
-            HumanMessage(content="x"),
-            AIMessage(content="final answer", tool_calls=[]),
+        "messages": [],
+        "transcript": [
+            UserText(content="x"),
+            AssistantText(content="final answer"),
         ],
         "reflection_count": 0,
         "reflection_events": [],
+        "prune_events": [],
     }
-    with pytest.raises(RuntimeError, match="final AIMessage"):
+    with pytest.raises(RuntimeError, match="final AssistantText"):
         await call_llm(state)
 
 
-async def test_call_llm_accepts_human_message_terminal() -> None:
-    """末尾是 HumanMessage（首轮入口形态）→ 不 raise。"""
+async def test_call_llm_raises_when_step_finish_follows_assistant_text() -> None:
+    """transcript 末尾是 AssistantText + StepFinish → 仍被识别为 final，raise。"""
+    from agent_lg.transcript import AssistantText, StepFinish, UserText
+
+    fake = FakeChatModelWithTools(responses=[AIMessage(content="ignored")])
+    chat = fake.bind_tools([])
+    call_llm = _make_call_llm(chat, "test prompt")
+    state = {
+        "messages": [],
+        "transcript": [
+            UserText(content="x"),
+            AssistantText(content="final"),
+            StepFinish(reason="normal"),
+        ],
+        "reflection_count": 0,
+        "reflection_events": [],
+        "prune_events": [],
+    }
+    with pytest.raises(RuntimeError, match="final AssistantText"):
+        await call_llm(state)
+
+
+async def test_call_llm_accepts_user_text_terminal() -> None:
+    """transcript 末尾是 UserText（首轮入口形态）→ 不 raise。"""
+    from agent_lg.transcript import UserText
+
     fake = FakeChatModelWithTools(responses=[AIMessage(content="reply")])
     chat = fake.bind_tools([])
     call_llm = _make_call_llm(chat, "test prompt")
     state = {
-        "messages": [HumanMessage(content="x")],
+        "messages": [],
+        "transcript": [UserText(content="x")],
         "reflection_count": 0,
         "reflection_events": [],
+        "prune_events": [],
     }
     update = await call_llm(state)
     assert "messages" in update
 
 
-async def test_call_llm_accepts_tool_message_terminal() -> None:
-    """末尾是 ToolMessage（mid-loop 工具回参后）→ 不 raise。"""
+async def test_call_llm_accepts_tool_result_terminal() -> None:
+    """transcript 末尾是 ToolResult（mid-loop 工具回参后）→ 不 raise。"""
+    from agent_lg.transcript import ToolCall, ToolResult, UserText
+
     fake = FakeChatModelWithTools(responses=[AIMessage(content="reply")])
     chat = fake.bind_tools([])
     call_llm = _make_call_llm(chat, "test prompt")
     state = {
-        "messages": [
-            HumanMessage(content="x"),
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {"name": "t", "args": {}, "id": "1", "type": "tool_call"}
-                ],
-            ),
-            ToolMessage(content="ok", tool_call_id="1", name="t"),
+        "messages": [],
+        "transcript": [
+            UserText(content="x"),
+            ToolCall(tool_call_id="1", tool_name="t", args={}),
+            ToolResult(tool_call_id="1", tool_name="t", content="ok", status="ok"),
         ],
         "reflection_count": 0,
         "reflection_events": [],
+        "prune_events": [],
     }
     update = await call_llm(state)
     assert "messages" in update
 
 
-async def test_call_llm_accepts_aimessage_with_tool_calls_terminal() -> None:
-    """末尾是带 tool_calls 的 AIMessage（理论上路由会去 tools，不到 call_llm；
-    断言保险：此处也算"非 final"，不 raise）。"""
+async def test_call_llm_accepts_mixed_assistant_with_tool_calls_terminal() -> None:
+    """transcript 末尾是 AssistantText + ToolCall（mixed reply，未结束）→ 不 raise。
+
+    理论上路由会去 tools；这里测断言不会误伤还在执行中的 step。
+    """
+    from agent_lg.transcript import AssistantText, ToolCall, UserText
+
     fake = FakeChatModelWithTools(responses=[AIMessage(content="reply")])
     chat = fake.bind_tools([])
     call_llm = _make_call_llm(chat, "test prompt")
     state = {
-        "messages": [
-            HumanMessage(content="x"),
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {"name": "t", "args": {}, "id": "1", "type": "tool_call"}
-                ],
-            ),
+        "messages": [],
+        "transcript": [
+            UserText(content="x"),
+            AssistantText(content="thinking"),
+            ToolCall(tool_call_id="1", tool_name="t", args={}),
         ],
         "reflection_count": 0,
         "reflection_events": [],
+        "prune_events": [],
     }
     update = await call_llm(state)
     assert "messages" in update
