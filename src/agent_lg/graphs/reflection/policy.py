@@ -4,7 +4,6 @@
 判定，命中即返回（短路）：
 1. consecutive_tool_failures —— 历史倒数 N 条 ToolMessage 全 error
 2. repeated_tool_args —— 历史倒数 N 条 AIMessage(tool_calls) 同名同 args
-3. near_recursion_limit —— messages 长度临近 LangGraph 默认 25 步上限
 
 reflection_count >= REFLECTION_HARD_LIMIT 时直接返 False，防同轮死循环。
 
@@ -13,14 +12,18 @@ reflect 节点只在 route_after_agent 看到"末尾是无 tool_calls 的 AIMess
 （即 final 形态）"时才会被路由进入——graph 拓扑决定。带 tool_calls 的
 AIMessage 会先被 route_after_agent 抢先送去 tools，policy 拿不到判断权。
 所以 policy 实际是"final 时刻的 reviewer 触发器"：在 final 已经写出来
-之后，根据历史病态（失败堆积、重复调用、步数过多）决定要不要把这条
-final 交给 reflect LLM 再审一次。reflect 审完无论 verdict 如何都直接
-END（不会回 call_llm）——continue 放行 final、force_finish 写新 AIMessage
-覆盖之。
+之后，根据历史病态（失败堆积、重复调用）决定要不要把这条 final 交给
+reflect LLM 再审一次。reflect 审完无论 verdict 如何都直接 END
+（不会回 call_llm）——continue 放行 final、force_finish 写新 AIMessage 覆盖之。
 
 历史上还有过两条 _finishing_* 规则（"主 agent 给完 final 但 reflect 觉得
 它不该给"），已移除。详见
 mydocs/specs/2026-05-31-reflection-minimal-fix-design.md。
+
+2026-05-31 又删了 near_recursion_limit 规则：recursion_limit 抬到 100 后,
+"step ≥ 20 触发"的阈值无意义；且"临近递归上限"是 runtime 层职责
+（GraphRecursionError 兜底已处理），不该让 reflect 当兜底。
+详见 mydocs/specs/2026-05-31-prune-context-design.md。
 """
 
 from __future__ import annotations
@@ -31,7 +34,6 @@ from typing import Any
 from langchain_core.messages import AIMessage, ToolMessage
 
 REFLECTION_HARD_LIMIT = 2  # 同轮 reflect 触发上限
-NEAR_RECURSION_THRESHOLD = 20  # LangGraph 默认 25 步，留 5 步预算
 CONSECUTIVE_FAILURE_THRESHOLD = 2
 REPEATED_ARGS_THRESHOLD = 3
 
@@ -49,8 +51,6 @@ def should_reflect(state: dict) -> tuple[bool, str | None]:
         return True, "consecutive_tool_failures"
     if _repeated_tool_args(state):
         return True, "repeated_tool_args"
-    if _near_recursion_limit(state):
-        return True, "near_recursion_limit"
     return False, None
 
 
@@ -78,11 +78,6 @@ def _repeated_tool_args(state: dict) -> bool:
         for m in ai_with_calls[:REPEATED_ARGS_THRESHOLD]
     ]
     return len(set(sigs)) == 1
-
-
-def _near_recursion_limit(state: dict) -> bool:
-    """messages 长度作为 step 代理（每步至少加 1 条 AI/Tool message）。"""
-    return len(state["messages"]) >= NEAR_RECURSION_THRESHOLD
 
 
 def _is_tool_error(msg: ToolMessage) -> bool:

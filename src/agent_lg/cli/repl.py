@@ -244,10 +244,20 @@ class Repl:
 async def run_repl(args: argparse.Namespace) -> None:
     load_dotenv()
     console = Console()
+    # 给 checkpointer 的 serde 注册 PruneStats，避免 LangGraph 1.2 起的
+    # "Deserializing unregistered type" 噪音警告（每轮 checkpoint 刷一次）。
+    # 必须传 allowed_msgpack_modules=tuple(...) 而不是默认 permissive(True)；
+    # permissive 模式下 with_msgpack_allowlist() 是 no-op，仍会警告。
+    # tuple 里要列出我们用到的所有自定义类型 + 默认 SAFE 之外的常用类型。
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+
+    from agent_lg.context.prune import PruneStats
+
+    serde = JsonPlusSerializer(allowed_msgpack_modules=(PruneStats,))
     app = build_react_graph(
         llm=create_chat_model(),
         tools=BUILTIN_TOOLS,
-        checkpointer=InMemorySaver(),
+        checkpointer=InMemorySaver(serde=serde),
     )
     loop = asyncio.get_running_loop()
 

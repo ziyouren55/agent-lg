@@ -94,6 +94,31 @@ def test_render_ignores_unknown_events() -> None:
     assert r._dispatch({"event": "on_llm_new_token", "data": {}}) == []
 
 
+def test_render_recursion_limit_emits_red_panel() -> None:
+    """runtime 兜住 GraphRecursionError 后 yield on_recursion_limit 合成事件，
+    render 应画一条红色 ⚠️ Panel；step 跟着自增。"""
+    r = _make_renderer()
+    msg = AIMessage(content="⚠️ 已达最大推理步数（10 步），本轮中止。")
+    panels = r._dispatch({
+        "event": "on_recursion_limit",
+        "data": {"message": msg},
+    })
+    assert len(panels) == 1
+    assert isinstance(panels[0], Panel)
+    assert "已中止" in str(panels[0].title)
+    assert panels[0].border_style == "red"
+    assert r.step == 1
+
+
+def test_render_recursion_limit_handles_missing_message() -> None:
+    """防御性：data.message 缺失时不崩，画一条 generic 红色 panel。"""
+    r = _make_renderer()
+    panels = r._dispatch({"event": "on_recursion_limit", "data": {}})
+    assert len(panels) == 1
+    assert isinstance(panels[0], Panel)
+    assert panels[0].border_style == "red"
+
+
 async def test_render_consumes_async_event_stream() -> None:
     """端到端：render() 把异步事件流喂给 _dispatch、并打印到 console。
     我们只验"没崩"+"step 自增"，输出内容不 assert（Rich 字符级是 Rich 的事）。

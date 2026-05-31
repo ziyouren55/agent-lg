@@ -17,7 +17,6 @@ from agent_lg.cli.stdin_source import (
     StdinInputSource,
     _install_sigint_guard,
     _install_sigint_guard_unix,
-    _install_sigint_guard_windows_stub,
 )
 
 

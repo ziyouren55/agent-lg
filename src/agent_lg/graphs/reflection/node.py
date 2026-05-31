@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 
-from agent_lg.graphs._messages import ensure_user_terminal
+from agent_lg.graphs._messages import normalize_for_anthropic
 from agent_lg.graphs.reflection import policy
 from agent_lg.graphs.reflection.schema import ReflectionEvent, ReflectionVerdict
 
@@ -48,9 +48,9 @@ def make_reflect_node(reflect_llm: BaseChatModel) -> ReflectNode:
     ).bind(stream=False)
 
     async def reflect_node(state: dict) -> dict[str, Any]:
-        # ensure_user_terminal 兼容 Anthropic 协议（要求 conversation 末尾
-        # 是 user message）。OpenAI 协议宽松，归一对它无害。
-        messages = ensure_user_terminal(state["messages"])
+        # normalize_for_anthropic 兼容 Anthropic 协议两条契约（孤儿 tool_calls
+        # 占位补齐 + 末尾归一）。OpenAI 协议宽松，归一对它无害。
+        messages = normalize_for_anthropic(state["messages"])
         result = await structured.ainvoke(messages)
         verdict = result.get("parsed") if isinstance(result, dict) else None
         parsing_error = result.get("parsing_error") if isinstance(result, dict) else None

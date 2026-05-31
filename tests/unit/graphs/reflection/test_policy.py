@@ -1,4 +1,4 @@
-"""Reflection policy 5 条触发规则测试。
+"""Reflection policy 触发规则测试。
 
 每条规则一个或多个独立 case。state 用最小 dict 形态构造（TypedDict 在
 runtime 是 dict）。"""
@@ -9,7 +9,6 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from agent_lg.graphs.reflection.policy import (
     REFLECTION_HARD_LIMIT,
-    NEAR_RECURSION_THRESHOLD,
     _tool_call_signature,
     should_reflect,
 )
@@ -21,6 +20,7 @@ def _state(messages: list, reflection_count: int = 0) -> dict:
         "messages": messages,
         "reflection_count": reflection_count,
         "reflection_events": [],
+        "prune_events": [],
     }
 
 
@@ -115,12 +115,14 @@ def test_repeated_tool_args_ignores_different_args() -> None:
     assert rule is None
 
 
-def test_near_recursion_limit_triggers_at_threshold() -> None:
-    """messages 长度 >= NEAR_RECURSION_THRESHOLD → 触发 near_recursion_limit。"""
-    msgs = [HumanMessage(content="x")] + [_ai_no_tools(f"step{i}") for i in range(NEAR_RECURSION_THRESHOLD)]
+def test_high_step_count_no_longer_triggers() -> None:
+    """messages 长度 ≥ 旧 NEAR_RECURSION_THRESHOLD（20）且无失败堆积、无重复
+    args → 不再触发。规则已移除，"临近递归上限" 由 runtime 层接
+    GraphRecursionError 兜底，详见 mydocs/specs/2026-05-31-prune-context-design.md。"""
+    msgs: list = [HumanMessage(content="x")] + [_ai_no_tools(f"step{i}") for i in range(50)]
     triggered, rule = should_reflect(_state(msgs))
-    assert triggered is True
-    assert rule == "near_recursion_limit"
+    assert triggered is False
+    assert rule is None
 
 
 def test_finishing_aimessage_with_recent_failures_does_not_trigger() -> None:

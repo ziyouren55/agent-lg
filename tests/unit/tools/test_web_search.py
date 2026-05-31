@@ -13,7 +13,6 @@ import pytest
 from agent_lg.errors import ToolError
 from agent_lg.tools.web_search import (
     _MAX_RESULTS_MAX,
-    _MAX_RESULTS_MIN,
     web_search,
 )
 

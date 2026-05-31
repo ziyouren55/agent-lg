@@ -12,14 +12,21 @@
 改 `runtime.run(prompt)`。测试同步从 `test_turn.py` 改 `test_runtime.py`。
 
 详见 mydocs/specs/2026-05-31-runtime-design.md § 未来扩展。
+
+2026-05-31 起：注入 recursion_limit（来自 settings）；接 GraphRecursionError
+写友好 AIMessage 回 state（仅在有 thread_id 时）。
+设计见 mydocs/specs/2026-05-31-prune-context-design.md。
 """
 
 from __future__ import annotations
 
 from typing import Any, AsyncIterator
 
+from langchain_core.messages import AIMessage
+from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
 
+from agent_lg.config.settings import get_settings
 from agent_lg.graphs.state import initial_react_state
 from agent_lg.runtime.cancellation import (
     CancellationToken,
@@ -51,18 +58,35 @@ async def run_turn(
         astream_events v2 的事件 dict（on_chat_model_end / on_tool_end /
         on_chain_end 等）。Renderer 直接消费。
 
-    异常处理：runtime **不 catch 任何异常**。底层 graph / LLM / 工具抛
-    什么就抛什么，由调用方按场景决策——oneshot 让其冒泡到 main 走非零
-    退出码（决策 #12），REPL 自己 try/except 渲染错误面板。
+    config 注入：始终包含 recursion_limit（来自 settings）；thread_id 存在
+    时附加 configurable.thread_id。
+
+    异常处理：捕获 GraphRecursionError，追加一条友好 AIMessage 写回 state
+    （需 thread_id；oneshot 模式无 checkpoint，只 yield 合成事件）。其他
+    异常仍由调用方处理（决策 #12）。
 
     ContextVar 每轮显式 set：无论调用方是否传 token，都调用
     _set_current_token（传 sentinel 或真 token），确保同一 asyncio task
     内连续跑多轮时不会让上一轮的 token 泄漏到下一轮。
     """
     _set_current_token(token if token is not None else _SENTINEL)
+    settings = get_settings()
     inputs = initial_react_state(user_input)
-    config: dict[str, Any] | None = None
+
+    config: dict[str, Any] = {"recursion_limit": settings.react_recursion_limit}
     if thread_id is not None:
-        config = {"configurable": {"thread_id": thread_id}}
-    async for ev in app.astream_events(inputs, config=config, version="v2"):
-        yield ev
+        config["configurable"] = {"thread_id": thread_id}
+
+    try:
+        async for ev in app.astream_events(inputs, config=config, version="v2"):
+            yield ev
+    except GraphRecursionError:
+        msg = AIMessage(
+            content=(
+                f"⚠️ 已达最大推理步数（{settings.react_recursion_limit} 步），"
+                "本轮中止。请缩小任务范围或分步提问。"
+            )
+        )
+        if thread_id is not None:
+            await app.aupdate_state(config, {"messages": [msg]})
+        yield {"event": "on_recursion_limit", "data": {"message": msg}}

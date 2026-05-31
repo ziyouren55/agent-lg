@@ -59,16 +59,29 @@ async def test_run_turn_uses_initial_react_state() -> None:
     assert msgs[0].content == "hi"
 
 
-async def test_run_turn_threads_thread_id_into_config() -> None:
+async def test_run_turn_threads_thread_id_into_config(monkeypatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    from agent_lg.config.settings import get_settings
+    get_settings.cache_clear()
+
     app = _FakeApp(events=[])
     [ev async for ev in run_turn(app, "hi", thread_id="abc")]  # type: ignore[arg-type]
-    assert app.received_config == {"configurable": {"thread_id": "abc"}}
+    assert app.received_config is not None
+    assert app.received_config["configurable"] == {"thread_id": "abc"}
+    assert "recursion_limit" in app.received_config
 
 
-async def test_run_turn_no_thread_id_passes_none_config() -> None:
+async def test_run_turn_no_thread_id_passes_no_configurable(monkeypatch) -> None:
+    """不传 thread_id 时 config 仍含 recursion_limit，但不应有 configurable.thread_id。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    from agent_lg.config.settings import get_settings
+    get_settings.cache_clear()
+
     app = _FakeApp(events=[])
     [ev async for ev in run_turn(app, "hi")]  # type: ignore[arg-type]
-    assert app.received_config is None
+    assert app.received_config is not None
+    assert "recursion_limit" in app.received_config
+    assert "configurable" not in app.received_config
 
 
 class _CapturingApp:
@@ -181,3 +194,76 @@ async def test_run_turn_token_does_not_leak_across_turns() -> None:
     [ev async for ev in run_turn(app, "b")]  # type: ignore[arg-type]  第二轮不传
     assert seen[0] is t1
     assert seen[1] is _SENTINEL
+
+
+async def test_run_turn_injects_recursion_limit_into_config(monkeypatch) -> None:
+    """run_turn 应该从 settings 读 react_recursion_limit 注入 config。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("REACT_RECURSION_LIMIT", "150")
+
+    from agent_lg.config.settings import get_settings
+    get_settings.cache_clear()
+
+    app = _FakeApp(events=[])
+    [ev async for ev in run_turn(app, "hi", thread_id="abc")]  # type: ignore[arg-type]
+    assert app.received_config is not None
+    assert app.received_config["recursion_limit"] == 150
+    assert app.received_config["configurable"] == {"thread_id": "abc"}
+
+
+class _RecursionApp:
+    """astream_events 抛 GraphRecursionError 的 fake app。aupdate_state 可被记录。"""
+
+    def __init__(self) -> None:
+        self.update_state_called_with: tuple[Any, Any] | None = None
+
+    def astream_events(
+        self,
+        inputs: dict[str, Any],
+        *,
+        config: dict[str, Any] | None = None,
+        version: str = "v2",
+    ):
+        from langgraph.errors import GraphRecursionError
+
+        async def gen():
+            if False:
+                yield  # type: ignore[unreachable]
+            raise GraphRecursionError("limit reached")
+
+        return gen()
+
+    async def aupdate_state(self, config: Any, values: Any) -> None:
+        self.update_state_called_with = (config, values)
+
+
+async def test_run_turn_catches_recursion_error_and_writes_state(monkeypatch) -> None:
+    """GraphRecursionError 被接住、友好 AIMessage 写回 state、合成事件 yield。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    from agent_lg.config.settings import get_settings
+    get_settings.cache_clear()
+
+    app = _RecursionApp()
+    events = [ev async for ev in run_turn(app, "hi", thread_id="t1")]  # type: ignore[arg-type]
+
+    assert any(ev.get("event") == "on_recursion_limit" for ev in events)
+    assert app.update_state_called_with is not None
+    cfg, values = app.update_state_called_with
+    assert cfg["configurable"]["thread_id"] == "t1"
+    assert "messages" in values
+    msg = values["messages"][0]
+    from langchain_core.messages import AIMessage as _AI
+    assert isinstance(msg, _AI)
+    assert "最大推理步数" in msg.content
+
+
+async def test_run_turn_recursion_no_thread_id_skips_state_write(monkeypatch) -> None:
+    """没 thread_id 时不能调 aupdate_state（没有 checkpoint），只 yield 合成事件。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    from agent_lg.config.settings import get_settings
+    get_settings.cache_clear()
+
+    app = _RecursionApp()
+    events = [ev async for ev in run_turn(app, "hi")]  # type: ignore[arg-type]
+    assert any(ev.get("event") == "on_recursion_limit" for ev in events)
+    assert app.update_state_called_with is None

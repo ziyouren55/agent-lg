@@ -27,6 +27,16 @@ class Settings(BaseSettings):
     llm_model_id: str = Field(default="gpt-4o-mini", alias="LLM_MODEL_ID")
     llm_temperature: float = Field(default=0.2, alias="LLM_TEMPERATURE")
 
+    react_recursion_limit: int = Field(default=100, alias="REACT_RECURSION_LIMIT")
+    prune_keep_turns: int = Field(default=2, alias="PRUNE_KEEP_TURNS")
+    prune_tool_output_max_chars: int = Field(
+        default=2000, alias="PRUNE_TOOL_OUTPUT_MAX_CHARS"
+    )
+    prune_protected_tools: list[str] = Field(
+        default_factory=lambda: ["task_write"],
+        alias="PRUNE_PROTECTED_TOOLS",
+    )
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
