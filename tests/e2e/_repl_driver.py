@@ -18,6 +18,7 @@ from rich.console import Console
 
 from agent_lg.cli.render import default_renderer_factory
 from agent_lg.cli.repl import Repl
+from agent_lg.cli.stdin_source import StdinInputSource
 
 
 class _NoOpApp:
@@ -74,7 +75,30 @@ async def _main() -> None:
         app = _FakeSlowApp()
     else:
         app = _NoOpApp()
-    repl = Repl(app=app, console=console, renderer_factory=default_renderer_factory(console))  # type: ignore[arg-type]
+
+    loop = asyncio.get_running_loop()
+
+    # forward reference：StdinInputSource 构造时要 has_current_turn callable，
+    # 但 has_current_turn 要读 repl._current_turn_task。用 closure + dict
+    # 占位解决（与 run_repl 工厂同构）。
+    repl_holder: dict[str, "Repl | None"] = {"repl": None}
+
+    def has_current_turn() -> bool:
+        r = repl_holder["repl"]
+        return (
+            r is not None
+            and r._current_turn_task is not None
+            and not r._current_turn_task.done()
+        )
+
+    source = StdinInputSource(loop=loop, has_current_turn=has_current_turn)
+    repl = Repl(
+        app=app,  # type: ignore[arg-type]
+        console=console,
+        renderer_factory=default_renderer_factory(console),
+        source=source,
+    )
+    repl_holder["repl"] = repl
     await repl.run()
 
 
