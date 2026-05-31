@@ -13,9 +13,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
 
 
 @dataclass(frozen=True)
@@ -26,7 +26,7 @@ class PruneStats:
     truncated_tool_messages: int
     chars_saved: int
     turns_kept_intact: int
-    protected_tools_hit: tuple[str, ...] = field(default_factory=tuple)
+    protected_tools_hit: tuple[str, ...] = ()
     changed: bool = False
 
 
@@ -38,15 +38,13 @@ def prune_for_llm(
     protected_tools: frozenset[str] = frozenset({"task_write"}),
 ) -> tuple[list[BaseMessage], PruneStats]:
     """裁剪 messages 给 LLM 看。返回 (新列表, 统计)。原列表不动。"""
-    from langchain_core.messages import HumanMessage, ToolMessage  # 局部 import 减少模块顶层依赖
-
     if not messages:
         return [], PruneStats(
             original_message_count=0,
             truncated_tool_messages=0,
             chars_saved=0,
             turns_kept_intact=0,
-            protected_tools_hit=tuple(),
+            protected_tools_hit=(),
             changed=False,
         )
 
@@ -57,7 +55,7 @@ def prune_for_llm(
             truncated_tool_messages=0,
             chars_saved=0,
             turns_kept_intact=len(user_indices),
-            protected_tools_hit=tuple(),
+            protected_tools_hit=(),
             changed=False,
         )
 
@@ -91,10 +89,11 @@ def prune_for_llm(
                 content=truncated_content,
                 tool_call_id=m.tool_call_id,
                 name=m.name,
-                status=getattr(m, "status", None) or "success",
+                status=m.status,
             )
         )
         truncated_count += 1
+        # 净节省：扣掉 truncation 标记本身的字符数
         chars_saved += len(content_str) - len(truncated_content)
 
     pruned = new_head + list(tail)
