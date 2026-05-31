@@ -91,15 +91,28 @@ def _install_fake_run_turn(
 ) -> list[dict[str, Any]]:
     """把 repl_mod.run_turn 替换成假货，返回 calls 列表。
 
-    每次调用都 append 一条 {"app", "user_input", "thread_id"}；
-    raise_per_call[i] 设了的话，第 i 次调用 yield 前 raise（模拟 graph / LLM 抛错）。
+    每次调用都 append 一条 {"app", "user_input", "thread_id", "token"};
+    raise_per_call[i] 设了的话，第 i 次调用 yield 前 raise。
     """
     calls: list[dict[str, Any]] = []
     seq = list(raise_per_call or [])
 
-    async def fake_run_turn(app: Any, user_input: str, *, thread_id: str | None = None):
+    async def fake_run_turn(
+        app: Any,
+        user_input: str,
+        *,
+        thread_id: str | None = None,
+        token: Any = None,
+    ):
         idx = len(calls)
-        calls.append({"app": app, "user_input": user_input, "thread_id": thread_id})
+        calls.append(
+            {
+                "app": app,
+                "user_input": user_input,
+                "thread_id": thread_id,
+                "token": token,
+            }
+        )
         exc = seq[idx] if idx < len(seq) else None
         if exc is not None:
             raise exc
@@ -235,7 +248,7 @@ async def test_repl_cancelled_error_during_turn_cancels_and_returns_to_prompt(
 
     call_count = {"n": 0}
 
-    async def fake_run_turn(prompt: str) -> None:
+    async def fake_run_turn(prompt: str, token: Any = None) -> None:
         call_count["n"] += 1
         if call_count["n"] == 1:
             raise _asyncio.CancelledError
@@ -430,3 +443,64 @@ async def test_repl_run_reinstalls_after_each_prompt(
         f"expected 2 reinstalls (after idle KI + after /exit prompt), "
         f"got {len(reinstall_calls)}"
     )
+
+
+async def test_request_cancel_cancels_both_token_and_task() -> None:
+    """_request_cancel 同时 cancel token 和 task。"""
+    import asyncio
+    import contextlib
+
+    from agent_lg.runtime import CancellationToken
+
+    repl, _ = _make_repl(_FakeApp())
+    fake_token = CancellationToken()
+    fake_task: asyncio.Task[None] = asyncio.create_task(asyncio.sleep(10))
+    repl._current_token = fake_token
+    repl._current_turn_task = fake_task
+    try:
+        repl._request_cancel()
+        assert fake_token.cancelled is True
+        # cancel 是请求；让事件循环跑一下让 task 实际进入 cancelled 态
+        await asyncio.sleep(0)
+        assert fake_task.cancelled() or fake_task.done()
+    finally:
+        if not fake_task.done():
+            fake_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await fake_task
+
+
+async def test_request_cancel_when_idle_is_noop() -> None:
+    """空闲期(_current_token=None / _current_turn_task=None)不报错。"""
+    repl, _ = _make_repl(_FakeApp())
+    repl._current_token = None
+    repl._current_turn_task = None
+    repl._request_cancel()  # 不该抛
+
+
+async def test_repl_creates_fresh_token_each_turn(
+    scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """REPL 主循环每轮创建新 token，不复用上一轮的。"""
+    scripted_input(["a", "b", "/exit"])
+    calls = _install_fake_run_turn(monkeypatch)
+    repl, _ = _make_repl(_FakeApp())
+    await repl.run()
+    assert len(calls) == 2
+    t0 = calls[0]["token"]
+    t1 = calls[1]["token"]
+    assert t0 is not None
+    assert t1 is not None
+    assert t0 is not t1
+
+
+async def test_repl_clears_token_after_turn(
+    scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """一轮跑完后，repl._current_token 清成 None（与 _current_turn_task 同步）。"""
+    scripted_input(["hi", "/exit"])
+    _install_fake_run_turn(monkeypatch)
+    repl, _ = _make_repl(_FakeApp())
+    await repl.run()
+    assert repl._current_token is None
+    assert repl._current_turn_task is None

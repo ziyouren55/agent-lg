@@ -40,7 +40,7 @@ from agent_lg.cli.slash import dispatch
 from agent_lg.errors import AgentError
 from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
-from agent_lg.runtime import run_turn
+from agent_lg.runtime import CancellationToken, run_turn
 from agent_lg.tools import BUILTIN_TOOLS
 
 DOUBLE_INTERRUPT_WINDOW_SEC = 1.0
@@ -66,6 +66,7 @@ class Repl:
         # 当前 turn 的 task。SIGINT handler 通过 closure 拿到这个引用，
         # 任务期 Ctrl+C 时 cancel 它（仅它），不动 loop 上其他 task。
         self._current_turn_task: asyncio.Task[Any] | None = None
+        self._current_token: CancellationToken | None = None
 
     @property
     def config(self) -> dict[str, Any]:
@@ -103,8 +104,9 @@ class Repl:
                         return
                     continue
                 try:
+                    self._current_token = CancellationToken()
                     self._current_turn_task = asyncio.create_task(
-                        self._run_turn(line),
+                        self._run_turn(line, self._current_token),
                         name="repl-turn",
                     )
                     await self._current_turn_task
@@ -126,6 +128,7 @@ class Repl:
                     self._last_interrupt_at = 0.0
                 finally:
                     self._current_turn_task = None
+                    self._current_token = None
         finally:
             cleanup()
 
@@ -139,10 +142,10 @@ class Repl:
         except asyncio.CancelledError as e:
             raise KeyboardInterrupt from e
 
-    async def _run_turn(self, prompt: str) -> None:
+    async def _run_turn(self, prompt: str, token: CancellationToken) -> None:
         try:
             await self.renderer.render(
-                run_turn(self.app, prompt, thread_id=self.thread_id)
+                run_turn(self.app, prompt, thread_id=self.thread_id, token=token)
             )
         except AgentError as exc:
             self.console.print(Panel(
@@ -178,6 +181,20 @@ class Repl:
         )
 
     # Task 9 接手：合成 ToolMessage 修圆 graph 状态
+    def _request_cancel(self) -> None:
+        """SIGINT handler 经 call_soon_threadsafe 派回来调这里。
+
+        顺序：先 set token flag（协作式工具立刻看见），再 cancel task
+        （硬中断 await 边界）。token.cancel() 是同步的、不阻塞。
+
+        Phase 2B 起 subagent 后这里加"级联 cancel 所有 child token"。
+        handler 不动。
+        """
+        if self._current_token is not None:
+            self._current_token.cancel()
+        if self._current_turn_task is not None and not self._current_turn_task.done():
+            self._current_turn_task.cancel()
+
     def _cancel_current_turn(self) -> None:
         """Ctrl+C 后修圆 graph 状态。
 
