@@ -537,3 +537,31 @@ def test_derive_for_llm_uses_filter_compacted() -> None:
     rendered = "\n".join(str(getattr(m, "content", "")) for m in msgs)
     assert "头部 q0" not in rendered
     assert "尾部 q1" in rendered
+
+
+def test_summary_assistant_text_projects_to_system_message() -> None:
+    """is_summary=True 的 AssistantText 应投影成 SystemMessage，不是 AIMessage。"""
+    from agent_lg.transcript import AssistantText, UserText
+    from agent_lg.transcript.derive import parts_to_messages
+
+    summary = AssistantText(content="## 目标\nfoo", metadata={"is_summary": True})
+    user = UserText(content="继续")
+    msgs = parts_to_messages([summary, user])
+
+    assert len(msgs) == 2
+    assert isinstance(msgs[0], SystemMessage)
+    assert "## 目标" in msgs[0].content
+    assert isinstance(msgs[1], HumanMessage)
+
+
+def test_normal_assistant_text_still_projects_to_ai_message() -> None:
+    """没有 is_summary 标记的 AssistantText 仍然投影成 AIMessage。"""
+    from agent_lg.transcript import AssistantText
+    from agent_lg.transcript.derive import parts_to_messages
+
+    at = AssistantText(content="normal reply")
+    msgs = parts_to_messages([at])
+
+    assert len(msgs) == 1
+    assert isinstance(msgs[0], AIMessage)
+    assert msgs[0].content == "normal reply"

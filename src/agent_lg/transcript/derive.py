@@ -13,7 +13,7 @@
 
 from __future__ import annotations
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 
 from .parts import (
     AssistantText,
@@ -128,6 +128,11 @@ def parts_to_messages(transcript: list[Part]) -> list[BaseMessage]:
             i += 1
             continue
         if isinstance(part, AssistantText):
+            # is_summary=True 的摘要作为系统背景资料，不是 AI 对用户说的话
+            if part.metadata.get("is_summary"):
+                messages.append(SystemMessage(content=part.content))
+                i += 1
+                continue
             content = part.content
             i += 1
             tool_calls, advance = _collect_following_tool_calls(transcript, i)
