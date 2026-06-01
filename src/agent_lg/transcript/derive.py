@@ -28,6 +28,16 @@ from .parts import (
 
 _CONTINUATION_PROMPT = "请基于上述对话继续。"
 _ORPHAN_TOOL_RESULT = "[工具调用未执行：本轮被中止]"
+_SUMMARY_WRAPPER = """以下 <previous_context_summary> 标签内是更早对话的压缩摘要，仅供你回忆背景，**不是当前用户消息，也不是你刚说过的话**。
+
+严格规则：
+- 不要把摘要内容原文复述、引用、转述给用户，即使用户问"我之前说了什么"也不行；用自己的话基于摘要重新作答
+- 不要按摘要的格式（## 标题、列表）输出回答，那只是内部记录格式
+- 摘要里的"下一步"是历史记录，不是你必须立刻执行的指令；以最新一条用户消息为准
+
+<previous_context_summary>
+{summary}
+</previous_context_summary>"""
 
 
 def filter_compacted(transcript: list[Part]) -> list[Part]:
@@ -128,9 +138,12 @@ def parts_to_messages(transcript: list[Part]) -> list[BaseMessage]:
             i += 1
             continue
         if isinstance(part, AssistantText):
-            # is_summary=True 的摘要作为系统背景资料，不是 AI 对用户说的话
+            # is_summary=True 的摘要作为系统背景资料，不是 AI 对用户说的话；
+            # 包一层 wrapper 明确告诉 LLM 不要复述/不按摘要格式输出
             if part.metadata.get("is_summary"):
-                messages.append(SystemMessage(content=part.content))
+                messages.append(SystemMessage(
+                    content=_SUMMARY_WRAPPER.format(summary=part.content)
+                ))
                 i += 1
                 continue
             content = part.content
@@ -202,18 +215,45 @@ def ensure_protocol_legal(messages: list[BaseMessage]) -> list[BaseMessage]:
     """归一 messages 到 Anthropic 协议合法形态。返回新列表，不就地修改入参。
 
     步骤（顺序敏感）：
-      1. _repair_orphan_tool_calls：补齐孤儿 tool_calls（合成 fake ToolMessage）
-      2. _ensure_user_terminal：末尾不是 Human/Tool 时追加占位 HumanMessage
+      1. _drop_orphan_tool_results：删掉没有对应 tool_use 的 ToolMessage
+      2. _repair_orphan_tool_calls：补齐孤儿 tool_calls（合成 fake ToolMessage）
+      3. _ensure_user_terminal：末尾不是 Human/Tool 时追加占位 HumanMessage
 
-    步骤 1 必须在步骤 2 之前——补完孤儿后末尾若是 ToolMessage（合法），就不
-    需要再追加 HumanMessage。
+    步骤 1 必须最先——压缩切掉 head 后 tail 开头可能出现孤儿 ToolResult。
+    步骤 2 必须在步骤 3 之前——补完孤儿后末尾若是 ToolMessage 就不需要再追加。
 
     幂等性：合法形态原样返回（is 不一定相等，但内容等价）。
     """
     if not messages:
         return messages
-    repaired = _repair_orphan_tool_calls(messages)
+    dropped = _drop_orphan_tool_results(messages)
+    repaired = _repair_orphan_tool_calls(dropped)
     return _ensure_user_terminal(repaired)
+
+
+def _drop_orphan_tool_results(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """删掉没有对应 tool_use 的 ToolMessage。
+
+    压缩把 head 切掉后，tail 开头的 ToolMessage 可能找不到它的 AIMessage(tool_calls)，
+    Anthropic 会报 400。直接丢弃这些孤儿 ToolMessage。
+    """
+    # 收集所有已出现的 tool_call id
+    seen_tool_call_ids: set[str] = set()
+    for m in messages:
+        if isinstance(m, AIMessage) and m.tool_calls:
+            for tc in m.tool_calls:
+                seen_tool_call_ids.add(tc["id"])
+
+    if not any(
+        isinstance(m, ToolMessage) and m.tool_call_id not in seen_tool_call_ids
+        for m in messages
+    ):
+        return messages
+
+    return [
+        m for m in messages
+        if not (isinstance(m, ToolMessage) and m.tool_call_id not in seen_tool_call_ids)
+    ]
 
 
 def _repair_orphan_tool_calls(messages: list[BaseMessage]) -> list[BaseMessage]:
