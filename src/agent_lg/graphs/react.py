@@ -1,7 +1,8 @@
-"""最小 ReAct 图工厂（Phase 2A：加 reflection 节点）。
+"""最小 ReAct 图工厂（Phase 2A：加 reflection 节点；Phase 3：加 compact 节点）。
 
 图结构：
-    START -> call_llm
+    START --(route_compact)--> compact | call_llm
+    compact -> call_llm
     call_llm --(route_after_agent)--> tools | reflect | END
     tools -> call_llm
     reflect --(route_after_reflect)--> call_llm | END
