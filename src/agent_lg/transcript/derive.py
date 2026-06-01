@@ -48,7 +48,6 @@ def filter_compacted(transcript: list[Part]) -> list[Part]:
         return transcript
 
     anchor = transcript[anchor_idx]
-    assert isinstance(anchor, Compaction)
 
     # 定位 tail_start_id 对应的索引
     tail_start_idx: int | None = None
@@ -61,7 +60,7 @@ def filter_compacted(transcript: list[Part]) -> list[Part]:
         return transcript
 
     # 在 anchor 之前找最近一条 is_summary=True 的 AssistantText
-    summary: Part | None = None
+    summary: AssistantText | None = None
     for i in range(anchor_idx - 1, -1, -1):
         p = transcript[i]
         if (
@@ -72,8 +71,8 @@ def filter_compacted(transcript: list[Part]) -> list[Part]:
             break
 
     tail = transcript[tail_start_idx:anchor_idx]
-    # 防御性：把 tail 里的 summary 排掉（如果 tail 区间覆盖了它）
-    tail = [p for p in tail if p is not summary]
+    if summary is not None:
+        tail = [p for p in tail if p.id != summary.id]
 
     if summary is not None:
         return [summary, *tail]

@@ -103,6 +103,6 @@ def test_filter_does_not_mutate_input() -> None:
     summary = AssistantText(content="s", metadata={"is_summary": True})
     anchor = Compaction(tail_start_id=tail.id)
     transcript = [UserText(content="q-old"), tail, summary, anchor]
-    original_len = len(transcript)
+    original = list(transcript)
     filter_compacted(transcript)
-    assert len(transcript) == original_len
+    assert transcript == original
