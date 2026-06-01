@@ -93,3 +93,47 @@ def test_settings_recursion_limit_overridable_via_env(
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
     assert s.react_recursion_limit == 200
+
+
+def test_compact_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """4 个 compact_* 字段有合理默认值。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert s.compact_enabled is True
+    assert s.compact_trigger_chars == 60_000
+    assert s.compact_preserve_recent_chars == 32_000
+    assert s.compact_summary_max_chars == 4_000
+
+
+def test_compact_preserve_must_be_less_than_trigger(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """preserve >= trigger 会让压缩反复触发，model_validator 必须阻止。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    with pytest.raises(ValidationError):
+        Settings(  # type: ignore[call-arg]
+            _env_file=None,
+            compact_trigger_chars=10_000,
+            compact_preserve_recent_chars=10_000,
+        )
+
+
+def test_compact_trigger_chars_overridable_via_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("COMPACT_TRIGGER_CHARS", "12345")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert s.compact_trigger_chars == 12345
+
+
+def test_compact_enabled_overridable_via_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("COMPACT_ENABLED", "false")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert s.compact_enabled is False
