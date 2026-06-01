@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from agent_lg.compaction.policy import pick_split_point, should_compact
-from agent_lg.transcript import AssistantText, UserText
+from agent_lg.transcript import UserText
 
 
 def _msg(content: str) -> UserText:

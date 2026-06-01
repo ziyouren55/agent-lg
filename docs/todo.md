@@ -2,15 +2,7 @@
 
 > 进行中的任务。完成的条目移到 `changelog.md`。
 
-## 当前 —— Compact / 摘要式上下文压缩
-
-消息流分层已落地（2026-06-01，feat/transcript-layering 15 commits），transcript 层稳定 + Part 类型集稳定 + derive 函数测试覆盖到位。compact 是它的天然下一步：transcript 层把更早的多轮对话摘要成一条 `compaction` Part 替换原始 messages，protocol view 派生时只看摘要。在 prune（机械裁剪）之上做"语义压缩"，对应 Claude Code `/compact` 命令的能力。
-
-- [ ] 写 `mydocs/specs/<日期>-compact-design.md`：触发条件（用户 `/compact` 显式调；或 token 估算超阈值自动触发——先做手动版，自动版等用例）；摘要 LLM 选型（与主 agent 同模型 vs. 单独 cheap 模型）；新增 `Compaction` Part 类型 + derive_for_llm 怎么处理它（替换被摘要的 turn 还是夹在尾部）；与 prune 的关系（prune 是机械字节裁剪，compact 是 LLM 语义压缩，两者可叠加）
-- [ ] 写施工 plan 按子任务拆
-- [ ] 实施 + 测试
-
-## 后续 —— Phase 2B 准备：Subagent / Task 委派
+## 当前 —— Phase 2B 准备：Subagent / Task 委派
 
 施工前要先有 spec。先列设计待办，不写施工任务。
 
@@ -42,6 +34,7 @@
 - [x] **reflection 节点协议污染 / 解析鲁棒性 bug**（最小修复，2026-05-31）：schema 收窄 inject_hint + policy 砍 finishing_* + node 删 inject_hint 分支 + react.py call_llm 入口断言 + route_after_reflect 无条件 END。详见 `mydocs/specs/2026-05-31-reflection-minimal-fix-design.md` 与 changelog 2026-05-31
 - [x] **prune-context 上下文裁剪**（2026-05-31，feat/prune-context 分支）：`prune_for_llm` 纯函数 + state.prune_events + settings 4 字段 + runtime recursion_limit 注入 + render `📦 上下文裁剪` 面板。同期两个 hotfix（render 漏 on_recursion_limit + msgpack 警告 / 孤儿 tool_calls normalizer）。详见 changelog 2026-05-31 Phase 2A 收尾包条目
 - [x] **消息流分层 + Part 化**（2026-06-01，feat/transcript-layering 分支，15 commits）：`state["messages"]` 拆成 transcript（list[Part]，append-only 事实流）+ protocol view（`derive_for_llm` 单向投影）。删除 `state.messages` / `_messages.py` / hotfix B 的 `normalize_for_anthropic`——所有"协议层归一"内置在 derive 里。同步迁移：call_llm / tools 节点 / reflect / runtime / REPL Ctrl+C 取消 / GraphRecursionError 补偿全部走 transcript 写。详见 changelog 2026-06-01 条目
+- [x] **Compact 上下文压缩**（2026-06-01，feat/compact-context 分支）：transcript 超阈值自动压缩 + `/compact` 手动命令。只追加两条 Part（summary + anchor），`filter_compacted` 投影前过滤，checkpoint 序列化不退化。详见 changelog 2026-06-01 条目
 
 ## Backlog
 

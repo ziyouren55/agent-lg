@@ -1,5 +1,23 @@
 # 变更记录
 
+## 2026-06-01 — Compact 上下文压缩（feat/compact-context）
+
+**新增**：长对话自动/手动压缩，避免撞 LLM 上下文窗口。
+
+- 新增 `Compaction` Part 类型（只存 `tail_start_id` 指针）+ `AssistantText.metadata`
+- 新增 `transcript.filter_compacted` 投影前过滤函数（独立、不读其他 Part 类型内容）
+- 新增 `compaction/` 模块：`estimate_chars`、`should_compact`、`pick_split_point`、`compact_transcript`
+- LangGraph 拓扑：`START → route_compact → {compact, call_llm}`
+- REPL：`/compact` 斜杠命令手动触发；`Repl._run_compact_now()` 直接调 runner 不走图
+- 渲染：新增 compact start/end 事件面板（成功显示字数变化，失败显示错误）
+- 配置：`compact_enabled=true`、`compact_trigger_chars=60000`、`compact_preserve_recent_chars=32000`、`compact_summary_max_chars=4000`
+
+**关键设计**：压缩**只追加**两条 Part（summary AssistantText + Compaction 锚点），从不修改/删除历史。投影链路从两步变三步（`filter_compacted → parts_to_messages → ensure_protocol_legal`），新增 Part 类型不需要改压缩链路。
+
+**涉及文件**：`src/agent_lg/transcript/{parts,derive,__init__}.py`、`src/agent_lg/runtime/checkpoint.py`、`src/agent_lg/compaction/*`、`src/agent_lg/graphs/{state,react}.py`、`src/agent_lg/cli/{render,slash,repl}.py`、`src/agent_lg/config/settings.py`，及对应单测/集成测试。
+
+---
+
 ## 2026-06-01 — 消息流分层 + Part 化（feat/transcript-layering，15 个 commit）
 
 **根治"到处打补丁"问题**：之前 `state["messages"]` 同时承担 Anthropic 协议层 / LangGraph 节点 IPC / 用户可见日志三种角色，三者不变量打架——任何中断（GraphRecursionError、Ctrl+C、未捕获工具异常）都会留下违反协议契约 1 的尾巴（孤儿 `tool_calls`），靠 hotfix B 的 `normalize_for_anthropic` 在调 LLM 入口合成 fake ToolMessage 占位。每加一个新中断路径都得记得过 normalizer，长期看是补丁堆。
