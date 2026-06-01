@@ -211,8 +211,10 @@ def _detail(kind: str, name: str, data: dict[str, Any]) -> str:
         return "\n".join(parts)
 
     if kind == "on_chat_model_start":
-        msgs_raw = data.get("messages") or []
-        # v2 事件：messages 是 list[list[BaseMessage]]
+        # LangGraph v2 事件：消息在 data["input"]["messages"]，不是 data["messages"]
+        inp = data.get("input") or {}
+        msgs_raw = (inp.get("messages") if isinstance(inp, dict) else None) or data.get("messages") or []
+        # messages 是 list[list[BaseMessage]]
         msgs = msgs_raw[0] if (msgs_raw and isinstance(msgs_raw[0], list)) else msgs_raw
         lines = [f"message_count: {len(msgs)}"]
         for m in msgs:

@@ -84,10 +84,11 @@ def test_write_llm_start_records_messages(tmp_path: Path) -> None:
     from agent_lg.utils.event_log import EventLogSink
 
     sink = EventLogSink(log_dir=str(tmp_path), enabled=True)
+    # LangGraph v2 实际路径：data["input"]["messages"]
     sink.write({
         "event": "on_chat_model_start",
         "name": "call_llm",
-        "data": {"messages": [[SystemMessage(content="sys"), HumanMessage(content="hello")]]},
+        "data": {"input": {"messages": [[SystemMessage(content="sys"), HumanMessage(content="hello")]]}},
     })
     sink.close()
 
