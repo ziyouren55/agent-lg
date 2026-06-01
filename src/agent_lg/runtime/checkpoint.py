@@ -17,6 +17,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from agent_lg.context.prune import PruneStats
 from agent_lg.transcript import (
     AssistantText,
+    Compaction,
     StepFinish,
     StepStart,
     ToolCall,
@@ -31,6 +32,7 @@ ALLOWED_MSGPACK_TYPES: tuple[type, ...] = (
     PruneStats,
     UserText,
     AssistantText,
+    Compaction,
     ToolCall,
     ToolResult,
     StepStart,

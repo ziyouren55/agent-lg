@@ -8,6 +8,7 @@ from .emit import part_from_tool_message, parts_from_ai_message
 from .inspect import find_orphan_tool_calls
 from .parts import (
     AssistantText,
+    Compaction,
     Part,
     StepFinish,
     StepStart,
@@ -18,6 +19,7 @@ from .parts import (
 
 __all__ = [
     "AssistantText",
+    "Compaction",
     "Part",
     "StepFinish",
     "StepStart",
