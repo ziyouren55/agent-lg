@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from io import StringIO
 from typing import Any
 
@@ -66,7 +67,6 @@ class _AsyncStatefulFakeApp:
 
 class _NullInputSource:
     def __init__(self) -> None:
-        import asyncio
         self.cancel_event = asyncio.Event()
 
     async def read_line(self) -> str:
@@ -92,8 +92,6 @@ class _NullRenderer:
 def _make_test_settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
     """注入假 LLM_API_KEY 并构造一个最小 Settings。"""
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
-    from agent_lg.config.settings import get_settings
-    get_settings.cache_clear()
     return Settings(  # type: ignore[call-arg]
         compact_enabled=True,
         compact_trigger_chars=2_000,

@@ -37,6 +37,7 @@ from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
 from agent_lg.runtime import CancellationToken, run_turn
 from agent_lg.tools import BUILTIN_TOOLS
+from agent_lg.compaction import compact_transcript, pick_split_point
 from agent_lg.transcript import ToolResult, find_orphan_tool_calls
 
 DOUBLE_INTERRUPT_WINDOW_SEC = 1.0
@@ -230,8 +231,6 @@ class Repl:
 
     async def _run_compact_now(self) -> None:
         """手动触发上下文压缩。失败只打 panel，不抛。"""
-        from agent_lg.compaction import compact_transcript, pick_split_point
-
         if self.llm is None:
             self.console.print("[red]压缩失败：llm 未初始化[/red]")
             return
