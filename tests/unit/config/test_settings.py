@@ -137,3 +137,16 @@ def test_compact_enabled_overridable_via_env(
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
     assert s.compact_enabled is False
+
+
+def test_compact_trigger_below_preserve_default_via_env_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """只改 trigger 到低于 preserve 默认值（32k）也要触发 validator。
+
+    这是 mode=after 相对 mode=before 的核心价值：任意组合都检查。
+    """
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("COMPACT_TRIGGER_CHARS", "10000")  # 10k < preserve 默认 32k
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]

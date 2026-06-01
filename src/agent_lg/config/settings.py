@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     )
 
     @model_validator(mode="after")
-    def _check_compact_thresholds(self) -> "Settings":
+    def _check_compact_thresholds(self) -> Settings:
         if self.compact_preserve_recent_chars >= self.compact_trigger_chars:
             raise ValueError(
                 "compact_preserve_recent_chars 必须严格小于 compact_trigger_chars，"
