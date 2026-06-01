@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -12,6 +13,7 @@ from agent_lg.transcript import (
     ToolResult,
     UserText,
 )
+from agent_lg.transcript.parts import Compaction
 
 
 class TestUserText:
@@ -188,3 +190,43 @@ class TestPartUnion:
             "step_start",
             "step_finish",
         }
+
+
+def test_compaction_part_has_required_fields() -> None:
+    c = Compaction(tail_start_id="abc-123")
+    assert c.type == "compaction"
+    assert c.tail_start_id == "abc-123"
+    assert c.trigger == "auto"  # 默认 auto
+
+
+def test_compaction_part_trigger_manual() -> None:
+    c = Compaction(tail_start_id="x", trigger="manual")
+    assert c.trigger == "manual"
+
+
+def test_compaction_is_frozen() -> None:
+    c = Compaction(tail_start_id="x")
+    with pytest.raises(ValidationError):
+        c.tail_start_id = "y"  # type: ignore[misc]
+
+
+def test_compaction_has_id_and_timestamp() -> None:
+    c = Compaction(tail_start_id="x")
+    assert c.id  # 自动生成
+    assert c.timestamp is not None
+
+
+def test_assistant_text_metadata_defaults_empty() -> None:
+    a = AssistantText(content="hi")
+    assert a.metadata == {}
+
+
+def test_assistant_text_metadata_accepts_is_summary() -> None:
+    a = AssistantText(content="summary text", metadata={"is_summary": True})
+    assert a.metadata["is_summary"] is True
+
+
+def test_assistant_text_existing_callsites_not_broken() -> None:
+    """没传 metadata 的旧调用方仍然能造对象。"""
+    a = AssistantText(content="x")
+    assert isinstance(a.metadata, dict)

@@ -20,6 +20,7 @@ class UserText(_PartBase):
 class AssistantText(_PartBase):
     type: Literal["assistant_text"] = "assistant_text"
     content: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class ToolCall(_PartBase):
@@ -46,4 +47,12 @@ class StepFinish(_PartBase):
     reason: Literal["normal", "interrupted", "recursion_limit"] = "normal"
 
 
-Part = UserText | AssistantText | ToolCall | ToolResult | StepStart | StepFinish
+class Compaction(_PartBase):
+    """上下文压缩锚点。压缩时往 transcript 末尾追加这条，
+    `tail_start_id` 指向"保留尾部"的第一个 Part。filter_compacted 据此裁头。"""
+    type: Literal["compaction"] = "compaction"
+    tail_start_id: str
+    trigger: Literal["auto", "manual"] = "auto"
+
+
+Part = UserText | AssistantText | ToolCall | ToolResult | StepStart | StepFinish | Compaction
