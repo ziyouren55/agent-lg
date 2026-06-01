@@ -123,10 +123,10 @@ def test_compact_trigger_chars_overridable_via_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
-    monkeypatch.setenv("COMPACT_TRIGGER_CHARS", "12345")
+    monkeypatch.setenv("COMPACT_TRIGGER_CHARS", "100000")
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
-    assert s.compact_trigger_chars == 12345
+    assert s.compact_trigger_chars == 100_000
 
 
 def test_compact_enabled_overridable_via_env(

@@ -47,29 +47,14 @@ class Settings(BaseSettings):
         default=4_000, alias="COMPACT_SUMMARY_MAX_CHARS"
     )
 
-    @model_validator(mode="before")
-    @classmethod
-    def _check_compact_thresholds(cls, data: dict) -> dict:  # type: ignore[override]
-        trigger_key = next(
-            (k for k in ("compact_trigger_chars", "COMPACT_TRIGGER_CHARS") if k in data),
-            None,
-        )
-        preserve_key = next(
-            (k for k in ("compact_preserve_recent_chars", "COMPACT_PRESERVE_RECENT_CHARS") if k in data),
-            None,
-        )
-        if trigger_key and preserve_key:
-            try:
-                trigger = int(data[trigger_key])
-                preserve = int(data[preserve_key])
-            except (TypeError, ValueError):
-                return data
-            if preserve >= trigger:
-                raise ValueError(
-                    "compact_preserve_recent_chars 必须严格小于 compact_trigger_chars，"
-                    "否则压缩后仍超阈值会反复触发"
-                )
-        return data
+    @model_validator(mode="after")
+    def _check_compact_thresholds(self) -> "Settings":
+        if self.compact_preserve_recent_chars >= self.compact_trigger_chars:
+            raise ValueError(
+                "compact_preserve_recent_chars 必须严格小于 compact_trigger_chars，"
+                "否则压缩后仍超阈值会反复触发"
+            )
+        return self
 
 
 @lru_cache(maxsize=1)
