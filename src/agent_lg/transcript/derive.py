@@ -70,7 +70,11 @@ def filter_compacted(transcript: list[Part]) -> list[Part]:
             summary = p
             break
 
-    tail = transcript[tail_start_idx:anchor_idx]
+    # 锚点前面是"被压缩的尾巴"，锚点后面是压缩后继续追加的新内容。
+    # 两段都要保留；锚点本身（Compaction Part）不在 messages 里。
+    pre_anchor = transcript[tail_start_idx:anchor_idx]
+    post_anchor = list(transcript[anchor_idx + 1:])
+    tail = pre_anchor + post_anchor
     if summary is not None:
         tail = [p for p in tail if p.id != summary.id]
 

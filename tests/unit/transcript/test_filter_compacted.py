@@ -98,6 +98,29 @@ def test_anchor_at_beginning_no_summary() -> None:
     assert out == [tail]
 
 
+def test_new_turn_parts_after_anchor_included() -> None:
+    """压缩后继续追加的新轮内容（anchor 之后）也要出现在投影里。
+
+    真实 transcript 结构：
+      [old_head, tail_parts..., summary, Compaction, new_turn_user, new_turn_ai, ...]
+    filter_compacted 应返回：
+      [summary, tail_parts..., new_turn_user, new_turn_ai, ...]
+    """
+    u1 = UserText(content="old-q")
+    a1 = AssistantText(content="old-a")
+    tail_u = UserText(content="tail-q")
+    tail_a = AssistantText(content="tail-a")
+    summary = AssistantText(content="摘要", metadata={"is_summary": True})
+    anchor = Compaction(tail_start_id=tail_u.id)
+    # 压缩后新一轮追加的内容
+    new_u = UserText(content="new-q")
+    new_a = AssistantText(content="new-a")
+    transcript = [u1, a1, tail_u, tail_a, summary, anchor, new_u, new_a]
+
+    out = filter_compacted(transcript)
+    assert out == [summary, tail_u, tail_a, new_u, new_a]
+
+
 def test_filter_does_not_mutate_input() -> None:
     tail = UserText(content="q")
     summary = AssistantText(content="s", metadata={"is_summary": True})
