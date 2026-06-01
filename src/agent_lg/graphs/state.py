@@ -13,7 +13,7 @@ mydocs/specs/2026-05-31-prune-context-design.md。
 from __future__ import annotations
 
 import operator
-from typing import Annotated, TypedDict
+from typing import Annotated, Any, TypedDict
 
 from agent_lg.context.prune import PruneStats
 from agent_lg.graphs.reflection.schema import ReflectionEvent
@@ -31,6 +31,7 @@ class ReactState(TypedDict):
     reflection_count: int
     reflection_events: Annotated[list[ReflectionEvent], operator.add]
     prune_events: Annotated[list[PruneStats], operator.add]
+    compact_events: Annotated[list[dict[str, Any]], operator.add]
 
 
 def initial_react_state(user_input: str) -> ReactState:
@@ -44,4 +45,5 @@ def initial_react_state(user_input: str) -> ReactState:
         "reflection_count": 0,
         "reflection_events": [],
         "prune_events": [],
+        "compact_events": [],
     }

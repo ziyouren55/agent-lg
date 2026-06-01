@@ -57,3 +57,24 @@ async def test_transcript_reducer_does_not_affect_initial_value() -> None:
     assert len(s["transcript"]) == 2
     fresh = initial_react_state("hi")
     assert len(fresh["transcript"]) == 1
+
+
+def test_react_state_has_compact_events_field() -> None:
+    from agent_lg.graphs.state import ReactState
+    annotations = ReactState.__annotations__
+    assert "compact_events" in annotations
+
+
+def test_compact_events_uses_operator_add_reducer() -> None:
+    """compact_events 必须用 operator.add 才能 append（不是覆盖）。"""
+    import operator
+    from typing import get_args, get_origin, get_type_hints
+    from agent_lg.graphs.state import ReactState
+
+    # get_type_hints resolves ForwardRef strings (caused by from __future__ import annotations)
+    hints = get_type_hints(ReactState, include_extras=True)
+    field = hints["compact_events"]
+    # Annotated[list[...], operator.add]
+    assert get_origin(field) is not None  # 是 Annotated
+    args = get_args(field)
+    assert operator.add in args
