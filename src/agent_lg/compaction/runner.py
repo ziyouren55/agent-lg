@@ -18,7 +18,7 @@ class CompactStats(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     success: bool
-    trigger: str  # "auto" | "manual"
+    trigger: Literal["auto", "manual"]
     chars_before: int
     chars_after: int
     error_message: str = ""
