@@ -26,7 +26,7 @@ from agent_lg.transcript import (
 )
 
 # 所有需要在 checkpoint 里 round-trip 的自定义 pydantic 类型。
-# 加新类型时改这里 + 给 tests/integration/runtime/test_checkpoint_serde.py
+# 加新类型时改这里 + 给 tests/integration/runtime/test_checkpoint_serde_round_trip.py
 # 加对应的 round-trip 断言。
 ALLOWED_MSGPACK_TYPES: tuple[type, ...] = (
     PruneStats,
