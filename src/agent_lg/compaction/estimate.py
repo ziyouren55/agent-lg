@@ -1,4 +1,4 @@
-"""字数估算：transcript → 字符数。MVP 用 chars/4 粗估 token，不接 tiktoken。"""
+"""字数估算：transcript → 字符数。避免引入 tiktoken 依赖，当前阶段 chars/4 粗估精度足够。"""
 from __future__ import annotations
 
 import json
@@ -26,12 +26,11 @@ def estimate_chars(transcript: list[Part]) -> int:
             total += len(part.content)
         elif isinstance(part, ToolCall):
             total += len(part.tool_name)
-            try:
-                total += len(json.dumps(part.args, ensure_ascii=False))
-            except (TypeError, ValueError):
-                total += len(str(part.args))
+            total += len(json.dumps(part.args, ensure_ascii=False))
         elif isinstance(part, ToolResult):
             total += len(part.content)
         elif isinstance(part, (StepStart, StepFinish, Compaction)):
-            continue
+            pass
+        else:
+            raise TypeError(f"estimate_chars: unhandled Part type {type(part).__name__}")
     return total

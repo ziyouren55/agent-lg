@@ -35,15 +35,19 @@ def test_compaction_self_skipped() -> None:
 
 def test_tool_call_counts_name_and_args() -> None:
     n = estimate_chars([ToolCall(tool_call_id="1", tool_name="read_file", args={"path": "a"})])
-    # 名字 9 字符 + json 至少 14 字符
-    assert n >= len("read_file") + len('{"path": "a"}')
+    assert n == len("read_file") + len('{"path": "a"}')
+
+
+def test_tool_call_empty_args() -> None:
+    n = estimate_chars([ToolCall(tool_call_id="1", tool_name="x", args={})])
+    assert n == len("x") + len("{}")
 
 
 def test_tool_result_counts_content() -> None:
     n = estimate_chars([
         ToolResult(tool_call_id="1", tool_name="r", content="hello world", status="ok")
     ])
-    assert n >= len("hello world")
+    assert n == len("hello world")
 
 
 def test_combined() -> None:
