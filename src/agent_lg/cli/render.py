@@ -206,14 +206,14 @@ class PanelRenderer:
             return self._render_recursion_limit(event)
         if kind == "on_chain_start":
             name = event.get("name")
-            if name == "compact" and self.debug:
-                return [Text("正在压缩上下文…", style="dim")]
+            if name == "compact":
+                return [Text.from_markup("[dim]⏳ 正在压缩上下文…[/dim]")]
             return []
         if kind == "on_chain_end":
             name = event.get("name")
             # compact 面板无论 debug 模式都显示
             if name == "compact":
-                return self._render_compact_panel(event)
+                return self._render_compact_status(event)
             if self.debug:
                 panels = self._render_reflection_if_any(event)
                 panels.extend(self._render_prune_if_any(event))
@@ -266,7 +266,7 @@ class PanelRenderer:
             border_style="dim",
         )
 
-    def _render_compact_panel(self, event: dict) -> list[ConsoleRenderable]:
+    def _render_compact_status(self, event: dict) -> list[ConsoleRenderable]:
         output = event.get("data", {}).get("output", {})
         if not isinstance(output, dict):
             return []
@@ -279,20 +279,13 @@ class PanelRenderer:
         chars_after = latest.get("chars_after", 0)
 
         if success:
-            body = f"{chars_before:,} → {chars_after:,} 字（节省 {chars_before - chars_after:,}）"
-            return [Panel(
-                Text(body),
-                title=f"step {self.step} · compact 完成",
-                border_style="green",
+            saved = chars_before - chars_after
+            return [Text.from_markup(
+                f"[dim]✓ 上下文压缩完成（{chars_before:,} → {chars_after:,} 字，节省 {saved:,} 字）[/dim]"
             )]
         else:
             err = latest.get("error_message", "未知原因")
-            body = f"压缩失败：{err}\n（主推理已继续，上下文未变）"
-            return [Panel(
-                Text(body),
-                title=f"step {self.step} · compact 失败",
-                border_style="red",
-            )]
+            return [Text.from_markup(f"[yellow]✗ 压缩失败：{err}（主推理已继续）[/yellow]")]
 
     def _render_reflection_panel(self, ev: dict) -> Panel:
         body_lines = [

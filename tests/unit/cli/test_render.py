@@ -581,8 +581,9 @@ def test_renderer_dispatches_compact_started_in_debug() -> None:
 
 
 def test_renderer_dispatches_compact_ended_success() -> None:
+    from rich.text import Text
     r, _ = _make_renderer_with_console(force_terminal=True)
-    r.debug = False  # success panel 即使非 debug 也显示
+    r.debug = False
     event = {
         "event": "on_chain_end",
         "name": "compact",
@@ -598,15 +599,15 @@ def test_renderer_dispatches_compact_ended_success() -> None:
             }
         },
     }
-    panels = r._dispatch(event)
-    from rich.panel import Panel
-    assert len(panels) >= 1
-    panel = next(p for p in panels if isinstance(p, Panel))
-    assert "compact" in str(panel.title).lower() or "压缩" in str(panel.title)
-    assert panel.border_style == "green"
+    items = r._dispatch(event)
+    assert len(items) == 1
+    assert isinstance(items[0], Text)
+    assert "压缩" in str(items[0])
+    assert "60" in str(items[0])
 
 
 def test_renderer_dispatches_compact_ended_failure() -> None:
+    from rich.text import Text
     r, _ = _make_renderer_with_console(force_terminal=True)
     event = {
         "event": "on_chain_end",
@@ -623,10 +624,10 @@ def test_renderer_dispatches_compact_ended_failure() -> None:
             }
         },
     }
-    panels = r._dispatch(event)
-    from rich.panel import Panel
-    panel = next(p for p in panels if isinstance(p, Panel))
-    assert panel.border_style == "red"
+    items = r._dispatch(event)
+    assert len(items) == 1
+    assert isinstance(items[0], Text)
+    assert "失败" in str(items[0])
 
 
 def test_renderer_skips_compact_event_without_events_list() -> None:
@@ -735,3 +736,51 @@ def test_task_write_tool_result_not_truncated() -> None:
     body = str(panels[0].renderable)
     assert "task 39" in body
     assert "省略" not in body
+
+
+def test_compact_start_shows_dim_text_in_non_debug() -> None:
+    """非 debug 模式：compact 开始显示单行 dim 文字。"""
+    r = _make_renderer()
+    event = {"event": "on_chain_start", "name": "compact", "data": {}}
+    items = r._dispatch(event)
+    assert len(items) == 1
+    text = str(items[0])
+    assert "压缩" in text
+
+
+def test_compact_end_success_shows_dim_text() -> None:
+    """compact 完成（成功）显示单行含字数的 dim 文字，不是 Panel。"""
+    from rich.text import Text
+
+    r = _make_renderer()
+    event = {
+        "event": "on_chain_end",
+        "name": "compact",
+        "data": {"output": {"compact_events": [
+            {"success": True, "chars_before": 3000, "chars_after": 1800, "trigger": "auto"}
+        ]}},
+    }
+    items = r._dispatch(event)
+    assert len(items) == 1
+    assert isinstance(items[0], Text)
+    text = str(items[0])
+    assert "3" in text   # chars_before
+    assert "1" in text   # chars_after
+    assert "压缩" in text
+
+
+def test_compact_end_failure_shows_warning_text() -> None:
+    """compact 失败显示警告文字。"""
+    r = _make_renderer()
+    event = {
+        "event": "on_chain_end",
+        "name": "compact",
+        "data": {"output": {"compact_events": [
+            {"success": False, "chars_before": 3000, "chars_after": 3000,
+             "error_message": "LLM returned empty summary", "trigger": "auto"}
+        ]}},
+    }
+    items = r._dispatch(event)
+    assert len(items) == 1
+    text = str(items[0])
+    assert "失败" in text
