@@ -148,6 +148,7 @@ def _install_fake_run_turn(
         *,
         thread_id: str | None = None,
         token: Any = None,
+        sink: Any = None,
     ):
         idx = len(calls)
         calls.append(

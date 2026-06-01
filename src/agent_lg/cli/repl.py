@@ -39,6 +39,7 @@ from agent_lg.runtime import CancellationToken, run_turn
 from agent_lg.tools import BUILTIN_TOOLS
 from agent_lg.compaction import compact_transcript, pick_split_point
 from agent_lg.transcript import ToolResult, find_orphan_tool_calls
+from agent_lg.utils.event_log import EventLogSink, open_session
 
 DOUBLE_INTERRUPT_WINDOW_SEC = 1.0
 
@@ -63,6 +64,15 @@ class Repl:
         self.settings = settings
         self.thread_id = uuid4().hex
         self._last_interrupt_at = 0.0
+        # 启动时建 sink，整个 session 共享（一次启动一个日志文件）
+        if settings is not None:
+            self._sink: EventLogSink = open_session(
+                log_dir=settings.log_dir,
+                enabled=settings.log_enabled,
+                max_files=settings.log_max_files,
+            )
+        else:
+            self._sink = EventLogSink(enabled=False)
         # 当前 turn 的 task。前端（StdinInputSource）的 sigint handler 通过
         # has_current_turn closure 间接读这个引用。
         self._current_turn_task: asyncio.Task[Any] | None = None
@@ -142,11 +152,12 @@ class Repl:
                     self._current_token = None
         finally:
             await self.source.close()
+            self._sink.close()
 
     async def _run_turn(self, prompt: str, token: CancellationToken) -> None:
         try:
             await self.renderer.render(
-                run_turn(self.app, prompt, thread_id=self.thread_id, token=token)
+                run_turn(self.app, prompt, thread_id=self.thread_id, token=token, sink=self._sink)
             )
         except AgentError as exc:
             self.console.print(Panel(

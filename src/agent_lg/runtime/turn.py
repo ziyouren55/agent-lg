@@ -40,7 +40,7 @@ from agent_lg.transcript import (
     ToolResult,
     find_orphan_tool_calls,
 )
-from agent_lg.utils.event_log import EventLogSink
+from agent_lg.utils.event_log import EventLogSink, open_session
 
 
 def _recursion_limit_text(limit: int) -> str:
@@ -61,6 +61,7 @@ async def run_turn(
     *,
     thread_id: str | None = None,
     token: CancellationToken | None = None,
+    sink: EventLogSink | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """跑一轮 agent，吐 LangGraph astream_events v2 的事件流。
 
@@ -73,6 +74,8 @@ async def run_turn(
         token: 可选取消把柄。caller 持有它以便 cancel 当前 turn。
             None 时 runtime 不 set ContextVar，工具拿到的是 sentinel
             （永不 cancel）——oneshot 模式走这条路。
+        sink: 可选外部 EventLogSink。REPL 模式由 run_repl 在启动时创建并跨轮
+            共享（一次启动一个文件）；None 时自建一个临时 sink（oneshot / 测试）。
 
     Yields:
         astream_events v2 的事件 dict（on_chat_model_end / on_tool_end /
@@ -105,11 +108,16 @@ async def run_turn(
     if thread_id is not None:
         config["configurable"] = {"thread_id": thread_id}
 
-    sink = EventLogSink(log_dir=settings.log_dir, enabled=settings.log_enabled)
-    sink.turn_start(user_input)
+    _own_sink = sink is None
+    _sink = sink if sink is not None else open_session(
+        log_dir=settings.log_dir,
+        enabled=settings.log_enabled,
+        max_files=settings.log_max_files,
+    )
+    _sink.turn_start(user_input)
     try:
         async for ev in app.astream_events(inputs, config=config, version="v2"):
-            sink.write(ev)
+            _sink.write(ev)
             yield ev
     except GraphRecursionError:
         friendly_text = _recursion_limit_text(settings.react_recursion_limit)
@@ -141,5 +149,8 @@ async def run_turn(
                 },
             )
         synthetic = {"event": "on_recursion_limit", "data": {"content": friendly_text}}
-        sink.write(synthetic)
+        _sink.write(synthetic)
         yield synthetic
+    finally:
+        if _own_sink:
+            _sink.close()

@@ -40,6 +40,7 @@ class Settings(BaseSettings):
 
     log_enabled: bool = Field(default=True, alias="LOG_ENABLED")
     log_dir: str = Field(default="logs", alias="LOG_DIR")
+    log_max_files: int = Field(default=20, alias="LOG_MAX_FILES")
 
     compact_enabled: bool = Field(default=True, alias="COMPACT_ENABLED")
     compact_trigger_chars: int = Field(default=60_000, alias="COMPACT_TRIGGER_CHARS")
