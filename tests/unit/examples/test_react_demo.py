@@ -10,8 +10,10 @@ from typing import Any, Sequence
 from langchain_core.language_models.fake_chat_models import (
     FakeMessagesListChatModel,
 )
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage
 
+from agent_lg.graphs.state import initial_react_state
+from agent_lg.transcript import AssistantText
 from examples.react_demo import build_demo
 
 
@@ -28,13 +30,9 @@ async def test_react_demo_accepts_fake_llm_and_tools() -> None:
     # 注意：tools=[] 表示明确传空表，跟 None（用 BUILTIN_TOOLS 默认）不同
     app = build_demo(llm=fake, tools=[])
 
-    result = await app.ainvoke(
-        {
-            "messages": [HumanMessage(content="ping")],
-            "reflection_count": 0,
-            "reflection_events": [],
-        }
-    )
+    result = await app.ainvoke(initial_react_state("ping"))
 
-    msgs = result["messages"]
-    assert any(isinstance(m, AIMessage) and m.content == "ack" for m in msgs)
+    transcript = result["transcript"]
+    assert any(
+        isinstance(p, AssistantText) and p.content == "ack" for p in transcript
+    )

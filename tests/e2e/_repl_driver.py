@@ -39,7 +39,7 @@ class _NoOpApp:
 
     def get_state(self, config: dict) -> Any:
         snap = type("S", (), {})()
-        snap.values = {"messages": []}
+        snap.values = {"transcript": []}
         return snap
 
     def update_state(self, config: dict, values: dict) -> None:
@@ -61,7 +61,7 @@ class _FakeSlowApp:
     def get_state(self, *_args, **_kwargs):
         from types import SimpleNamespace
 
-        return SimpleNamespace(values={"messages": []})
+        return SimpleNamespace(values={"transcript": []})
 
     def update_state(self, *_args, **_kwargs):
         return None

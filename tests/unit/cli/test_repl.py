@@ -16,13 +16,18 @@ from io import StringIO
 from typing import Any, AsyncIterator
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from rich.console import Console
 
 from agent_lg.cli import repl as repl_mod
 from agent_lg.cli.input_source import InputSource
 from agent_lg.cli.repl import Repl
 from agent_lg.errors import ConfigError
+from agent_lg.transcript import (
+    AssistantText,
+    ToolCall,
+    ToolResult,
+    UserText,
+)
 
 
 class _FakeRenderer:
@@ -48,7 +53,7 @@ class _FakeApp:
     """
 
     def get_state(self, config: dict) -> Any:
-        return type("S", (), {"values": {"messages": []}})()
+        return type("S", (), {"values": {"transcript": []}})()
 
     def update_state(self, config: dict, values: dict) -> None:
         return None
@@ -62,23 +67,23 @@ class _FakeApp:
 class _StatefulFakeApp:
     """带 get_state / update_state 的 fake app，模拟 LangGraph 状态。
 
-    state.values["messages"] 是 list[BaseMessage]。
-    update_state 用 add_messages 的追加语义（这里直接 list extend）。
+    state.values["transcript"] 是 list[Part]。
+    update_state 用 operator.add 的追加语义（这里直接 list extend）。
     """
 
-    def __init__(self, initial_messages: list) -> None:
-        self._messages = list(initial_messages)
+    def __init__(self, initial_transcript: list) -> None:
+        self._transcript = list(initial_transcript)
         self.update_calls: list[dict] = []
 
     def get_state(self, config: dict) -> Any:
         snap = type("S", (), {})()
-        snap.values = {"messages": list(self._messages)}
+        snap.values = {"transcript": list(self._transcript)}
         return snap
 
     def update_state(self, config: dict, values: dict) -> None:
         self.update_calls.append(values)
-        new_msgs = values.get("messages", [])
-        self._messages.extend(new_msgs)
+        new_parts = values.get("transcript", [])
+        self._transcript.extend(new_parts)
 
 
 class _ScriptedInputSource:
@@ -324,56 +329,72 @@ async def test_repl_idle_double_ctrl_c_outside_window_does_not_exit() -> None:
     repl._handle_idle_interrupt()  # 不应抛 SystemExit
 
 
-async def test_repl_cancel_appends_synthetic_tool_message_for_unpaired_calls() -> None:
-    """last AIMessage 有 2 个 tool_call、0 个 ToolMessage 配对：
-    应追加 2 条 [CANCELLED] ToolMessage，每个 tool_call_id 对得上。"""
-    ai = AIMessage(
-        content="",
-        tool_calls=[
-            {"id": "call_1", "name": "read_file", "args": {"path": "a.txt"}},
-            {"id": "call_2", "name": "list_dir", "args": {"path": "."}},
-        ],
-    )
-    fake_app = _StatefulFakeApp(initial_messages=[ai])
+async def test_repl_cancel_appends_synthetic_tool_result_for_unpaired_calls() -> None:
+    """transcript 里有 2 个孤儿 ToolCall：
+    应追加 2 条 [CANCELLED] ToolResult Parts，每个 tool_call_id 对得上。"""
+    transcript = [
+        UserText(content="hi"),
+        AssistantText(content="thinking"),
+        ToolCall(tool_call_id="call_1", tool_name="read_file", args={"path": "a.txt"}),
+        ToolCall(tool_call_id="call_2", tool_name="list_dir", args={"path": "."}),
+    ]
+    fake_app = _StatefulFakeApp(initial_transcript=transcript)
     repl, _ = _make_repl(fake_app)
 
     repl._cancel_current_turn()
 
     assert len(fake_app.update_calls) == 1
-    appended = fake_app.update_calls[0]["messages"]
+    appended = fake_app.update_calls[0]["transcript"]
     assert len(appended) == 2
-    ids = {m.tool_call_id for m in appended}
+    ids = {p.tool_call_id for p in appended}
     assert ids == {"call_1", "call_2"}
-    for m in appended:
-        assert isinstance(m, ToolMessage)
-        assert "[CANCELLED]" in m.content
+    names = {p.tool_name for p in appended}
+    assert names == {"read_file", "list_dir"}
+    for p in appended:
+        assert isinstance(p, ToolResult)
+        assert p.status == "error"
+        assert "[CANCELLED]" in p.content
 
 
 async def test_repl_cancel_skips_already_paired_tool_calls() -> None:
-    """last AIMessage 有 2 个 tool_call，其中 1 个已配对 ToolMessage：
+    """transcript 有 2 个 ToolCall，其中 1 个已配对 ToolResult：
     只补另一个未配对的。"""
-    ai = AIMessage(
-        content="",
-        tool_calls=[
-            {"id": "call_1", "name": "read_file", "args": {"path": "a.txt"}},
-            {"id": "call_2", "name": "list_dir", "args": {"path": "."}},
-        ],
-    )
-    paired = ToolMessage(content="ok", tool_call_id="call_1")
-    fake_app = _StatefulFakeApp(initial_messages=[ai, paired])
+    transcript = [
+        UserText(content="hi"),
+        ToolCall(tool_call_id="call_1", tool_name="read_file", args={"path": "a.txt"}),
+        ToolCall(tool_call_id="call_2", tool_name="list_dir", args={"path": "."}),
+        ToolResult(
+            tool_call_id="call_1",
+            tool_name="read_file",
+            content="ok",
+            status="ok",
+        ),
+    ]
+    fake_app = _StatefulFakeApp(initial_transcript=transcript)
     repl, _ = _make_repl(fake_app)
 
     repl._cancel_current_turn()
 
     assert len(fake_app.update_calls) == 1
-    appended = fake_app.update_calls[0]["messages"]
+    appended = fake_app.update_calls[0]["transcript"]
     assert len(appended) == 1
     assert appended[0].tool_call_id == "call_2"
+    assert isinstance(appended[0], ToolResult)
 
 
-async def test_repl_cancel_noop_when_last_is_not_ai_with_tool_calls() -> None:
-    """last 是 HumanMessage 或没 tool_calls 的 AIMessage：不调 update_state。"""
-    fake_app = _StatefulFakeApp(initial_messages=[HumanMessage(content="hi")])
+async def test_repl_cancel_noop_when_no_orphan_tool_calls() -> None:
+    """transcript 里没有孤儿 ToolCall：不调 update_state。"""
+    fake_app = _StatefulFakeApp(initial_transcript=[UserText(content="hi")])
+    repl, _ = _make_repl(fake_app)
+
+    repl._cancel_current_turn()
+
+    assert fake_app.update_calls == []
+
+
+async def test_repl_cancel_noop_when_transcript_empty() -> None:
+    """transcript 空：不调 update_state。"""
+    fake_app = _StatefulFakeApp(initial_transcript=[])
     repl, _ = _make_repl(fake_app)
 
     repl._cancel_current_turn()

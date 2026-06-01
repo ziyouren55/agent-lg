@@ -2,6 +2,8 @@
 
 零联网：用 FakeMessagesListChatModel 控制 LLM 第 N 轮吐什么。
 零文件 IO：用 @tool 装饰的内存 fake_tool，不依赖 read_file。
+
+Step 8.3 起：state 不再有 messages 字段；断言走 transcript（Part 序列）。
 """
 
 from __future__ import annotations
@@ -9,13 +11,23 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END
 
 from agent_lg.graphs import build_react_graph
 from agent_lg.graphs.react import _make_call_llm
 from agent_lg.graphs.reflection.schema import ReflectionVerdict
+from agent_lg.graphs.state import initial_react_state
+from agent_lg.transcript import (
+    AssistantText,
+    StepFinish,
+    StepStart,
+    ToolCall,
+    ToolResult,
+    UserText,
+)
 from tests.unit.graphs._fakes import FakeChatModelWithTools, FakeWithStructured
 
 
@@ -56,25 +68,28 @@ def _ai_with_tool_call(name: str, args: dict, call_id: str = "call_1") -> AIMess
     )
 
 
+def _last_assistant_text(transcript: list) -> AssistantText | None:
+    for p in reversed(transcript):
+        if isinstance(p, AssistantText):
+            return p
+    return None
+
+
 async def test_react_no_tool_call_finishes_immediately() -> None:
     fake = FakeChatModelWithTools(
         responses=[AIMessage(content="direct answer, no tool needed")]
     )
     app = build_react_graph(llm=fake, tools=[echo])
 
-    result = await app.ainvoke(
-        {
-            "messages": [HumanMessage(content="hi")],
-            "reflection_count": 0,
-            "reflection_events": [],
-        }
-    )
+    result = await app.ainvoke(initial_react_state("hi"))
 
-    msgs = result["messages"]
-    assert len(msgs) == 2
-    assert isinstance(msgs[0], HumanMessage)
-    assert isinstance(msgs[1], AIMessage)
-    assert msgs[1].content == "direct answer, no tool needed"
+    transcript = result["transcript"]
+    # UserText("hi") + StepStart + AssistantText + StepFinish
+    assert isinstance(transcript[0], UserText)
+    assert transcript[0].content == "hi"
+    final = _last_assistant_text(transcript)
+    assert final is not None
+    assert final.content == "direct answer, no tool needed"
 
 
 async def test_react_tool_call_then_finish() -> None:
@@ -86,26 +101,25 @@ async def test_react_tool_call_then_finish() -> None:
     )
     app = build_react_graph(llm=fake, tools=[echo])
 
-    result = await app.ainvoke(
-        {
-            "messages": [HumanMessage(content="please call echo")],
-            "reflection_count": 0,
-            "reflection_events": [],
-        }
-    )
+    result = await app.ainvoke(initial_react_state("please call echo"))
 
-    msgs = result["messages"]
-    # Human -> AI(tool_call) -> Tool -> AI(final)
-    assert len(msgs) == 4
-    assert isinstance(msgs[0], HumanMessage)
-    assert isinstance(msgs[1], AIMessage) and msgs[1].tool_calls
-    assert isinstance(msgs[2], ToolMessage) and msgs[2].content == "echo:ping"
-    assert isinstance(msgs[3], AIMessage) and msgs[3].content == "final after tool"
+    transcript = result["transcript"]
+    # UserText + StepStart + ToolCall + ToolResult + StepStart + AssistantText + StepFinish
+    assert isinstance(transcript[0], UserText)
+    tool_calls = [p for p in transcript if isinstance(p, ToolCall)]
+    tool_results = [p for p in transcript if isinstance(p, ToolResult)]
+    assert len(tool_calls) == 1
+    assert tool_calls[0].tool_name == "echo"
+    assert len(tool_results) == 1
+    assert tool_results[0].content == "echo:ping"
+    final = _last_assistant_text(transcript)
+    assert final is not None
+    assert final.content == "final after tool"
 
 
 async def test_react_tool_error_returned_as_tool_message() -> None:
     # 这条测试在 Phase 2A 之后变多事件：boom 抛错 → AI 无 tool_calls 收尾 →
-    # 触发 finishing_after_recent_failures 进 reflect → continue 不动 messages →
+    # 触发 finishing_after_recent_failures 进 reflect → continue 不动 transcript →
     # call_llm 再来一轮 → 又触发 reflect 直到 HARD_LIMIT=2 后 router 走 END。
     # 用 FakeWithStructured 备 2 条 continue verdict + 足够的 chat 响应。
     fake = FakeWithStructured(
@@ -130,26 +144,20 @@ async def test_react_tool_error_returned_as_tool_message() -> None:
     )
     app = build_react_graph(llm=fake, tools=[boom])
 
-    result = await app.ainvoke(
-        {
-            "messages": [HumanMessage(content="trigger boom")],
-            "reflection_count": 0,
-            "reflection_events": [],
-        }
-    )
+    result = await app.ainvoke(initial_react_state("trigger boom"))
 
-    msgs = result["messages"]
-    # 错误也走 ToolMessage 不中断图
-    tool_msgs = [m for m in msgs if isinstance(m, ToolMessage)]
-    assert len(tool_msgs) == 1
-    assert "boom on kaboom" in str(tool_msgs[0].content)
+    transcript = result["transcript"]
+    # 错误也走 ToolResult 不中断图
+    tool_results = [p for p in transcript if isinstance(p, ToolResult)]
+    assert len(tool_results) == 1
+    assert "boom on kaboom" in str(tool_results[0].content)
     # 第二轮 LLM 看到错误后给的"recovered after error"应在历史里
-    contents = [m.content for m in msgs if isinstance(m, AIMessage)]
+    contents = [p.content for p in transcript if isinstance(p, AssistantText)]
     assert "recovered after error" in contents
 
 
 async def test_react_graph_compiles_with_checkpointer() -> None:
-    """checkpointer 注入后，跨 ainvoke 共享同一 thread_id 的 messages。"""
+    """checkpointer 注入后，跨 ainvoke 共享同一 thread_id 的 transcript。"""
     fake = FakeChatModelWithTools(
         responses=[
             AIMessage(content="first reply"),
@@ -160,30 +168,21 @@ async def test_react_graph_compiles_with_checkpointer() -> None:
     cfg = {"configurable": {"thread_id": "t1"}}
 
     # 第一轮
-    r1 = await app.ainvoke(
-        {
-            "messages": [HumanMessage(content="hi 1")],
-            "reflection_count": 0,
-            "reflection_events": [],
-        },
-        config=cfg,
-    )
-    assert any(isinstance(m, HumanMessage) and m.content == "hi 1" for m in r1["messages"])
+    r1 = await app.ainvoke(initial_react_state("hi 1"), config=cfg)
+    user_texts = [p.content for p in r1["transcript"] if isinstance(p, UserText)]
+    assert "hi 1" in user_texts
 
-    # 第二轮：只传新 HumanMessage，老 messages 应被 checkpointer 自动恢复
-    r2 = await app.ainvoke(
-        {
-            "messages": [HumanMessage(content="hi 2")],
-            "reflection_count": 0,
-            "reflection_events": [],
-        },
-        config=cfg,
-    )
-    contents = [m.content for m in r2["messages"]]
-    assert "hi 1" in contents
-    assert "hi 2" in contents
-    assert "first reply" in contents
-    assert "second reply, sees prior turn" in contents
+    # 第二轮：传新 UserText（appended via transcript reducer），
+    # 老 transcript 应被 checkpointer 自动恢复
+    r2 = await app.ainvoke(initial_react_state("hi 2"), config=cfg)
+    user_texts = [p.content for p in r2["transcript"] if isinstance(p, UserText)]
+    assistant_texts = [
+        p.content for p in r2["transcript"] if isinstance(p, AssistantText)
+    ]
+    assert "hi 1" in user_texts
+    assert "hi 2" in user_texts
+    assert "first reply" in assistant_texts
+    assert "second reply, sees prior turn" in assistant_texts
 
 
 async def test_build_react_graph_uses_default_system_prompt() -> None:
@@ -192,11 +191,7 @@ async def test_build_react_graph_uses_default_system_prompt() -> None:
     fake = _CapturingFake(responses=[AIMessage(content="ok")])
     app = build_react_graph(llm=fake, tools=[echo])
 
-    await app.ainvoke({
-        "messages": [HumanMessage(content="hi")],
-        "reflection_count": 0,
-        "reflection_events": [],
-    })
+    await app.ainvoke(initial_react_state("hi"))
 
     assert len(fake.captured_messages) == 1
     first_call_msgs = fake.captured_messages[0]
@@ -210,11 +205,7 @@ async def test_build_react_graph_accepts_custom_system_prompt() -> None:
         llm=fake, tools=[echo], system_prompt="你只会回 ok"
     )
 
-    await app.ainvoke({
-        "messages": [HumanMessage(content="hi")],
-        "reflection_count": 0,
-        "reflection_events": [],
-    })
+    await app.ainvoke(initial_react_state("hi"))
 
     first_call_msgs = fake.captured_messages[0]
     assert isinstance(first_call_msgs[0], SystemMessage)
@@ -228,11 +219,7 @@ async def test_build_react_graph_empty_string_falls_back_to_default() -> None:
     fake = _CapturingFake(responses=[AIMessage(content="ok")])
     app = build_react_graph(llm=fake, tools=[echo], system_prompt="")
 
-    await app.ainvoke({
-        "messages": [HumanMessage(content="hi")],
-        "reflection_count": 0,
-        "reflection_events": [],
-    })
+    await app.ainvoke(initial_react_state("hi"))
 
     first_call_msgs = fake.captured_messages[0]
     assert isinstance(first_call_msgs[0], SystemMessage)
@@ -240,22 +227,20 @@ async def test_build_react_graph_empty_string_falls_back_to_default() -> None:
 
 
 async def test_system_message_not_persisted_in_state() -> None:
-    """SystemMessage 是图的固有属性，不该出现在 final state 的 messages 里。"""
+    """SystemMessage 是图的固有属性，不该出现在 transcript 里——transcript 全是 Part，
+    不会有 SystemMessage 实例；但断言一下整体 shape：UserText + AssistantText 完结。"""
     fake = _CapturingFake(responses=[AIMessage(content="answer")])
     app = build_react_graph(llm=fake, tools=[echo])
 
-    result = await app.ainvoke({
-        "messages": [HumanMessage(content="hi")],
-        "reflection_count": 0,
-        "reflection_events": [],
-    })
+    result = await app.ainvoke(initial_react_state("hi"))
 
-    msgs = result["messages"]
-    assert all(not isinstance(m, SystemMessage) for m in msgs)
-    # 仍然只有 Human + AI 两条
-    assert len(msgs) == 2
-    assert isinstance(msgs[0], HumanMessage)
-    assert isinstance(msgs[1], AIMessage)
+    transcript = result["transcript"]
+    # transcript 里没有任何 BaseMessage 子类（全是 Part）
+    assert all(not isinstance(p, SystemMessage) for p in transcript)
+    user_texts = [p for p in transcript if isinstance(p, UserText)]
+    assistant_texts = [p for p in transcript if isinstance(p, AssistantText)]
+    assert len(user_texts) == 1
+    assert len(assistant_texts) == 1
 
 
 async def test_route_after_agent_with_tool_calls_routes_to_tools() -> None:
@@ -267,17 +252,16 @@ async def test_route_after_agent_with_tool_calls_routes_to_tools() -> None:
         ]
     )
     app = build_react_graph(llm=fake, tools=[echo])
-    result = await app.ainvoke({
-        "messages": [HumanMessage(content="say hi")],
-        "reflection_count": 0,
-        "reflection_events": [],
-    })
-    # 路径：Human → AI(tool_call) → Tool → AI(done) ⇒ 4 条
-    msgs = result["messages"]
-    assert len(msgs) == 4
-    assert isinstance(msgs[1], AIMessage) and msgs[1].tool_calls
-    assert isinstance(msgs[2], ToolMessage)
-    assert isinstance(msgs[3], AIMessage) and not msgs[3].tool_calls
+    result = await app.ainvoke(initial_react_state("say hi"))
+    # 路径：UserText → ToolCall → ToolResult → AssistantText("done")
+    transcript = result["transcript"]
+    tool_calls = [p for p in transcript if isinstance(p, ToolCall)]
+    tool_results = [p for p in transcript if isinstance(p, ToolResult)]
+    assert len(tool_calls) == 1
+    assert len(tool_results) == 1
+    final = _last_assistant_text(transcript)
+    assert final is not None
+    assert final.content == "done"
 
 
 async def test_route_after_agent_no_tool_calls_clean_state_routes_to_end() -> None:
@@ -286,26 +270,19 @@ async def test_route_after_agent_no_tool_calls_clean_state_routes_to_end() -> No
         responses=[AIMessage(content="直接答")]
     )
     app = build_react_graph(llm=fake, tools=[echo])
-    result = await app.ainvoke({
-        "messages": [HumanMessage(content="hi")],
-        "reflection_count": 0,
-        "reflection_events": [],
-    })
-    # 路径：Human → AI(answer) ⇒ 2 条；reflection_count 不变
-    assert len(result["messages"]) == 2
+    result = await app.ainvoke(initial_react_state("hi"))
+    # transcript 上无 ToolCall；reflection_count 不变
+    transcript = result["transcript"]
+    assert not any(isinstance(p, ToolCall) for p in transcript)
     assert result["reflection_count"] == 0
     assert result["reflection_events"] == []
 
 
 async def test_route_after_agent_no_tool_calls_with_failures_routes_to_reflect() -> None:
-    """末尾是 final AIMessage 且历史里有连续失败 → router_after_agent 走 reflect。
+    """末尾是 final AssistantText 且历史里有连续失败 → router_after_agent 走 reflect。
 
     inject_hint 已在 schema 移除，reflect 给 continue 后 router_after_reflect
     无条件 → END，让 final 流出去；不会回 call_llm 让 LLM 重写答案。
-
-    序列：boom1 → tool(error) → boom2 → tool(error) → AI(放弃，无 tool_calls)
-    → route_after_agent 看末尾 final + policy._consecutive_tool_failures 命中
-    → reflect → continue → END。
     """
     fake = FakeWithStructured(
         responses=[
@@ -322,26 +299,21 @@ async def test_route_after_agent_no_tool_calls_with_failures_routes_to_reflect()
         ],
     )
     app = build_react_graph(llm=fake, tools=[boom])
-    result = await app.ainvoke({
-        "messages": [HumanMessage(content="run boom")],
-        "reflection_count": 0,
-        "reflection_events": [],
-    })
+    result = await app.ainvoke(initial_react_state("run boom"))
     # reflect 触发恰好一次然后无条件 END
     assert result["reflection_count"] == 1
     assert len(result["reflection_events"]) == 1
     assert result["reflection_events"][0]["suggested_action"] == "continue"
     assert result["reflection_events"][0]["triggered_by"] == "consecutive_tool_failures"
-    # final answer 保留为最后一条（reflect continue 不动 messages）
-    last = result["messages"][-1]
-    assert isinstance(last, AIMessage)
-    assert not last.tool_calls
-    assert last.content == "放弃，给文字答案"
+    # final answer 保留为最后一条 AssistantText（reflect continue 不动 transcript）
+    final = _last_assistant_text(result["transcript"])
+    assert final is not None
+    assert final.content == "放弃，给文字答案"
 
 
 async def test_full_loop_force_finish_terminates() -> None:
-    """force_finish 路径：reflect 给 force_finish → 写带 source=reflection-finish 标记
-    的无 tool_calls AIMessage → router_after_reflect 走 END。
+    """force_finish 路径：reflect 给 force_finish → 写 AssistantText + StepFinish 到
+    transcript → router_after_reflect 走 END。
     """
     fake = FakeWithStructured(
         responses=[
@@ -359,23 +331,17 @@ async def test_full_loop_force_finish_terminates() -> None:
         ],
     )
     app = build_react_graph(llm=fake, tools=[boom])
-    result = await app.ainvoke({
-        "messages": [HumanMessage(content="x")],
-        "reflection_count": 0,
-        "reflection_events": [],
-    })
+    result = await app.ainvoke(initial_react_state("x"))
     # 一次 reflect 即终止
     assert result["reflection_count"] == 1
-    last = result["messages"][-1]
-    assert isinstance(last, AIMessage)
-    assert not last.tool_calls
-    assert last.content == "放弃使用工具，直接回答原问题"
-    assert last.additional_kwargs.get("source") == "reflection-finish"
+    final = _last_assistant_text(result["transcript"])
+    assert final is not None
+    assert final.content == "放弃使用工具，直接回答原问题"
 
 
 async def test_force_finish_without_hint_still_terminates() -> None:
-    """边界：reflect 给 force_finish 但 hint_message=None → node 写占位 AIMessage
-    （仍带 source=reflection-finish），router_after_reflect 走 END。
+    """边界：reflect 给 force_finish 但 hint_message=None → 节点写占位 AssistantText
+    + StepFinish，router_after_reflect 走 END。
     """
     fake = FakeWithStructured(
         responses=[
@@ -393,98 +359,336 @@ async def test_force_finish_without_hint_still_terminates() -> None:
         ],
     )
     app = build_react_graph(llm=fake, tools=[boom])
-    result = await app.ainvoke({
-        "messages": [HumanMessage(content="x")],
-        "reflection_count": 0,
-        "reflection_events": [],
-    })
+    result = await app.ainvoke(initial_react_state("x"))
     assert result["reflection_count"] == 1
-    last = result["messages"][-1]
-    assert isinstance(last, AIMessage)
-    assert last.additional_kwargs.get("source") == "reflection-finish"
+    final = _last_assistant_text(result["transcript"])
+    assert final is not None
+    assert final.content == "[reflection: 强制收尾]"
 
 
 # ---------------------------------------------------------------------------
-# call_llm 入口断言（Task 4）
+# call_llm 入口断言（Step 5：扫 transcript 末尾）
 # ---------------------------------------------------------------------------
-# 防御断言：路由层正常工作时 call_llm 永远看不到末尾是无 tool_calls 的
-# AIMessage（final answer）。一旦未来谁加了新规则把这条边引回来，断言
-# 立刻 RuntimeError 暴露 bug，不让 ensure_user_terminal 静默追加伪
-# HumanMessage 让 LLM 演下去（即"自作主张第 N 轮"症状）。
+# 防御断言：路由层正常工作时 call_llm 永远看不到 transcript 末尾形如
+# "AssistantText（无后续 ToolCall）"的形态（即 final answer）。一旦未来谁
+# 加了新规则把这条边引回来，断言立刻 RuntimeError 暴露 bug，不让
+# ensure_protocol_legal 静默追加伪 HumanMessage 让 LLM 演下去（即"自作主张
+# 第 N 轮"症状）。
 
 
-async def test_call_llm_raises_on_final_aimessage_input() -> None:
-    """末尾是无 tool_calls 的 AIMessage（final answer）→ 立刻 RuntimeError。"""
+async def test_call_llm_raises_on_final_assistant_text_at_transcript_tail() -> None:
+    """transcript 末尾是 AssistantText（final answer 形态）→ 立刻 RuntimeError。"""
     fake = FakeChatModelWithTools(responses=[AIMessage(content="ignored")])
     chat = fake.bind_tools([])
     call_llm = _make_call_llm(chat, "test prompt")
     state = {
-        "messages": [
-            HumanMessage(content="x"),
-            AIMessage(content="final answer", tool_calls=[]),
+        "transcript": [
+            UserText(content="x"),
+            AssistantText(content="final answer"),
         ],
         "reflection_count": 0,
         "reflection_events": [],
+        "prune_events": [],
     }
-    with pytest.raises(RuntimeError, match="final AIMessage"):
+    with pytest.raises(RuntimeError, match="final AssistantText"):
         await call_llm(state)
 
 
-async def test_call_llm_accepts_human_message_terminal() -> None:
-    """末尾是 HumanMessage（首轮入口形态）→ 不 raise。"""
-    fake = FakeChatModelWithTools(responses=[AIMessage(content="reply")])
+async def test_call_llm_raises_when_step_finish_follows_assistant_text() -> None:
+    """transcript 末尾是 AssistantText + StepFinish → 仍被识别为 final，raise。"""
+    fake = FakeChatModelWithTools(responses=[AIMessage(content="ignored")])
     chat = fake.bind_tools([])
     call_llm = _make_call_llm(chat, "test prompt")
     state = {
-        "messages": [HumanMessage(content="x")],
-        "reflection_count": 0,
-        "reflection_events": [],
-    }
-    update = await call_llm(state)
-    assert "messages" in update
-
-
-async def test_call_llm_accepts_tool_message_terminal() -> None:
-    """末尾是 ToolMessage（mid-loop 工具回参后）→ 不 raise。"""
-    fake = FakeChatModelWithTools(responses=[AIMessage(content="reply")])
-    chat = fake.bind_tools([])
-    call_llm = _make_call_llm(chat, "test prompt")
-    state = {
-        "messages": [
-            HumanMessage(content="x"),
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {"name": "t", "args": {}, "id": "1", "type": "tool_call"}
-                ],
-            ),
-            ToolMessage(content="ok", tool_call_id="1", name="t"),
+        "transcript": [
+            UserText(content="x"),
+            AssistantText(content="final"),
+            StepFinish(reason="normal"),
         ],
         "reflection_count": 0,
         "reflection_events": [],
+        "prune_events": [],
     }
-    update = await call_llm(state)
-    assert "messages" in update
+    with pytest.raises(RuntimeError, match="final AssistantText"):
+        await call_llm(state)
 
 
-async def test_call_llm_accepts_aimessage_with_tool_calls_terminal() -> None:
-    """末尾是带 tool_calls 的 AIMessage（理论上路由会去 tools，不到 call_llm；
-    断言保险：此处也算"非 final"，不 raise）。"""
+async def test_call_llm_accepts_user_text_terminal() -> None:
+    """transcript 末尾是 UserText（首轮入口形态）→ 不 raise。"""
     fake = FakeChatModelWithTools(responses=[AIMessage(content="reply")])
     chat = fake.bind_tools([])
     call_llm = _make_call_llm(chat, "test prompt")
     state = {
-        "messages": [
-            HumanMessage(content="x"),
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {"name": "t", "args": {}, "id": "1", "type": "tool_call"}
-                ],
-            ),
+        "transcript": [UserText(content="x")],
+        "reflection_count": 0,
+        "reflection_events": [],
+        "prune_events": [],
+    }
+    update = await call_llm(state)
+    assert "transcript" in update
+
+
+async def test_call_llm_accepts_tool_result_terminal() -> None:
+    """transcript 末尾是 ToolResult（mid-loop 工具回参后）→ 不 raise。"""
+    fake = FakeChatModelWithTools(responses=[AIMessage(content="reply")])
+    chat = fake.bind_tools([])
+    call_llm = _make_call_llm(chat, "test prompt")
+    state = {
+        "transcript": [
+            UserText(content="x"),
+            ToolCall(tool_call_id="1", tool_name="t", args={}),
+            ToolResult(tool_call_id="1", tool_name="t", content="ok", status="ok"),
         ],
         "reflection_count": 0,
         "reflection_events": [],
+        "prune_events": [],
     }
     update = await call_llm(state)
-    assert "messages" in update
+    assert "transcript" in update
+
+
+async def test_call_llm_accepts_mixed_assistant_with_tool_calls_terminal() -> None:
+    """transcript 末尾是 AssistantText + ToolCall（mixed reply，未结束）→ 不 raise。
+
+    理论上路由会去 tools；这里测断言不会误伤还在执行中的 step。
+    """
+    fake = FakeChatModelWithTools(responses=[AIMessage(content="reply")])
+    chat = fake.bind_tools([])
+    call_llm = _make_call_llm(chat, "test prompt")
+    state = {
+        "transcript": [
+            UserText(content="x"),
+            AssistantText(content="thinking"),
+            ToolCall(tool_call_id="1", tool_name="t", args={}),
+        ],
+        "reflection_count": 0,
+        "reflection_events": [],
+        "prune_events": [],
+    }
+    update = await call_llm(state)
+    assert "transcript" in update
+
+
+# ---------------------------------------------------------------------------
+# tools 节点写 ToolResult Parts (Step 4b)
+# ---------------------------------------------------------------------------
+# tools 节点包了一层 ToolNode：把每个 ToolMessage 镜像成 ToolResult Part 写入
+# transcript。Step 8.3 起 transcript 是真理来源，节点不再返回 messages 键。
+
+
+def _ai_with_two_tool_calls() -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "echo", "args": {"text": "a"}, "id": "c1", "type": "tool_call"},
+            {"name": "echo", "args": {"text": "b"}, "id": "c2", "type": "tool_call"},
+        ],
+    )
+
+
+async def test_tools_node_writes_tool_result_part_for_single_call() -> None:
+    """单工具调用：transcript 含一条 ToolResult，tool_call_id/name 对得上。"""
+    fake = FakeChatModelWithTools(
+        responses=[
+            _ai_with_tool_call("echo", {"text": "ping"}, call_id="c1"),
+            AIMessage(content="final"),
+        ]
+    )
+    app = build_react_graph(llm=fake, tools=[echo])
+
+    result = await app.ainvoke(initial_react_state("x"))
+
+    transcript = result["transcript"]
+    tool_results = [p for p in transcript if isinstance(p, ToolResult)]
+    assert len(tool_results) == 1
+    tr = tool_results[0]
+    assert tr.tool_call_id == "c1"
+    assert tr.tool_name == "echo"
+    assert tr.status == "ok"
+    assert tr.content == "echo:ping"
+
+
+async def test_tools_node_writes_tool_result_parts_for_parallel_calls() -> None:
+    """多工具并行：一个 AIMessage 带 2 个 tool_calls → transcript 含 2 条
+    ToolResult，tool_call_id 一一对应。"""
+    fake = FakeChatModelWithTools(
+        responses=[
+            _ai_with_two_tool_calls(),
+            AIMessage(content="final after both"),
+        ]
+    )
+    app = build_react_graph(llm=fake, tools=[echo])
+
+    result = await app.ainvoke(initial_react_state("x"))
+
+    transcript = result["transcript"]
+    tool_results = [p for p in transcript if isinstance(p, ToolResult)]
+    assert len(tool_results) == 2
+    ids = {p.tool_call_id for p in tool_results}
+    assert ids == {"c1", "c2"}
+    # 都是成功调用
+    assert all(p.status == "ok" for p in tool_results)
+    assert all(p.tool_name == "echo" for p in tool_results)
+
+
+async def test_tools_node_reads_tool_calls_from_transcript() -> None:
+    """Read-source pin-down (Step 7): tools 节点从 transcript 派工具。
+
+    构造 transcript 末尾 ToolCall args={text:"FROM_TRANS"}，断言节点喂给 ToolNode
+    的 messages 里 AIMessage tool_call args 来自 transcript。
+
+    通过 mock ToolNode 的 ainvoke 而不是真跑——这样既不依赖 ToolNode 的
+    LangGraph runtime config，又能直接检查节点喂给 ToolNode 的输入。
+    """
+    from langchain_core.messages import ToolMessage
+
+    from agent_lg.graphs.react import _make_tools_node
+
+    captured: dict = {}
+
+    class _FakeToolNode:
+        async def ainvoke(self, input_dict, config=None):  # noqa: ARG002
+            captured["input"] = input_dict
+            # 模拟 ToolNode：找 messages 末尾的 AIMessage 的 tool_calls 跑工具
+            msgs = input_dict["messages"]
+            ai = next(m for m in reversed(msgs) if isinstance(m, AIMessage))
+            tc = ai.tool_calls[0]
+            tm = ToolMessage(
+                content=f"echo:{tc['args']['text']}",
+                tool_call_id=tc["id"],
+                name=tc["name"],
+                status="success",
+            )
+            return {"messages": [tm]}
+
+    wrapped = _make_tools_node(_FakeToolNode())
+
+    state = {
+        "transcript": [
+            UserText(content="x"),
+            AssistantText(content=""),
+            ToolCall(tool_call_id="c1", tool_name="echo", args={"text": "FROM_TRANS"}),
+        ],
+        "reflection_count": 0,
+        "reflection_events": [],
+        "prune_events": [],
+    }
+
+    update = await wrapped(state)
+
+    # 关键断言：节点喂给 ToolNode 的 messages 末尾 AIMessage 的 args 来自 transcript
+    fed_msgs = captured["input"]["messages"]
+    fed_ai = next(m for m in reversed(fed_msgs) if isinstance(m, AIMessage))
+    assert fed_ai.tool_calls[0]["args"] == {"text": "FROM_TRANS"}, (
+        "tools node should derive messages from transcript"
+    )
+
+    # ToolResult 写进 transcript
+    tool_results = [p for p in update["transcript"] if isinstance(p, ToolResult)]
+    assert len(tool_results) == 1
+    assert tool_results[0].tool_call_id == "c1"
+    assert tool_results[0].content == "echo:FROM_TRANS"
+    # 节点不再返回 messages 键
+    assert "messages" not in update
+
+
+async def test_tools_node_writes_error_status_for_tool_exception() -> None:
+    """工具抛异常：handle_tool_errors=True 把异常包成 ToolMessage(status="error")，
+    tools 节点应映射到 ToolResult(status="error")。"""
+    # boom 一直失败 → AI 给 final → 末尾 final + 历史失败触发 reflect → continue → END。
+    fake = FakeWithStructured(
+        responses=[
+            _ai_with_tool_call("boom", {"x": "kaboom"}, call_id="cb"),
+            AIMessage(content="放弃"),
+        ],
+        structured_responses=[
+            ReflectionVerdict(
+                judgment="on_track",
+                reasoning="错误已知",
+                suggested_action="continue",
+            ),
+        ],
+    )
+    app = build_react_graph(llm=fake, tools=[boom])
+
+    result = await app.ainvoke(initial_react_state("x"))
+
+    transcript = result["transcript"]
+    tool_results = [p for p in transcript if isinstance(p, ToolResult)]
+    assert len(tool_results) == 1
+    tr = tool_results[0]
+    assert tr.tool_call_id == "cb"
+    assert tr.tool_name == "boom"
+    assert tr.status == "error"
+    assert "boom on kaboom" in tr.content
+
+
+# ---------------------------------------------------------------------------
+# route_after_agent 直接派给 transcript（Step 8.1）
+# ---------------------------------------------------------------------------
+# 8.1 起 router 直接对 transcript 末尾派路由。
+# 这里用最小 state dict 喂 route_after_agent 函数本体，钉死三条路径。
+
+
+def test_route_after_agent_routes_to_tools_when_transcript_tail_is_tool_call() -> None:
+    """transcript 末尾是 ToolCall（跳过 StepStart/StepFinish 标记）→ tools。"""
+    from agent_lg.graphs.react import route_after_agent
+
+    state = {
+        "transcript": [
+            UserText(content="x"),
+            StepStart(),
+            AssistantText(content="thinking"),
+            ToolCall(tool_call_id="c1", tool_name="echo", args={"text": "hi"}),
+            # 模拟 step 结束标记不影响路由（仍视为待执行的 ToolCall）
+            StepFinish(reason="normal"),
+        ],
+        "reflection_count": 0,
+        "reflection_events": [],
+        "prune_events": [],
+    }
+    assert route_after_agent(state) == "tools"
+
+
+def test_route_after_agent_routes_to_end_when_tail_is_assistant_text_clean() -> None:
+    """末尾 AssistantText（无后续 ToolCall）+ policy 不触发 → END。"""
+    from agent_lg.graphs.react import route_after_agent
+
+    state = {
+        "transcript": [
+            UserText(content="x"),
+            AssistantText(content="final answer"),
+        ],
+        "reflection_count": 0,
+        "reflection_events": [],
+        "prune_events": [],
+    }
+    assert route_after_agent(state) == END
+
+
+def test_route_after_agent_routes_to_reflect_on_consecutive_failures() -> None:
+    """末尾 AssistantText + 历史 ToolResult 全 error → reflect。"""
+    from agent_lg.graphs.react import route_after_agent
+
+    state = {
+        "transcript": [
+            UserText(content="x"),
+            ToolCall(tool_call_id="1", tool_name="boom", args={"x": "a"}),
+            ToolResult(
+                tool_call_id="1", tool_name="boom", content="err", status="error"
+            ),
+            ToolCall(tool_call_id="2", tool_name="boom", args={"x": "b"}),
+            ToolResult(
+                tool_call_id="2", tool_name="boom", content="err", status="error"
+            ),
+            AssistantText(content="放弃"),
+        ],
+        "reflection_count": 0,
+        "reflection_events": [],
+        "prune_events": [],
+    }
+    assert route_after_agent(state) == "reflect"
+
+
+# Suppress unused-import warning for HumanMessage (kept for legacy fixtures' callers).
+_ = HumanMessage

@@ -14,15 +14,15 @@
 详见 mydocs/specs/2026-05-31-runtime-design.md § 未来扩展。
 
 2026-05-31 起：注入 recursion_limit（来自 settings）；接 GraphRecursionError
-写友好 AIMessage 回 state（仅在有 thread_id 时）。
-设计见 mydocs/specs/2026-05-31-prune-context-design.md。
+往 transcript 追加补偿 Parts（孤儿 ToolResult + AssistantText + StepFinish）
+回 state（仅在有 thread_id 时）。
+设计见 mydocs/specs/2026-05-31-message-stream-layering-design.md §5.2。
 """
 
 from __future__ import annotations
 
 from typing import Any, AsyncIterator
 
-from langchain_core.messages import AIMessage
 from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
 
@@ -33,6 +33,25 @@ from agent_lg.runtime.cancellation import (
     _SENTINEL,
     _set_current_token,
 )
+from agent_lg.transcript import (
+    AssistantText,
+    Part,
+    StepFinish,
+    ToolResult,
+    find_orphan_tool_calls,
+)
+
+
+def _recursion_limit_text(limit: int) -> str:
+    """Friendly user-facing message for recursion-limit interruption.
+
+    抽成函数以保证 transcript 里 AssistantText 的 content 与 on_recursion_limit
+    合成事件的 data.content 永远是同一份字符串字面量。
+    """
+    return (
+        f"⚠️ 已达最大推理步数（{limit} 步），"
+        "本轮中止。请缩小任务范围或分步提问。"
+    )
 
 
 async def run_turn(
@@ -46,8 +65,8 @@ async def run_turn(
 
     Args:
         app: 已编译的 graph（来自 build_react_graph 等工厂）。
-        user_input: 用户原始输入字符串。runtime 内部会包成 HumanMessage
-            放进初始 state。
+        user_input: 用户原始输入字符串。runtime 内部会包成 UserText Part
+            放进初始 transcript。
         thread_id: 可选 LangGraph thread 标识。REPL 模式传 UUID 维持跨轮
             checkpointer 状态；oneshot 模式不传（无状态）。
         token: 可选取消把柄。caller 持有它以便 cancel 当前 turn。
@@ -61,9 +80,17 @@ async def run_turn(
     config 注入：始终包含 recursion_limit（来自 settings）；thread_id 存在
     时附加 configurable.thread_id。
 
-    异常处理：捕获 GraphRecursionError，追加一条友好 AIMessage 写回 state
-    （需 thread_id；oneshot 模式无 checkpoint，只 yield 合成事件）。其他
+    异常处理：捕获 GraphRecursionError，往 transcript 追加补偿 Parts 并写回
+    state（需 thread_id；oneshot 模式无 checkpoint，只 yield 合成事件）。其他
     异常仍由调用方处理（决策 #12）。
+
+    transcript 补偿（A 层）：捕到 GraphRecursionError 时，从 state 读当前
+    transcript，对所有孤儿 ToolCall 各补一条 error 状态的 ToolResult，再
+    追加 AssistantText（友好文案）+ StepFinish(reason="recursion_limit")。
+    设计见 mydocs/specs/2026-05-31-message-stream-layering-design.md §5.2。
+
+    合成事件 on_recursion_limit 的 data 字段 = {"content": friendly_text}，
+    渲染层据此独立画 panel，不再依赖 AIMessage 实例。
 
     ContextVar 每轮显式 set：无论调用方是否传 token，都调用
     _set_current_token（传 sentinel 或真 token），确保同一 asyncio task
@@ -81,12 +108,32 @@ async def run_turn(
         async for ev in app.astream_events(inputs, config=config, version="v2"):
             yield ev
     except GraphRecursionError:
-        msg = AIMessage(
-            content=(
-                f"⚠️ 已达最大推理步数（{settings.react_recursion_limit} 步），"
-                "本轮中止。请缩小任务范围或分步提问。"
-            )
-        )
+        friendly_text = _recursion_limit_text(settings.react_recursion_limit)
+
+        # A 层（写入侧补偿）：找孤儿 ToolCall，给每个补一条 error 状态的 ToolResult，
+        # 再附 AssistantText + StepFinish，让 transcript 自洽。
+        # 设计见 mydocs/specs/2026-05-31-message-stream-layering-design.md §5.2。
+        compensation_parts: list[Part] = []
         if thread_id is not None:
-            await app.aupdate_state(config, {"messages": [msg]})
-        yield {"event": "on_recursion_limit", "data": {"message": msg}}
+            snapshot: Any = await app.aget_state(config)
+            transcript: list[Part] = snapshot.values.get("transcript", []) or []
+            orphans = find_orphan_tool_calls(transcript)
+            for orphan in orphans:
+                compensation_parts.append(
+                    ToolResult(
+                        tool_call_id=orphan.tool_call_id,
+                        tool_name=orphan.tool_name,
+                        content="[工具调用未执行：本轮被中止]",
+                        status="error",
+                    )
+                )
+            compensation_parts.append(AssistantText(content=friendly_text))
+            compensation_parts.append(StepFinish(reason="recursion_limit"))
+
+            await app.aupdate_state(
+                config,
+                {
+                    "transcript": compensation_parts,
+                },
+            )
+        yield {"event": "on_recursion_limit", "data": {"content": friendly_text}}

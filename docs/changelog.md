@@ -1,5 +1,48 @@
 # 变更记录
 
+## 2026-06-01 — 消息流分层 + Part 化（feat/transcript-layering，15 个 commit）
+
+**根治"到处打补丁"问题**：之前 `state["messages"]` 同时承担 Anthropic 协议层 / LangGraph 节点 IPC / 用户可见日志三种角色，三者不变量打架——任何中断（GraphRecursionError、Ctrl+C、未捕获工具异常）都会留下违反协议契约 1 的尾巴（孤儿 `tool_calls`），靠 hotfix B 的 `normalize_for_anthropic` 在调 LLM 入口合成 fake ToolMessage 占位。每加一个新中断路径都得记得过 normalizer，长期看是补丁堆。
+
+**新架构**：消息流分两层（参考 opencode SessionLegacy / ModelMessage 双体系）——
+- **transcript 层**（事实记录）：`list[Part]`，append-only，6 种 Part 类型（`UserText` / `AssistantText` / `ToolCall` / `ToolResult` / `StepStart` / `StepFinish`），每个 Part `frozen=True` + 默认 `id=uuid4()` + tz-aware datetime。runtime 只动 transcript，节点写回也只走 transcript。
+- **protocol view**（派生视图）：`derive_for_llm(transcript) -> list[BaseMessage]`，单向投影，内部链式跑 `parts_to_messages → ensure_protocol_legal`（孤儿 tool_calls 修补 + user-side 终止）。所有"协议层归一"自然内置在 derive 里。tools 节点用 `parts_to_messages` 裸投影（不能用 derive_for_llm，否则会把当前要执行的 ToolCall 误判成孤儿）。
+
+**关键模块**：
+- **`src/agent_lg/transcript/`**（新建）：`parts.py` 定义 6 种 Part；`derive.py` 实现 `parts_to_messages` + `ensure_protocol_legal` + `derive_for_llm` + `derive_for_reflect`；`emit.py` 反向 `messages_to_parts`（cancel 兜底用）；`inspect.py` 提供 `find_orphan_tool_calls` / `_transcript_tail_is_final_answer` 等查询 helper。
+- **`src/agent_lg/graphs/state.py`**：`ReactState` 加 `transcript: Annotated[list[Part], operator.add]`，**删除 `messages` 字段**（Step 8.3）。`initial_react_state` 现在只返 `{transcript, reflection_count, reflection_events, prune_events}`。
+- **`src/agent_lg/graphs/react.py`**：`call_llm` 入口 `derive_for_llm(state["transcript"])`、写回只 `{"transcript": ...}`；tools 节点 `tool_node.ainvoke({"messages": parts_to_messages(state["transcript"])})`、把返回的 ToolMessage 翻成 `ToolResult` Part 写回 transcript；`route_after_agent` 扫描 transcript 倒序找最近的 `AssistantText`/`ToolCall` 决定路由（跳过 StepStart/StepFinish）。
+- **`src/agent_lg/graphs/reflection/{node,policy}.py`**：`reflect_node` 用 `derive_for_reflect`；force_finish 写 `[AssistantText, StepFinish(reason="normal")]`；policy 的 turn-aggregator 与 router 全部读 `transcript`，工具调用签名走 `_tool_call_signature(tc: ToolCall)` 配 `sort_keys=True`。
+- **`src/agent_lg/runtime/turn.py`**：`GraphRecursionError` 捕获后 `find_orphan_tool_calls` 找出孤儿，给每个补一条 `status="error"` 的 `ToolResult`、再追 `AssistantText(friendly_text)` + `StepFinish(reason="recursion_limit")`，整批走 `aupdate_state` 写回 transcript（仅有 thread_id 时；oneshot 模式只 yield 合成事件）。合成事件 `on_recursion_limit` 的 `data` 现在是 `{"content": str}`（Option B），与 transcript 里的 `AssistantText.content` 共用同一份字面量（抽到 `_recursion_limit_text(limit)` 函数）。
+- **`src/agent_lg/cli/repl.py`**：`_cancel_current_turn` 通过 `find_orphan_tool_calls` 在 transcript 上找未配对 ToolCall，给每个写 `ToolResult(content="[CANCELLED] User pressed Ctrl+C. This tool call was not executed.", status="error")`，`aupdate_state` 写回——LLM 下一轮看得见"上次任务被用户取消"，行为可解释、不崩协议。
+- **`src/agent_lg/cli/render.py`**：`_render_recursion_limit` 改读 `event.data.content`；其余渲染路径（answer / tool_call / tool_result / task_write live / reflection / prune）全部不动。
+- **删除**：`src/agent_lg/graphs/_messages.py` + `tests/unit/graphs/test_messages.py`（`normalize_for_anthropic` 的 16 个 case 已搬到 `tests/unit/transcript/test_derive.py` B 段，以 `ensure_protocol_legal` 形式覆盖）。
+
+**测试**：`tests/unit/transcript/`（新建，63 case） + 各下游单测/集成的 fixture 全量从 `messages` 迁到 `transcript`。最终 `uv run pytest tests/unit tests/integration -q` 326 passed，ruff 0 警告。
+
+**涉及 commits**（feat/transcript-layering 分支，时间序）：
+1. `ef7a77f` Step 1 — Part 类型 + inspect helper
+2. `aad2458` Step 2 — `derive_for_llm` 含 `ensure_protocol_legal`
+3. `d9ead9d` Step 3 — state 加 transcript 字段（与 messages 并存）
+4. `a263397` Step 4a — call_llm 双写 transcript
+5. `d9709f6` Step 4b — tools 节点双写 ToolResult Parts
+6. `bd5fdff` Step 4c — runtime 入口 transcript 透传断言（test only）
+7. `4655c2d` Step 4d — runtime GraphRecursionError 双写补偿 Parts
+8. `d5f6a5d` Step 5 — call_llm 切到 derive_for_llm（read 路径切换）
+9. `1d9603f` Step 6 — reflect 切到 derive_for_reflect
+10. `2007a4c` Step 7 — tools 节点改读 transcript（用 parts_to_messages 裸投影）
+11. `3297f5e` Step 8.1 — policy + router 切 transcript
+12. `e079c87` Step 8.2 — REPL synthetic interrupt 切 transcript
+13. `4c70bf6` Step 8.3+8.4 — 删 state.messages 字段 + 全量 fixture 迁移 + on_recursion_limit Option B
+14. `f83a751` Step 8.3 follow-up — 收紧 render test 断言（content 真出现在 panel 里）+ 修 turn.py 过期 docstring
+15. `7e49110` Step 8.5 — 删 `_messages.py` + `test_messages.py` + 文档残留扫除
+
+**手测验证**：长会话（>50 步）正常进 LLM 不漏 user-terminal；REACT_RECURSION_LIMIT=10 触发后红色 ⚠️ panel + 下一轮提问不再 400；Ctrl+C 取消后 transcript 里能看到 `[CANCELLED]` 占位、LLM 下一轮看得见。
+
+**设计文档**：`mydocs/specs/2026-05-31-message-stream-layering-design.md`、`mydocs/plans/2026-05-31-message-stream-layering.md`（本地不追踪）
+
+---
+
 ## 2026-05-31 — Phase 2A 收尾包：prune-context 上下文裁剪 + 两个 hotfix
 
 **主线（prune-context，13 个 commit）**：给 `_make_call_llm` 加上下文裁剪环节，避免长会话把 token 喂爆 LLM。每次进 LLM 前对 `state["messages"]` 做临时拷贝裁剪（不写回 state），保留最近 N 轮完整对话 + 早期 ToolMessage 截断到 K 字节；`task_write` 工具调用受白名单保护不截断。整个特性可由设置 `prune_keep_turns` / `prune_tool_output_max_chars` / `prune_protected_tools` 三项配置；裁剪事件落 `state["prune_events"]`，`/debug` 模式下 PanelRenderer 渲染分组面板。

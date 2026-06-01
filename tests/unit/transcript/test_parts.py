@@ -1,0 +1,190 @@
+from datetime import datetime
+
+import pytest
+from pydantic import ValidationError
+
+from agent_lg.transcript import (
+    AssistantText,
+    Part,
+    StepFinish,
+    StepStart,
+    ToolCall,
+    ToolResult,
+    UserText,
+)
+
+
+class TestUserText:
+    def test_instantiate_with_content(self):
+        part = UserText(content="hello")
+        assert part.content == "hello"
+        assert part.type == "user_text"
+
+    def test_type_discriminator_default(self):
+        assert UserText(content="x").type == "user_text"
+
+    def test_frozen(self):
+        part = UserText(content="hi")
+        with pytest.raises(ValidationError):
+            part.content = "changed"
+
+    def test_id_auto_generated_unique(self):
+        a = UserText(content="x")
+        b = UserText(content="x")
+        assert a.id != b.id
+        assert isinstance(a.id, str)
+
+    def test_timestamp_auto_generated(self):
+        part = UserText(content="x")
+        assert isinstance(part.timestamp, datetime)
+
+
+class TestAssistantText:
+    def test_instantiate(self):
+        part = AssistantText(content="reply")
+        assert part.content == "reply"
+        assert part.type == "assistant_text"
+
+    def test_frozen(self):
+        part = AssistantText(content="x")
+        with pytest.raises(ValidationError):
+            part.content = "y"
+
+    def test_id_unique_and_timestamp(self):
+        a = AssistantText(content="x")
+        b = AssistantText(content="x")
+        assert a.id != b.id
+        assert isinstance(a.timestamp, datetime)
+
+
+class TestToolCall:
+    def test_instantiate(self):
+        part = ToolCall(tool_call_id="tc1", tool_name="grep", args={"pattern": "x"})
+        assert part.tool_call_id == "tc1"
+        assert part.tool_name == "grep"
+        assert part.args == {"pattern": "x"}
+        assert part.type == "tool_call"
+
+    def test_frozen(self):
+        part = ToolCall(tool_call_id="tc1", tool_name="grep", args={})
+        with pytest.raises(ValidationError):
+            part.tool_name = "other"
+
+    def test_id_unique_and_timestamp(self):
+        a = ToolCall(tool_call_id="tc1", tool_name="x", args={})
+        b = ToolCall(tool_call_id="tc2", tool_name="x", args={})
+        assert a.id != b.id
+        assert isinstance(a.timestamp, datetime)
+
+
+class TestToolResult:
+    def test_instantiate_default_status(self):
+        part = ToolResult(tool_call_id="tc1", tool_name="grep", content="match")
+        assert part.status == "ok"
+        assert part.type == "tool_result"
+
+    def test_instantiate_explicit_status(self):
+        part = ToolResult(
+            tool_call_id="tc1",
+            tool_name="grep",
+            content="boom",
+            status="error",
+        )
+        assert part.status == "error"
+
+    def test_status_cancelled(self):
+        part = ToolResult(
+            tool_call_id="tc1",
+            tool_name="grep",
+            content="cancel",
+            status="cancelled",
+        )
+        assert part.status == "cancelled"
+
+    def test_invalid_status_rejected(self):
+        with pytest.raises(ValidationError):
+            ToolResult(
+                tool_call_id="tc1",
+                tool_name="grep",
+                content="",
+                status="weird",
+            )
+
+    def test_frozen(self):
+        part = ToolResult(tool_call_id="tc1", tool_name="grep", content="x")
+        with pytest.raises(ValidationError):
+            part.content = "y"
+
+    def test_id_unique_and_timestamp(self):
+        a = ToolResult(tool_call_id="tc1", tool_name="x", content="")
+        b = ToolResult(tool_call_id="tc2", tool_name="x", content="")
+        assert a.id != b.id
+        assert isinstance(a.timestamp, datetime)
+
+
+class TestStepStart:
+    def test_instantiate(self):
+        part = StepStart()
+        assert part.type == "step_start"
+
+    def test_frozen(self):
+        part = StepStart()
+        with pytest.raises(ValidationError):
+            part.type = "user_text"
+
+    def test_id_unique_and_timestamp(self):
+        a = StepStart()
+        b = StepStart()
+        assert a.id != b.id
+        assert isinstance(a.timestamp, datetime)
+
+
+class TestStepFinish:
+    def test_instantiate_default_reason(self):
+        part = StepFinish()
+        assert part.reason == "normal"
+        assert part.type == "step_finish"
+
+    def test_instantiate_explicit_reason(self):
+        part = StepFinish(reason="recursion_limit")
+        assert part.reason == "recursion_limit"
+
+    def test_reason_interrupted(self):
+        part = StepFinish(reason="interrupted")
+        assert part.reason == "interrupted"
+
+    def test_invalid_reason_rejected(self):
+        with pytest.raises(ValidationError):
+            StepFinish(reason="exploded")
+
+    def test_frozen(self):
+        part = StepFinish()
+        with pytest.raises(ValidationError):
+            part.reason = "interrupted"
+
+    def test_id_unique_and_timestamp(self):
+        a = StepFinish()
+        b = StepFinish()
+        assert a.id != b.id
+        assert isinstance(a.timestamp, datetime)
+
+
+class TestPartUnion:
+    def test_union_includes_all_six(self):
+        parts: list[Part] = [
+            UserText(content="x"),
+            AssistantText(content="x"),
+            ToolCall(tool_call_id="tc1", tool_name="x", args={}),
+            ToolResult(tool_call_id="tc1", tool_name="x", content=""),
+            StepStart(),
+            StepFinish(),
+        ]
+        types = {p.type for p in parts}
+        assert types == {
+            "user_text",
+            "assistant_text",
+            "tool_call",
+            "tool_result",
+            "step_start",
+            "step_finish",
+        }

@@ -3,8 +3,11 @@
 不连真模型；用 FakeMessagesListChatModel 直接返回预设 AIMessage 序列
 （无 tool_call 即收尾）。验证：
 - 多 turn 累积后，喂给 LLM 的 messages 的 ToolMessage（老 turn 的）被截断
-- state["messages"] 完整无损
+- state["transcript"] 完整无损
 - state["prune_events"] 累积正确次数
+
+Step 5 起：read 路径切到 transcript，所以多 turn 测要在 transcript 上构造
+历史。Step 8.3 起 schema 不再有 messages 字段。
 """
 
 from __future__ import annotations
@@ -13,11 +16,12 @@ import pytest
 from langchain_core.language_models.fake_chat_models import (
     FakeMessagesListChatModel,
 )
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from agent_lg.graphs import build_react_graph
 from agent_lg.graphs.state import initial_react_state
+from agent_lg.transcript import ToolCall, ToolResult, UserText
 
 
 class _RecordingFake(FakeMessagesListChatModel):
@@ -56,20 +60,17 @@ async def test_multi_turn_prune_truncates_old_tool_messages(monkeypatch) -> None
 
     long_content = "X" * 500
     initial = initial_react_state("q1")
-    initial["messages"].extend(
+    # 给 transcript 注入"前置工具调用"历史，让 derive_for_llm 看到 ToolMessage
+    # 进入 prune 路径。
+    initial["transcript"].extend(
         [
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "read_file",
-                        "args": {},
-                        "id": "c1",
-                        "type": "tool_call",
-                    }
-                ],
+            ToolCall(tool_call_id="c1", tool_name="read_file", args={}),
+            ToolResult(
+                tool_call_id="c1",
+                tool_name="read_file",
+                content=long_content,
+                status="ok",
             ),
-            ToolMessage(content=long_content, name="read_file", tool_call_id="c1"),
         ]
     )
     async for _ in app.astream_events(initial, config=config, version="v2"):
@@ -77,7 +78,7 @@ async def test_multi_turn_prune_truncates_old_tool_messages(monkeypatch) -> None
 
     for turn_idx in range(2, 6):
         inp = {
-            "messages": [HumanMessage(content=f"q{turn_idx}")],
+            "transcript": [UserText(content=f"q{turn_idx}")],
             "reflection_count": 0,
             "reflection_events": [],
             "prune_events": [],
@@ -99,16 +100,16 @@ async def test_multi_turn_prune_truncates_old_tool_messages(monkeypatch) -> None
     assert len(truncated.content) < 500
 
     state_snapshot = await app.aget_state(config)
-    state_msgs = state_snapshot.values["messages"]
-    original_tool = next(
+    state_transcript = state_snapshot.values["transcript"]
+    original_tr = next(
         (
-            m
-            for m in state_msgs
-            if isinstance(m, ToolMessage) and m.tool_call_id == "c1"
+            p
+            for p in state_transcript
+            if isinstance(p, ToolResult) and p.tool_call_id == "c1"
         ),
         None,
     )
-    assert original_tool is not None
-    assert original_tool.content == long_content
+    assert original_tr is not None
+    assert original_tr.content == long_content
 
     assert len(state_snapshot.values.get("prune_events", [])) >= 1
