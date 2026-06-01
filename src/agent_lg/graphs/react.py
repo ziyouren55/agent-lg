@@ -32,7 +32,12 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode
 
-from agent_lg.config.settings import get_settings
+from agent_lg.compaction import (
+    compact_transcript,
+    pick_split_point,
+    should_compact,
+)
+from agent_lg.config.settings import Settings, get_settings
 from agent_lg.context.prune import prune_for_llm
 from agent_lg.graphs.reflection import make_reflect_node, should_reflect
 from agent_lg.graphs.state import ReactState
@@ -50,6 +55,18 @@ from agent_lg.transcript import (
     parts_from_ai_message,
     parts_to_messages,
 )
+
+
+def _route_compact(
+    state: ReactState, *, enabled: bool, trigger_chars: int
+) -> str:
+    """transcript 字数超阈值 → compact 节点，否则直接 call_llm。"""
+    if not enabled:
+        return "call_llm"
+    transcript = state.get("transcript", [])
+    if should_compact(transcript, trigger_chars=trigger_chars):
+        return "compact"
+    return "call_llm"
 
 
 def route_after_agent(state: ReactState) -> str:
@@ -98,6 +115,31 @@ def route_after_reflect(state: ReactState) -> str:
     详见 mydocs/specs/2026-05-31-reflection-minimal-fix-design.md。
     """
     return END
+
+
+def _make_compact_node(
+    *, llm: BaseChatModel, settings: Settings
+) -> Callable[[ReactState], Awaitable[dict[str, Any]]]:
+    """构造 compact 节点。闭包注入 llm + settings。"""
+    async def compact(state: ReactState) -> dict[str, Any]:
+        transcript = state.get("transcript", [])
+        split_idx = pick_split_point(
+            transcript,
+            preserve_chars=settings.compact_preserve_recent_chars,
+        )
+        new_parts, stats = await compact_transcript(
+            transcript,
+            llm=llm,
+            split_idx=split_idx,
+            trigger="auto",
+            summary_max_chars=settings.compact_summary_max_chars,
+        )
+        return {
+            "transcript": new_parts,
+            "compact_events": [stats.model_dump()],
+        }
+
+    return compact
 
 
 CallLLMNode = Callable[[ReactState], Awaitable[dict[str, Any]]]
@@ -289,8 +331,18 @@ def build_react_graph(
     tool_node = ToolNode(tools, handle_tool_errors=True)
     g.add_node("tools", _make_tools_node(tool_node))
     g.add_node("reflect", reflect_node)
+    g.add_node("compact", _make_compact_node(llm=llm, settings=settings))
 
-    g.add_edge(START, "call_llm")
+    g.add_conditional_edges(
+        START,
+        lambda s: _route_compact(
+            s,
+            enabled=settings.compact_enabled,
+            trigger_chars=settings.compact_trigger_chars,
+        ),
+        {"compact": "compact", "call_llm": "call_llm"},
+    )
+    g.add_edge("compact", "call_llm")
     g.add_conditional_edges(
         "call_llm",
         route_after_agent,
