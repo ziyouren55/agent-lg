@@ -519,3 +519,21 @@ def _messages_equal(a: list[BaseMessage], b: list[BaseMessage]) -> bool:
             if x.status != y.status:
                 return False
     return True
+
+
+def test_derive_for_llm_uses_filter_compacted() -> None:
+    """derive_for_llm 头部串了 filter_compacted：压缩后的 transcript 投影只看尾巴。"""
+    from agent_lg.transcript import (
+        AssistantText, Compaction, UserText, derive_for_llm,
+    )
+
+    old_user = UserText(content="头部 q0")
+    tail_user = UserText(content="尾部 q1")
+    summary = AssistantText(content="## 目标\nx", metadata={"is_summary": True})
+    anchor = Compaction(tail_start_id=tail_user.id)
+    transcript = [old_user, tail_user, summary, anchor]
+
+    msgs = derive_for_llm(transcript)
+    rendered = "\n".join(str(getattr(m, "content", "")) for m in msgs)
+    assert "头部 q0" not in rendered
+    assert "尾部 q1" in rendered

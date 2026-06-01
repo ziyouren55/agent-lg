@@ -17,6 +17,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 
 from .parts import (
     AssistantText,
+    Compaction,
     Part,
     StepFinish,
     StepStart,
@@ -29,9 +30,60 @@ _CONTINUATION_PROMPT = "请基于上述对话继续。"
 _ORPHAN_TOOL_RESULT = "[工具调用未执行：本轮被中止]"
 
 
+def filter_compacted(transcript: list[Part]) -> list[Part]:
+    """按最近 Compaction 锚点裁掉头部，返回 [summary?, *tail]。
+
+    设计要点：只看 Compaction 类型，不读其他 Part 内容；新增 Part 类型不影响这里。
+    """
+    if not transcript:
+        return transcript
+
+    # 找最近的 Compaction
+    anchor_idx: int | None = None
+    for i in range(len(transcript) - 1, -1, -1):
+        if isinstance(transcript[i], Compaction):
+            anchor_idx = i
+            break
+    if anchor_idx is None:
+        return transcript
+
+    anchor = transcript[anchor_idx]
+    assert isinstance(anchor, Compaction)
+
+    # 定位 tail_start_id 对应的索引
+    tail_start_idx: int | None = None
+    for i, part in enumerate(transcript):
+        if part.id == anchor.tail_start_id:
+            tail_start_idx = i
+            break
+    if tail_start_idx is None:
+        # 锚点损坏（指向不存在的 id），防御性返回原列表
+        return transcript
+
+    # 在 anchor 之前找最近一条 is_summary=True 的 AssistantText
+    summary: Part | None = None
+    for i in range(anchor_idx - 1, -1, -1):
+        p = transcript[i]
+        if (
+            isinstance(p, AssistantText)
+            and p.metadata.get("is_summary") is True
+        ):
+            summary = p
+            break
+
+    tail = transcript[tail_start_idx:anchor_idx]
+    # 防御性：把 tail 里的 summary 排掉（如果 tail 区间覆盖了它）
+    tail = [p for p in tail if p is not summary]
+
+    if summary is not None:
+        return [summary, *tail]
+    return list(tail)
+
+
 def derive_for_llm(transcript: list[Part]) -> list[BaseMessage]:
     """transcript → 协议合法的 list[BaseMessage]。"""
-    return ensure_protocol_legal(parts_to_messages(transcript))
+    filtered = filter_compacted(transcript)
+    return ensure_protocol_legal(parts_to_messages(filtered))
 
 
 def derive_for_reflect(transcript: list[Part]) -> list[BaseMessage]:
