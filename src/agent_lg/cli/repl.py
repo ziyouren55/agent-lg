@@ -83,7 +83,7 @@ class Repl:
                 if not line.strip():
                     continue
                 if line.startswith("/"):
-                    should_exit = dispatch(line, self)
+                    should_exit = await dispatch(line, self)
                     if should_exit:
                         return
                     continue
