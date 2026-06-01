@@ -21,6 +21,7 @@ from typing import Any
 from uuid import uuid4
 
 from dotenv import load_dotenv
+from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from rich.console import Console
@@ -30,6 +31,7 @@ from agent_lg.cli.input_source import InputSource
 from agent_lg.cli.render import Renderer, RendererFactory, default_renderer_factory
 from agent_lg.cli.slash import dispatch
 from agent_lg.cli.stdin_source import StdinInputSource
+from agent_lg.config.settings import Settings
 from agent_lg.errors import AgentError
 from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
@@ -47,12 +49,17 @@ class Repl:
         console: Console,
         renderer_factory: RendererFactory,
         source: InputSource,
+        *,
+        llm: BaseChatModel | None = None,
+        settings: Settings | None = None,
     ) -> None:
         self.app = app
         self.console = console
         self.renderer_factory = renderer_factory
         self.renderer: Renderer = renderer_factory()
         self.source = source
+        self.llm = llm
+        self.settings = settings
         self.thread_id = uuid4().hex
         self._last_interrupt_at = 0.0
         # 当前 turn 的 task。前端（StdinInputSource）的 sigint handler 通过
@@ -221,6 +228,57 @@ class Repl:
         ]
         self.app.update_state(config, {"transcript": synthetic})
 
+    async def _run_compact_now(self) -> None:
+        """手动触发上下文压缩。失败只打 panel，不抛。"""
+        from agent_lg.compaction import compact_transcript, pick_split_point
+
+        if self.llm is None:
+            self.console.print("[red]压缩失败：llm 未初始化[/red]")
+            return
+        if self.settings is None:
+            self.console.print("[red]压缩失败：settings 未初始化[/red]")
+            return
+
+        state = await self.app.aget_state(self.config)
+        transcript = state.values.get("transcript", [])
+        if not transcript:
+            self.console.print("[dim]transcript 为空，跳过压缩[/dim]")
+            return
+
+        split_idx = pick_split_point(
+            transcript,
+            preserve_chars=self.settings.compact_preserve_recent_chars,
+        )
+        if split_idx <= 0:
+            self.console.print("[dim]待压缩内容不足，跳过[/dim]")
+            return
+
+        self.console.print("[dim]正在压缩上下文…[/dim]")
+        new_parts, stats = await compact_transcript(
+            transcript,
+            llm=self.llm,
+            split_idx=split_idx,
+            trigger="manual",
+            summary_max_chars=self.settings.compact_summary_max_chars,
+        )
+
+        await self.app.aupdate_state(
+            self.config,
+            {
+                "transcript": new_parts,
+                "compact_events": [stats.model_dump()],
+            },
+        )
+
+        if stats.success:
+            self.console.print(
+                f"[green]压缩完成：{stats.chars_before:,} → {stats.chars_after:,} 字[/green]"
+            )
+        else:
+            self.console.print(
+                f"[red]压缩失败：{stats.error_message}[/red]"
+            )
+
     def _print_banner(self) -> None:
         self.console.print(
             "[bold]agent-lg REPL[/bold]  "
@@ -233,10 +291,13 @@ async def run_repl(args: argparse.Namespace) -> None:
     console = Console()
     # serde 白名单单一来源：runtime.checkpoint.make_repl_serde()。
     # 详见该模块 docstring——白名单缺类型 = 跨轮 transcript 静默丢失。
+    from agent_lg.config.settings import get_settings
     from agent_lg.runtime.checkpoint import make_repl_serde
 
+    settings = get_settings()
+    llm = create_chat_model()
     app = build_react_graph(
-        llm=create_chat_model(),
+        llm=llm,
         tools=BUILTIN_TOOLS,
         checkpointer=InMemorySaver(serde=make_repl_serde()),
     )
@@ -261,6 +322,8 @@ async def run_repl(args: argparse.Namespace) -> None:
         console=console,
         renderer_factory=default_renderer_factory(console, debug=args.debug),
         source=source,
+        llm=llm,
+        settings=settings,
     )
     repl_holder["repl"] = repl
     await repl.run()
