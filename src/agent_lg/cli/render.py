@@ -203,10 +203,20 @@ class PanelRenderer:
             return self._render_tool(output, tool_name)
         if kind == "on_recursion_limit":
             return self._render_recursion_limit(event)
-        if kind == "on_chain_end" and self.debug:
-            panels = self._render_reflection_if_any(event)
-            panels.extend(self._render_prune_if_any(event))
-            return panels
+        if kind == "on_chain_start":
+            name = event.get("name")
+            if name == "compact" and self.debug:
+                return [Text("正在压缩上下文…", style="dim")]
+            return []
+        if kind == "on_chain_end":
+            name = event.get("name")
+            # compact 面板无论 debug 模式都显示
+            if name == "compact":
+                return self._render_compact_panel(event)
+            if self.debug:
+                panels = self._render_reflection_if_any(event)
+                panels.extend(self._render_prune_if_any(event))
+                return panels
         return []
 
     def _render_recursion_limit(self, event: dict) -> list[ConsoleRenderable]:
@@ -254,6 +264,34 @@ class PanelRenderer:
             title=f"step {self.step} · prune",
             border_style="dim",
         )
+
+    def _render_compact_panel(self, event: dict) -> list[ConsoleRenderable]:
+        output = event.get("data", {}).get("output", {})
+        if not isinstance(output, dict):
+            return []
+        events = output.get("compact_events") or []
+        if not events:
+            return []
+        latest = events[-1]
+        success = latest.get("success", False)
+        chars_before = latest.get("chars_before", 0)
+        chars_after = latest.get("chars_after", 0)
+
+        if success:
+            body = f"{chars_before:,} → {chars_after:,} 字（节省 {chars_before - chars_after:,}）"
+            return [Panel(
+                Text(body),
+                title=f"step {self.step} · compact 完成",
+                border_style="green",
+            )]
+        else:
+            err = latest.get("error_message", "未知原因")
+            body = f"压缩失败：{err}\n（主推理已继续，上下文未变）"
+            return [Panel(
+                Text(body),
+                title=f"step {self.step} · compact 失败",
+                border_style="red",
+            )]
 
     def _render_reflection_panel(self, ev: dict) -> Panel:
         body_lines = [

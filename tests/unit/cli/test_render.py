@@ -566,6 +566,81 @@ def test_tool_call_renderer_exception_falls_back_safely() -> None:
     assert isinstance(s, str)
 
 
+def test_renderer_dispatches_compact_started_in_debug() -> None:
+    r, _ = _make_renderer_with_console(force_terminal=True)
+    r.debug = True
+    event = {
+        "event": "on_chain_start",
+        "name": "compact",
+        "data": {},
+    }
+    items = r._dispatch(event)
+    # 至少出一条 dim 提示（Text or 类似）
+    from rich.text import Text
+    assert any(isinstance(i, Text) for i in items) or items != []
+
+
+def test_renderer_dispatches_compact_ended_success() -> None:
+    r, _ = _make_renderer_with_console(force_terminal=True)
+    r.debug = False  # success panel 即使非 debug 也显示
+    event = {
+        "event": "on_chain_end",
+        "name": "compact",
+        "data": {
+            "output": {
+                "compact_events": [{
+                    "success": True,
+                    "trigger": "auto",
+                    "chars_before": 60000,
+                    "chars_after": 32500,
+                    "error_message": "",
+                }]
+            }
+        },
+    }
+    panels = r._dispatch(event)
+    from rich.panel import Panel
+    assert len(panels) >= 1
+    panel = next(p for p in panels if isinstance(p, Panel))
+    assert "compact" in str(panel.title).lower() or "压缩" in str(panel.title)
+    assert panel.border_style == "green"
+
+
+def test_renderer_dispatches_compact_ended_failure() -> None:
+    r, _ = _make_renderer_with_console(force_terminal=True)
+    event = {
+        "event": "on_chain_end",
+        "name": "compact",
+        "data": {
+            "output": {
+                "compact_events": [{
+                    "success": False,
+                    "trigger": "auto",
+                    "chars_before": 60000,
+                    "chars_after": 60000,
+                    "error_message": "LLM down",
+                }]
+            }
+        },
+    }
+    panels = r._dispatch(event)
+    from rich.panel import Panel
+    panel = next(p for p in panels if isinstance(p, Panel))
+    assert panel.border_style == "red"
+
+
+def test_renderer_skips_compact_event_without_events_list() -> None:
+    """data.output 里没 compact_events 时不崩。"""
+    r, _ = _make_renderer_with_console(force_terminal=True)
+    event = {
+        "event": "on_chain_end",
+        "name": "compact",
+        "data": {"output": {}},
+    }
+    out = r._dispatch(event)
+    assert out == [] or all(out)
+
+
 async def test_render_exception_path_stops_live_and_clears_handle() -> None:
     """render() 中途抛异常时，兜底 stop Live 并清 handle，避免泄漏。
 
