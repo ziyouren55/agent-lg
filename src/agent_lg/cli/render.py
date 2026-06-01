@@ -20,6 +20,7 @@ from rich.text import Text
 
 _TASK_WRITE_TOOL_NAME = "task_write"
 _SEPARATOR = "─" * 60
+_TOOL_RESULT_MAX_LINES = 15
 
 
 def _render_read_file(args: dict) -> str:
@@ -349,17 +350,31 @@ class PanelRenderer:
         return panels
 
     def _render_tool(self, msg: ToolMessage, tool_name: str = "") -> list[ConsoleRenderable]:
+        content = str(msg.content)
         if tool_name == _TASK_WRITE_TOOL_NAME:
             return [Panel(
-                str(msg.content),
+                content,
                 title=f"step {self.step} · 📋 任务清单",
                 border_style=self.TASK_WRITE_BORDER,
             )]
+        display = self._truncate_tool_content(content)
         return [Panel(
-            str(msg.content),
+            display,
             title=f"step {self.step} · tool_result",
             border_style=self.TOOL_RESULT_BORDER,
         )]
+
+    def _truncate_tool_content(self, content: str) -> str:
+        """超过 _TOOL_RESULT_MAX_LINES 行时截断，debug 模式直接返回原文。"""
+        if self.debug:
+            return content
+        lines = content.splitlines()
+        if len(lines) <= _TOOL_RESULT_MAX_LINES:
+            return content
+        kept = lines[:_TOOL_RESULT_MAX_LINES]
+        omitted = len(lines) - _TOOL_RESULT_MAX_LINES
+        kept.append(f"[dim]... (共 {len(lines)} 行，省略 {omitted} 行)[/dim]")
+        return "\n".join(kept)
 
 
 def default_renderer_factory(console: Console, debug: bool = False) -> RendererFactory:

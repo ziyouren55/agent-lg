@@ -28,8 +28,8 @@ def _tc(name: str, args: dict, tc_id: str) -> dict:
     return {"name": name, "args": args, "id": tc_id, "type": "tool_call"}
 
 
-def _make_renderer() -> PanelRenderer:
-    return PanelRenderer(Console())
+def _make_renderer(debug: bool = False) -> PanelRenderer:
+    return PanelRenderer(Console(), debug=debug)
 
 
 def test_render_chat_model_end_with_only_content_emits_answer_panel() -> None:
@@ -664,3 +664,74 @@ async def test_render_exception_path_stops_live_and_clears_handle() -> None:
 
     # 关键断言：异常冒出去之前 Live 已经被兜底清了
     assert renderer._task_live is None
+
+
+def test_tool_result_long_content_is_truncated() -> None:
+    """超过 15 行的 tool_result 只显示前 15 行 + 折叠提示。"""
+    r = _make_renderer()
+    r.step = 1
+    long_content = "\n".join(f"line {i}" for i in range(40))
+    event = {
+        "event": "on_tool_end",
+        "name": "read_file",
+        "data": {"output": ToolMessage(content=long_content, tool_call_id="tc1")},
+    }
+    panels = r._dispatch(event)
+    assert len(panels) == 1
+    body = str(panels[0].renderable)
+    # 前 15 行出现
+    assert "line 0" in body
+    assert "line 14" in body
+    # 第 16 行不出现
+    assert "line 15" not in body
+    # 有折叠提示
+    assert "省略" in body or "折叠" in body
+
+
+def test_tool_result_short_content_not_truncated() -> None:
+    """不足 15 行的 tool_result 全量显示，无折叠提示。"""
+    r = _make_renderer()
+    r.step = 1
+    short_content = "line 1\nline 2\nline 3"
+    event = {
+        "event": "on_tool_end",
+        "name": "read_file",
+        "data": {"output": ToolMessage(content=short_content, tool_call_id="tc1")},
+    }
+    panels = r._dispatch(event)
+    body = str(panels[0].renderable)
+    assert "line 1" in body
+    assert "line 3" in body
+    assert "省略" not in body
+
+
+def test_tool_result_not_truncated_in_debug() -> None:
+    """debug 模式不截断，全量显示。"""
+    r = _make_renderer(debug=True)
+    r.step = 1
+    long_content = "\n".join(f"line {i}" for i in range(40))
+    event = {
+        "event": "on_tool_end",
+        "name": "read_file",
+        "data": {"output": ToolMessage(content=long_content, tool_call_id="tc1")},
+    }
+    panels = r._dispatch(event)
+    body = str(panels[0].renderable)
+    assert "line 39" in body
+    assert "省略" not in body
+
+
+def test_task_write_tool_result_not_truncated() -> None:
+    """task_write 的结果不截断，无论多少行。"""
+    r = _make_renderer()
+    r.step = 1
+    long_content = "\n".join(f"task {i}" for i in range(40))
+    event = {
+        "event": "on_tool_end",
+        "name": "task_write",
+        "data": {"output": ToolMessage(content=long_content, tool_call_id="tc1", name="task_write")},
+    }
+    panels = r._dispatch(event)
+    body = str(panels[0].renderable)
+    assert "task 39" in body
+    assert "省略" not in body
