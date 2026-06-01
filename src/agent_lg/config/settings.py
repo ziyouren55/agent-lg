@@ -38,6 +38,9 @@ class Settings(BaseSettings):
         alias="PRUNE_PROTECTED_TOOLS",
     )
 
+    log_enabled: bool = Field(default=True, alias="LOG_ENABLED")
+    log_dir: str = Field(default="logs", alias="LOG_DIR")
+
     compact_enabled: bool = Field(default=True, alias="COMPACT_ENABLED")
     compact_trigger_chars: int = Field(default=60_000, alias="COMPACT_TRIGGER_CHARS")
     compact_preserve_recent_chars: int = Field(

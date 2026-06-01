@@ -40,6 +40,7 @@ from agent_lg.transcript import (
     ToolResult,
     find_orphan_tool_calls,
 )
+from agent_lg.utils.event_log import EventLogSink
 
 
 def _recursion_limit_text(limit: int) -> str:
@@ -104,8 +105,11 @@ async def run_turn(
     if thread_id is not None:
         config["configurable"] = {"thread_id": thread_id}
 
+    sink = EventLogSink(log_dir=settings.log_dir, enabled=settings.log_enabled)
+    sink.turn_start(user_input)
     try:
         async for ev in app.astream_events(inputs, config=config, version="v2"):
+            sink.write(ev)
             yield ev
     except GraphRecursionError:
         friendly_text = _recursion_limit_text(settings.react_recursion_limit)
@@ -136,4 +140,6 @@ async def run_turn(
                     "transcript": compensation_parts,
                 },
             )
-        yield {"event": "on_recursion_limit", "data": {"content": friendly_text}}
+        synthetic = {"event": "on_recursion_limit", "data": {"content": friendly_text}}
+        sink.write(synthetic)
+        yield synthetic
