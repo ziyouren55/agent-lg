@@ -36,6 +36,7 @@ from agent_lg.errors import AgentError
 from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
 from agent_lg.llm.client import DefaultLLMClient
+from agent_lg.llm.factory import resolve_client_protocol
 from agent_lg.runtime import CancellationToken, run_turn
 from agent_lg.tools import BUILTIN_TOOLS
 from agent_lg.compaction import compact_transcript, pick_split_point
@@ -265,7 +266,7 @@ class Repl:
             return
 
         self.console.print("[dim]正在压缩上下文…[/dim]")
-        client = DefaultLLMClient(self.llm, provider=self.settings.llm_provider)
+        client = DefaultLLMClient(self.llm, provider=resolve_client_protocol(self.settings))
         new_parts, stats = await compact_transcript(
             transcript,
             client=client,

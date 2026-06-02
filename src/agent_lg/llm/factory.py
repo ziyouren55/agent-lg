@@ -1,35 +1,45 @@
-"""LLM 工厂。整个项目唯一允许 import ChatOpenAI 的地方。"""
+"""LLM 工厂。整个项目唯一允许 import 具体 ChatXxx 类的地方。"""
 
 from __future__ import annotations
 
+from importlib import import_module
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
-from langchain_openai import ChatOpenAI
 
 from agent_lg.config.settings import Settings, get_settings
+from agent_lg.llm.providers import PROVIDERS
 
 
 def create_chat_model(
     settings: Settings | None = None,
     **overrides: Any,
 ) -> BaseChatModel:
-    """创建 OpenAI 兼容的 chat model。
+    """按 cfg.llm_api_provider 查注册表，分发底层 chat model 类。
 
-    业务代码用 BaseChatModel 类型注解持有返回值，不要写 ChatOpenAI——
-    这样将来换底层实现时只改本文件即可。
-
-    Args:
-        settings: 显式注入的配置；None 时调 get_settings()。
-        **overrides: 透传到 ChatOpenAI 的字段（model / temperature / timeout 等）。
-            主要给测试或临时调参用。
+    base_url 处理：留空时不传给底层 ChatXxx，让其各自走默认 endpoint
+    （ChatOpenAI → api.openai.com，ChatAnthropic → api.anthropic.com）；
+    填了则无条件信任传给底层。
     """
     cfg = settings or get_settings()
+    meta = PROVIDERS[cfg.llm_api_provider]
+
+    module_path, class_name = meta.chat_class_path.rsplit(".", 1)
+    chat_class = getattr(import_module(module_path), class_name)
+
     kwargs: dict[str, Any] = {
         "api_key": cfg.llm_api_key.get_secret_value(),
-        "base_url": cfg.llm_base_url,
         "model": cfg.llm_model_id,
         "temperature": cfg.llm_temperature,
     }
+    if cfg.llm_base_url:
+        kwargs["base_url"] = cfg.llm_base_url
     kwargs.update(overrides)
-    return ChatOpenAI(**kwargs)
+    return chat_class(**kwargs)
+
+
+def resolve_client_protocol(settings: Settings | None = None) -> str:
+    """据 api_provider 注册表 + 用户填的 model_provider，推导 DefaultLLMClient 协议。"""
+    cfg = settings or get_settings()
+    meta = PROVIDERS[cfg.llm_api_provider]
+    return meta.client_protocol or cfg.llm_model_provider

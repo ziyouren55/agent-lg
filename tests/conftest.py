@@ -24,7 +24,14 @@ def _clean_settings_cache() -> Generator[None, None, None]:
 @pytest.fixture
 def clean_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """清空所有 LLM_* 环境变量。模拟"用户什么都没配"的场景。"""
-    for key in ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL_ID", "LLM_TEMPERATURE"):
+    for key in (
+        "LLM_API_KEY",
+        "LLM_BASE_URL",
+        "LLM_MODEL_ID",
+        "LLM_TEMPERATURE",
+        "LLM_API_PROVIDER",
+        "LLM_MODEL_PROVIDER",
+    ):
         monkeypatch.delenv(key, raising=False)
 
 

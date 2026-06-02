@@ -9,17 +9,19 @@ from agent_lg.config.settings import Settings, get_settings
 from agent_lg.errors.types import ConfigError
 
 
-def _make_settings(**env: str) -> Settings:
-    """绕过 .env 文件加载，从 kwargs 直接构造 Settings。
-
-    pydantic-settings 在显式传 kwargs 时会跳过 env_file 加载（kwargs 优先级最高）。
-    用 _env_file=None 进一步保证不去读磁盘。
-    """
-    return Settings(_env_file=None, **env)  # type: ignore[call-arg]
-
-
-def test_settings_loads_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _set_anthropic_direct(monkeypatch: pytest.MonkeyPatch) -> None:
+    """统一给"不关心 provider 的测试"配一个最少必填组合：直连 anthropic。"""
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
+
+
+def test_settings_loads_from_env(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("LLM_API_PROVIDER", "litellm")
+    monkeypatch.setenv("LLM_MODEL_PROVIDER", "anthropic")
     monkeypatch.setenv("LLM_BASE_URL", "https://example.com/v1")
     monkeypatch.setenv("LLM_MODEL_ID", "test-model")
 
@@ -28,15 +30,13 @@ def test_settings_loads_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert s.llm_api_key.get_secret_value() == "sk-test"
     assert s.llm_base_url == "https://example.com/v1"
     assert s.llm_model_id == "test-model"
-    assert s.llm_temperature == 0.2  # 默认值
+    assert s.llm_temperature == 0.2
 
 
 def test_settings_missing_api_key_raises_config_error(
     clean_llm_env: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """get_settings() 必须把 ValidationError 转成 ConfigError 抛出。"""
-    # 让 get_settings() 内部的 Settings() 不去读 .env 文件
     monkeypatch.setattr(
         "agent_lg.config.settings.Settings",
         lambda **kw: Settings(_env_file=None, **kw),  # type: ignore[call-arg]
@@ -45,23 +45,28 @@ def test_settings_missing_api_key_raises_config_error(
     with pytest.raises(ConfigError) as exc_info:
         get_settings()
 
-    # 不要让 ValidationError 直接冒到调用方
     assert not isinstance(exc_info.value, ValidationError)
     assert "failed to load settings" in str(exc_info.value)
 
 
-def test_settings_secret_str_not_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
-    """SecretStr 应避免 api key 出现在 repr/log/exception 里。"""
+def test_settings_secret_str_not_in_repr(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("LLM_API_KEY", "sk-very-secret-12345")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
     assert "sk-very-secret-12345" not in repr(s)
     assert "sk-very-secret-12345" not in str(s)
 
 
-def test_get_settings_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
-    """同进程内 get_settings 应返回同一实例（lru_cache）。"""
+def test_get_settings_is_cached(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
     monkeypatch.setattr(
         "agent_lg.config.settings.Settings",
         lambda **kw: Settings(_env_file=None, **kw),  # type: ignore[call-arg]
@@ -73,10 +78,10 @@ def test_get_settings_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_settings_defaults_include_prune_and_recursion(
+    clean_llm_env: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """新加的 4 个字段有合理默认值。"""
-    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    _set_anthropic_direct(monkeypatch)
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
     assert s.react_recursion_limit == 100
@@ -86,18 +91,21 @@ def test_settings_defaults_include_prune_and_recursion(
 
 
 def test_settings_recursion_limit_overridable_via_env(
+    clean_llm_env: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    _set_anthropic_direct(monkeypatch)
     monkeypatch.setenv("REACT_RECURSION_LIMIT", "200")
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
     assert s.react_recursion_limit == 200
 
 
-def test_compact_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    """4 个 compact_* 字段有合理默认值。"""
-    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+def test_compact_defaults(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_anthropic_direct(monkeypatch)
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
     assert s.compact_enabled is True
@@ -107,10 +115,10 @@ def test_compact_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_compact_preserve_must_be_less_than_trigger(
+    clean_llm_env: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """preserve >= trigger 会让压缩反复触发，model_validator 必须阻止。"""
-    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    _set_anthropic_direct(monkeypatch)
     with pytest.raises(ValidationError):
         Settings(  # type: ignore[call-arg]
             _env_file=None,
@@ -120,9 +128,10 @@ def test_compact_preserve_must_be_less_than_trigger(
 
 
 def test_compact_trigger_chars_overridable_via_env(
+    clean_llm_env: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    _set_anthropic_direct(monkeypatch)
     monkeypatch.setenv("COMPACT_TRIGGER_CHARS", "100000")
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
@@ -130,9 +139,10 @@ def test_compact_trigger_chars_overridable_via_env(
 
 
 def test_compact_enabled_overridable_via_env(
+    clean_llm_env: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    _set_anthropic_direct(monkeypatch)
     monkeypatch.setenv("COMPACT_ENABLED", "false")
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
@@ -140,40 +150,89 @@ def test_compact_enabled_overridable_via_env(
 
 
 def test_compact_trigger_below_preserve_default_via_env_raises(
+    clean_llm_env: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """只改 trigger 到低于 preserve 默认值（32k）也要触发 validator。
-
-    这是 mode=after 相对 mode=before 的核心价值：任意组合都检查。
-    """
-    monkeypatch.setenv("LLM_API_KEY", "sk-test")
-    monkeypatch.setenv("COMPACT_TRIGGER_CHARS", "10000")  # 10k < preserve 默认 32k
+    _set_anthropic_direct(monkeypatch)
+    monkeypatch.setenv("COMPACT_TRIGGER_CHARS", "10000")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
 
 
-def test_llm_provider_default_is_anthropic(monkeypatch: pytest.MonkeyPatch) -> None:
-    """LLM_PROVIDER 未设置时默认为 anthropic。"""
-    monkeypatch.setenv("LLM_API_KEY", "sk-test")
-    monkeypatch.delenv("LLM_PROVIDER", raising=False)
-    s = Settings(_env_file=None)  # type: ignore[call-arg]
-    assert s.llm_provider == "anthropic"
-
-
-def test_llm_provider_explicit_anthropic_accepted(
+def test_llm_api_provider_default_is_litellm(
+    clean_llm_env: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
-    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("LLM_BASE_URL", "https://gateway.example.com/v1")
+    monkeypatch.setenv("LLM_MODEL_PROVIDER", "anthropic")
     s = Settings(_env_file=None)  # type: ignore[call-arg]
-    assert s.llm_provider == "anthropic"
+    assert s.llm_api_provider == "litellm"
 
 
-def test_llm_provider_unknown_value_rejected(
+def test_llm_api_provider_anthropic_accepted(
+    clean_llm_env: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Literal["anthropic"] 卡死取值;别的值应当被 pydantic 拒绝。"""
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
-    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.llm_api_provider == "anthropic"
+    assert s.llm_model_provider == ""
+
+
+def test_llm_api_provider_unknown_value_rejected(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("LLM_API_PROVIDER", "made-up")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_litellm_requires_base_url(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("LLM_API_PROVIDER", "litellm")
+    monkeypatch.setenv("LLM_MODEL_PROVIDER", "anthropic")
+    with pytest.raises(ValidationError) as exc:
+        Settings(_env_file=None)  # type: ignore[call-arg]
+    assert "LLM_BASE_URL" in str(exc.value)
+
+
+def test_litellm_requires_model_provider(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("LLM_API_PROVIDER", "litellm")
+    monkeypatch.setenv("LLM_BASE_URL", "https://gateway.example.com/v1")
+    with pytest.raises(ValidationError) as exc:
+        Settings(_env_file=None)  # type: ignore[call-arg]
+    assert "LLM_MODEL_PROVIDER" in str(exc.value)
+
+
+def test_anthropic_direct_model_provider_can_be_empty(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.llm_model_provider == ""
+
+
+def test_anthropic_direct_model_provider_must_match_registry(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
+    monkeypatch.setenv("LLM_MODEL_PROVIDER", "openai")
+    with pytest.raises(ValidationError) as exc:
+        Settings(_env_file=None)  # type: ignore[call-arg]
+    assert "anthropic" in str(exc.value)
+    assert "openai" in str(exc.value)

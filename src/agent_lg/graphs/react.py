@@ -46,6 +46,7 @@ from agent_lg.context.prune import prune_for_llm
 from agent_lg.graphs.reflection import make_reflect_node, should_reflect
 from agent_lg.graphs.state import ReactState
 from agent_lg.llm.client import DefaultLLMClient, LLMClient
+from agent_lg.llm.factory import resolve_client_protocol
 from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
 from agent_lg.transcript import (
     AssistantText,
@@ -329,7 +330,7 @@ def build_react_graph(
     # 一次性构造 LLMClient，喂给 call_llm / reflect / compact 三处节点。
     # 工具绑定 / SystemMessage 拼接 / 协议合法化全在 DefaultLLMClient 内部
     # 统一处理；本工厂以及三处节点对 provider / wire 协议无感。
-    client = DefaultLLMClient(llm, provider=settings.llm_provider)
+    client = DefaultLLMClient(llm, provider=resolve_client_protocol(settings))
     reflect_node = make_reflect_node(client)
 
     g = StateGraph(ReactState)

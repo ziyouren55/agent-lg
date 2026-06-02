@@ -8,15 +8,20 @@ from langchain_core.messages import AIMessage
 from agent_lg.config.settings import Settings
 from agent_lg.graphs.react import _make_compact_node
 from agent_lg.llm.client import DefaultLLMClient
+from agent_lg.llm.factory import resolve_client_protocol
 from agent_lg.transcript import AssistantText, Compaction, UserText
 
 
 def _make_settings(**kwargs) -> Settings:
-    """构造 Settings，绕开磁盘 .env，提供必填的 api key。"""
+    """构造 Settings，绕开磁盘 .env，提供必填的 api key + 默认走 anthropic 直连。"""
+    base: dict[str, object] = {
+        "LLM_API_KEY": "sk-test",
+        "LLM_API_PROVIDER": "anthropic",
+    }
+    base.update(kwargs)
     return Settings(  # type: ignore[call-arg]
         _env_file=None,
-        LLM_API_KEY="sk-test",
-        **kwargs,
+        **base,
     )
 
 
@@ -33,7 +38,7 @@ async def test_compact_node_returns_append_parts_and_event() -> None:
         compact_preserve_recent_chars=100,
         compact_summary_max_chars=4000,
     )
-    client = DefaultLLMClient(fake, provider=settings.llm_provider)
+    client = DefaultLLMClient(fake, provider=resolve_client_protocol(settings))
     node = _make_compact_node(client=client, settings=settings)
 
     transcript = _long(20)
@@ -65,7 +70,7 @@ async def test_compact_node_failure_returns_event_only() -> None:
         compact_trigger_chars=200,
         compact_preserve_recent_chars=100,
     )
-    client = DefaultLLMClient(BoomLLM(), provider=settings.llm_provider)  # type: ignore[arg-type]
+    client = DefaultLLMClient(BoomLLM(), provider=resolve_client_protocol(settings))  # type: ignore[arg-type]
     node = _make_compact_node(client=client, settings=settings)
 
     state = {"transcript": _long(20)}

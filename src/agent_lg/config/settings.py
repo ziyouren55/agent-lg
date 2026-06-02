@@ -23,13 +23,14 @@ class Settings(BaseSettings):
     )
 
     llm_api_key: SecretStr = Field(..., alias="LLM_API_KEY")
-    llm_base_url: str = Field(
-        default="https://api.openai.com/v1", alias="LLM_BASE_URL"
-    )
+    llm_base_url: str = Field(default="", alias="LLM_BASE_URL")
     llm_model_id: str = Field(default="gpt-4o-mini", alias="LLM_MODEL_ID")
     llm_temperature: float = Field(default=0.2, alias="LLM_TEMPERATURE")
-    llm_provider: Literal["anthropic"] = Field(
-        default="anthropic", alias="LLM_PROVIDER"
+    llm_api_provider: Literal["anthropic", "openai", "litellm"] = Field(
+        default="litellm", alias="LLM_API_PROVIDER"
+    )
+    llm_model_provider: Literal["anthropic", "openai", ""] = Field(
+        default="", alias="LLM_MODEL_PROVIDER"
     )
 
     react_recursion_limit: int = Field(default=100, alias="REACT_RECURSION_LIMIT")
@@ -62,6 +63,37 @@ class Settings(BaseSettings):
                 "compact_preserve_recent_chars 必须严格小于 compact_trigger_chars，"
                 "否则压缩后仍超阈值会反复触发"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_api_provider_model_provider_consistency(self) -> Settings:
+        from agent_lg.llm.providers import PROVIDERS
+
+        meta = PROVIDERS[self.llm_api_provider]
+
+        if meta.client_protocol is not None:
+            if (
+                self.llm_model_provider
+                and self.llm_model_provider != meta.client_protocol
+            ):
+                raise ValueError(
+                    f"LLM_API_PROVIDER={self.llm_api_provider} 是直连场景，"
+                    f"LLM_MODEL_PROVIDER 必须留空或填 {meta.client_protocol!r}，"
+                    f"实际填了 {self.llm_model_provider!r}"
+                )
+        else:
+            if not self.llm_model_provider:
+                raise ValueError(
+                    f"LLM_API_PROVIDER={self.llm_api_provider} 是网关场景，"
+                    f"必须填 LLM_MODEL_PROVIDER 告诉系统网关后接的真实模型厂商。"
+                    f"TODO: 未来 TUI 阶段把这个字段做成下拉选项"
+                )
+
+        if meta.needs_base_url and not self.llm_base_url:
+            raise ValueError(
+                f"LLM_API_PROVIDER={self.llm_api_provider} 必须填 LLM_BASE_URL"
+            )
+
         return self
 
 

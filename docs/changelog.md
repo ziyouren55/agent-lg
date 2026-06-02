@@ -1,5 +1,37 @@
 # 变更记录
 
+## 2026-06-03 — LLM 层重构 Step 4：provider 注册表（feat/llm-layer-refactor-step4）
+
+**BREAKING**：删除 `LLM_PROVIDER` 字段；新增 `LLM_API_PROVIDER` / `LLM_MODEL_PROVIDER`。
+老 .env 必须改：
+- 直连 anthropic：`LLM_API_PROVIDER=anthropic`（model_provider 留空）
+- 走 litellm 网关（之前的默认场景）：`LLM_API_PROVIDER=litellm` + `LLM_MODEL_PROVIDER=anthropic` + `LLM_BASE_URL=...`
+
+新增 `src/agent_lg/llm/providers.py` 注册表模块：每个 provider key 对应
+`{chat_class_path, needs_base_url, client_protocol}` 三字段元数据。当前注册三个
+key（anthropic / openai / litellm）。加新 provider（如 deepseek / moonshot）只需
+加一行 + 同步 settings 的 Literal 类型。
+
+`factory.py` 重写为按注册表查类 + 延迟 import（`langchain-anthropic` 仅在
+api_provider=anthropic 时才被加载）。新增 `resolve_client_protocol(settings)`
+helper 替代旧 `cfg.llm_provider`，支持"直连场景注册表写死 client_protocol /
+litellm 场景由用户填 LLM_MODEL_PROVIDER"两条路径。
+
+**实施方式**：在新分支 `feat/llm-layer-refactor-step4` 上从 `acc6749`（PR2 收尾）
+单 commit 落地。Step 3 的五个 commit（`cfbdb19` / `c7fe075` / `289f522` / `fde50c4`
+/ `132820f`）作为历史归档保留在 `feat/llm-layer-refactor` 分支上。原因：Step 3
+五个 commit 里夹了字段改名 / 回退 / bug 修，最终代码完全不同（注册表方案），
+新分支干净从头来更清晰；老分支留痕方便回溯设计演进。
+
+**涉及文件**：
+- `src/agent_lg/llm/{providers.py(新),factory.py}`
+- `src/agent_lg/config/settings.py`
+- `src/agent_lg/graphs/react.py`、`src/agent_lg/cli/repl.py`（调用方）
+- `tests/unit/llm/{test_providers.py(新),test_factory.py,test_client.py}`
+- `tests/unit/config/test_settings.py`
+- `tests/unit/graphs/test_compact_node.py`、`tests/conftest.py`
+- `.env.example`、`docs/{changelog,project-structure}.md`
+
 ## 2026-06-01 — Compact 上下文压缩（feat/compact-context）
 
 **新增**：长对话自动/手动压缩，避免撞 LLM 上下文窗口。

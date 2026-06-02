@@ -33,7 +33,7 @@
 
 | 子包       | 职责 |
 |-----------|------|
-| `llm/`     | LLM 客户端工厂、prompt 模板 |
+| `llm/`     | LLM 客户端工厂、prompt 模板。`providers.py` 是 provider 注册表（每个 key 对应一组 `{ChatXxx 类, 是否需要 base_url, client_protocol}` 元数据），`factory.py` 按注册表分发 + 提供 `resolve_client_protocol` helper |
 | `state/`   | TypedDict 状态 schema + reducer |
 | `graphs/`  | 各推理模式的图工厂 |
 | `nodes/`   | 节点函数（按职责分组，不按图分组） |
