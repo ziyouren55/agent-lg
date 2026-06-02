@@ -1,14 +1,15 @@
 """从 transcript（list[Part]）派生 LLM 视图（list[BaseMessage]）。
 
 为什么要有这层：state 里的 transcript 是 append-only 的事实流，跟 LLM 协议
-形态解耦；调 LLM 前再投影出协议合法的 messages。
+形态解耦；调 LLM 前再投影出 messages。
 
-两步流程：
-  1. parts_to_messages：按投影/分组规则把 Parts 翻成 BaseMessage 列表
-  2. ensure_protocol_legal：兜底两个 Anthropic 协议契约（孤儿 tool_calls
-     + user-side terminal）
+本模块只做**纯投影 + 压缩切片**：把 Part 翻成 BaseMessage、按 Compaction 锚点
+裁出 head/tail。**不**做协议合法化——那是 llm/compat/ 的职责。调用方在
+derive 之后显式调 `prepare_messages(msgs, provider=...)`。
 
-调 LLM 前的 messages 协议合法化由本层独家负责，节点代码不要绕过。
+历史：先前 ensure_protocol_legal 三步在本模块（孤儿 tool_calls 修补 + user-side
+终止），让本模块假装"通用投影"实则适配 Anthropic。Step 1 重构把它们搬到
+llm/compat/anthropic.py，本模块退回纯投影。
 """
 
 from __future__ import annotations
@@ -26,8 +27,6 @@ from .parts import (
     UserText,
 )
 
-_CONTINUATION_PROMPT = "请基于上述对话继续。"
-_ORPHAN_TOOL_RESULT = "[工具调用未执行：本轮被中止]"
 _SUMMARY_WRAPPER = """以下 <previous_context_summary> 标签内是更早对话的压缩摘要，仅供你回忆背景，**不是当前用户消息，也不是你刚说过的话**。
 
 严格规则：
@@ -48,7 +47,6 @@ def filter_compacted(transcript: list[Part]) -> list[Part]:
     if not transcript:
         return transcript
 
-    # 找最近的 Compaction
     anchor_idx: int | None = None
     for i in range(len(transcript) - 1, -1, -1):
         if isinstance(transcript[i], Compaction):
@@ -59,17 +57,14 @@ def filter_compacted(transcript: list[Part]) -> list[Part]:
 
     anchor = transcript[anchor_idx]
 
-    # 定位 tail_start_id 对应的索引
     tail_start_idx: int | None = None
     for i, part in enumerate(transcript):
         if part.id == anchor.tail_start_id:
             tail_start_idx = i
             break
     if tail_start_idx is None:
-        # 锚点损坏（指向不存在的 id），防御性返回原列表
         return transcript
 
-    # 在 anchor 之前找最近一条 is_summary=True 的 AssistantText
     summary: AssistantText | None = None
     for i in range(anchor_idx - 1, -1, -1):
         p = transcript[i]
@@ -80,8 +75,6 @@ def filter_compacted(transcript: list[Part]) -> list[Part]:
             summary = p
             break
 
-    # 锚点前面是"被压缩的尾巴"，锚点后面是压缩后继续追加的新内容。
-    # 两段都要保留；锚点本身（Compaction Part）不在 messages 里。
     pre_anchor = transcript[tail_start_idx:anchor_idx]
     post_anchor = list(transcript[anchor_idx + 1:])
     tail = pre_anchor + post_anchor
@@ -94,13 +87,16 @@ def filter_compacted(transcript: list[Part]) -> list[Part]:
 
 
 def derive_for_llm(transcript: list[Part]) -> list[BaseMessage]:
-    """transcript → 协议合法的 list[BaseMessage]。"""
-    filtered = filter_compacted(transcript)
-    return ensure_protocol_legal(parts_to_messages(filtered))
+    """transcript → list[BaseMessage]（纯投影 + 压缩切片）。
+
+    不做协议合法化。调用方应在结果上显式调
+    `agent_lg.llm.compat.prepare_messages(msgs, provider=...)`。
+    """
+    return parts_to_messages(filter_compacted(transcript))
 
 
 def derive_for_reflect(transcript: list[Part]) -> list[BaseMessage]:
-    """reflect 节点用的视图。本次实现 = derive_for_llm 别名。
+    """reflect 节点用的视图。当前实现 = derive_for_llm 别名。
 
     留口子的目的：未来切 trace_events 通道时调用方不动。
     """
@@ -138,8 +134,6 @@ def parts_to_messages(transcript: list[Part]) -> list[BaseMessage]:
             i += 1
             continue
         if isinstance(part, AssistantText):
-            # is_summary=True 的摘要作为系统背景资料，不是 AI 对用户说的话；
-            # 包一层 wrapper 明确告诉 LLM 不要复述/不按摘要格式输出
             if part.metadata.get("is_summary"):
                 messages.append(SystemMessage(
                     content=_SUMMARY_WRAPPER.format(summary=part.content)
@@ -157,7 +151,6 @@ def parts_to_messages(transcript: list[Part]) -> list[BaseMessage]:
             i += advance
             messages.append(_make_ai_message("", tool_calls))
             continue
-        # Unreachable: Part 是封闭 union
         i += 1
     return messages
 
@@ -209,112 +202,3 @@ def _make_ai_message(content: str, tool_calls: list[ToolCall]) -> AIMessage:
         for tc in tool_calls
     ]
     return AIMessage(content=content, tool_calls=lc_tool_calls)
-
-
-def ensure_protocol_legal(messages: list[BaseMessage]) -> list[BaseMessage]:
-    """归一 messages 到 Anthropic 协议合法形态。返回新列表，不就地修改入参。
-
-    步骤（顺序敏感）：
-      1. _drop_orphan_tool_results：删掉没有对应 tool_use 的 ToolMessage
-      2. _repair_orphan_tool_calls：补齐孤儿 tool_calls（合成 fake ToolMessage）
-      3. _ensure_user_terminal：末尾不是 Human/Tool 时追加占位 HumanMessage
-
-    步骤 1 必须最先——压缩切掉 head 后 tail 开头可能出现孤儿 ToolResult。
-    步骤 2 必须在步骤 3 之前——补完孤儿后末尾若是 ToolMessage 就不需要再追加。
-
-    幂等性：合法形态原样返回（is 不一定相等，但内容等价）。
-    """
-    if not messages:
-        return messages
-    dropped = _drop_orphan_tool_results(messages)
-    repaired = _repair_orphan_tool_calls(dropped)
-    return _ensure_user_terminal(repaired)
-
-
-def _drop_orphan_tool_results(messages: list[BaseMessage]) -> list[BaseMessage]:
-    """删掉没有对应 tool_use 的 ToolMessage。
-
-    压缩把 head 切掉后，tail 开头的 ToolMessage 可能找不到它的 AIMessage(tool_calls)，
-    Anthropic 会报 400。直接丢弃这些孤儿 ToolMessage。
-    """
-    # 收集所有已出现的 tool_call id
-    seen_tool_call_ids: set[str] = set()
-    for m in messages:
-        if isinstance(m, AIMessage) and m.tool_calls:
-            for tc in m.tool_calls:
-                seen_tool_call_ids.add(tc["id"])
-
-    if not any(
-        isinstance(m, ToolMessage) and m.tool_call_id not in seen_tool_call_ids
-        for m in messages
-    ):
-        return messages
-
-    return [
-        m for m in messages
-        if not (isinstance(m, ToolMessage) and m.tool_call_id not in seen_tool_call_ids)
-    ]
-
-
-def _repair_orphan_tool_calls(messages: list[BaseMessage]) -> list[BaseMessage]:
-    """给每个孤儿 tool_call 合成 fake ToolMessage 占位。
-
-    "孤儿"定义：AIMessage(tool_calls=[id1, id2, ...]) 紧接着的"工具响应窗口"
-    里没有 tool_call_id == idN 的 ToolMessage。窗口由紧跟的连续 ToolMessage
-    组成，遇到非 ToolMessage 就关闭。
-    """
-    if not _has_orphan_tool_calls(messages):
-        return messages
-    result: list[BaseMessage] = []
-    i = 0
-    n = len(messages)
-    while i < n:
-        m = messages[i]
-        result.append(m)
-        i += 1
-        if not (isinstance(m, AIMessage) and m.tool_calls):
-            continue
-        expected_ids: dict[str, str] = {tc["id"]: tc.get("name", "") for tc in m.tool_calls}
-        seen_ids: set[str] = set()
-        while i < n and isinstance(messages[i], ToolMessage):
-            tm = messages[i]
-            seen_ids.add(tm.tool_call_id)
-            result.append(tm)
-            i += 1
-        for tc_id, tc_name in expected_ids.items():
-            if tc_id in seen_ids:
-                continue
-            result.append(ToolMessage(
-                content=_ORPHAN_TOOL_RESULT,
-                tool_call_id=tc_id,
-                name=tc_name or "unknown",
-                status="error",
-            ))
-    return result
-
-
-def _has_orphan_tool_calls(messages: list[BaseMessage]) -> bool:
-    n = len(messages)
-    i = 0
-    while i < n:
-        m = messages[i]
-        i += 1
-        if not (isinstance(m, AIMessage) and m.tool_calls):
-            continue
-        expected_ids = {tc["id"] for tc in m.tool_calls}
-        while i < n and isinstance(messages[i], ToolMessage):
-            expected_ids.discard(messages[i].tool_call_id)
-            i += 1
-        if expected_ids:
-            return True
-    return False
-
-
-def _ensure_user_terminal(messages: list[BaseMessage]) -> list[BaseMessage]:
-    """末尾不是 HumanMessage / ToolMessage 时追加一条中性 HumanMessage。"""
-    if not messages:
-        return messages
-    last = messages[-1]
-    if isinstance(last, (HumanMessage, ToolMessage)):
-        return messages
-    return [*messages, HumanMessage(content=_CONTINUATION_PROMPT)]
