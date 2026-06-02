@@ -380,7 +380,7 @@ async def test_call_llm_raises_on_final_assistant_text_at_transcript_tail() -> N
     """transcript 末尾是 AssistantText（final answer 形态）→ 立刻 RuntimeError。"""
     fake = FakeChatModelWithTools(responses=[AIMessage(content="ignored")])
     chat = fake.bind_tools([])
-    call_llm = _make_call_llm(chat, "test prompt")
+    call_llm = _make_call_llm(chat, "test prompt", provider="anthropic")
     state = {
         "transcript": [
             UserText(content="x"),
@@ -398,7 +398,7 @@ async def test_call_llm_raises_when_step_finish_follows_assistant_text() -> None
     """transcript 末尾是 AssistantText + StepFinish → 仍被识别为 final，raise。"""
     fake = FakeChatModelWithTools(responses=[AIMessage(content="ignored")])
     chat = fake.bind_tools([])
-    call_llm = _make_call_llm(chat, "test prompt")
+    call_llm = _make_call_llm(chat, "test prompt", provider="anthropic")
     state = {
         "transcript": [
             UserText(content="x"),
@@ -417,7 +417,7 @@ async def test_call_llm_accepts_user_text_terminal() -> None:
     """transcript 末尾是 UserText（首轮入口形态）→ 不 raise。"""
     fake = FakeChatModelWithTools(responses=[AIMessage(content="reply")])
     chat = fake.bind_tools([])
-    call_llm = _make_call_llm(chat, "test prompt")
+    call_llm = _make_call_llm(chat, "test prompt", provider="anthropic")
     state = {
         "transcript": [UserText(content="x")],
         "reflection_count": 0,
@@ -432,7 +432,7 @@ async def test_call_llm_accepts_tool_result_terminal() -> None:
     """transcript 末尾是 ToolResult（mid-loop 工具回参后）→ 不 raise。"""
     fake = FakeChatModelWithTools(responses=[AIMessage(content="reply")])
     chat = fake.bind_tools([])
-    call_llm = _make_call_llm(chat, "test prompt")
+    call_llm = _make_call_llm(chat, "test prompt", provider="anthropic")
     state = {
         "transcript": [
             UserText(content="x"),
@@ -454,7 +454,7 @@ async def test_call_llm_accepts_mixed_assistant_with_tool_calls_terminal() -> No
     """
     fake = FakeChatModelWithTools(responses=[AIMessage(content="reply")])
     chat = fake.bind_tools([])
-    call_llm = _make_call_llm(chat, "test prompt")
+    call_llm = _make_call_llm(chat, "test prompt", provider="anthropic")
     state = {
         "transcript": [
             UserText(content="x"),

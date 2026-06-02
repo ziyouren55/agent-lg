@@ -46,6 +46,7 @@ from agent_lg.config.settings import Settings, get_settings
 from agent_lg.context.prune import prune_for_llm
 from agent_lg.graphs.reflection import make_reflect_node, should_reflect
 from agent_lg.graphs.state import ReactState
+from agent_lg.llm.compat import prepare_messages
 from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
 from agent_lg.transcript import (
     AssistantText,
@@ -188,6 +189,7 @@ def _make_call_llm(
     chat: Runnable,
     prompt_text: str,
     *,
+    provider: str,
     keep_turns: int = 2,
     tool_output_max_chars: int = 2000,
     protected_tools: frozenset[str] = frozenset({"task_write"}),
@@ -198,13 +200,14 @@ def _make_call_llm(
     入口断言：transcript 末尾是"无后续 ToolCall 的 AssistantText"（即 final
     answer 形态）时直接 RuntimeError。防御未来路由层错把 final answer 喂回来——
     砍 policy._finishing_* 后理论上没路径会出现这种 state，断言确保未来谁加
-    新规则又把这条边引回来时立刻爆炸；不让 ensure_protocol_legal 静默追加伪
+    新规则又把这条边引回来时立刻爆炸；不让 prepare_messages 静默追加伪
     HumanMessage 让 LLM 演下去（即"自作主张第 N 轮"症状）。
     详见 mydocs/specs/2026-05-31-reflection-minimal-fix-design.md。
 
-    read 路径（Step 5 起）：从 state["transcript"] 派生 messages 喂 LLM——
-    derive_for_llm 内部已包含 ensure_protocol_legal（孤儿 tool_calls 修补 +
-    user-side 终止），节点代码不再单独做协议合法化。
+    read 路径：从 state["transcript"] 派生 messages 喂 LLM。derive_for_llm
+    是纯投影，调用方在此处显式调 prepare_messages（按 settings.llm_provider
+    分发）做协议合法化——这一职责从 transcript 模块上移到 llm/compat 后，
+    节点代码必须显式经过这步。
 
     prune：每次进 LLM 前对 derive 后的 messages 做临时拷贝裁剪（不写回 state）。
     设计见 mydocs/specs/2026-05-31-prune-context-design.md。
@@ -225,9 +228,10 @@ def _make_call_llm(
             tool_output_max_chars=tool_output_max_chars,
             protected_tools=protected_tools,
         )
+        prepared = prepare_messages(pruned, provider=provider)
         # StepStart 在调 LLM 前一刻写入——即便 LLM 抛异常也算"开始过这一步"。
         new_parts: list[Part] = [StepStart()]
-        reply = await chat.ainvoke([SystemMessage(prompt_text), *pruned])
+        reply = await chat.ainvoke([SystemMessage(prompt_text), *prepared])
         # 把 reply 拆成 AssistantText? + ToolCall*；
         # 没 tool_calls 表示这一 step 完结，再补一条 StepFinish。
         new_parts.extend(parts_from_ai_message(reply))
@@ -257,13 +261,12 @@ def _make_tools_node(tool_node: ToolNode) -> ToolsNode:
        真理来源；ToolNode 内部协议绑死 messages（_parse_input 倒扫找最后一条
        AIMessage 的 tool_calls），所以仍要给它一份 messages，但用 derive 出来的。
 
-       为什么用 parts_to_messages（纯投影）而不是 derive_for_llm：
-       derive_for_llm 包了 ensure_protocol_legal——会在末尾追加 user-side 占位
-       HumanMessage、给孤儿 tool_calls 合成 fake error ToolMessage。这两条规则
-       是给 LLM 调用兜底协议合法性用的，不适合 tools 执行场景：tools 节点接收
-       的 transcript 末尾正是"AssistantText? + 待执行 ToolCall*"，那些 ToolCall
-       本来就是要现在跑的，不算孤儿；user-terminal 规则也无意义（我们要的就是
-       AIMessage 收尾让 ToolNode 找到 tool_calls）。所以用 raw projection。
+       为什么用 parts_to_messages 而不是 derive_for_llm：两者在 Task 3 之后
+       都是纯投影（不再做协议合法化——那一步上移到 llm/compat.prepare_messages
+       并由 call_llm 节点显式调用）。区别在于 derive_for_llm 还会做 compaction
+       过滤（filter_compacted），而 tools 节点必须看到 live tail 上最新的
+       ToolCall——若在此处套 compaction 过滤，可能把当前要 dispatch 的 ToolCall
+       误丢。所以 tools 节点用更"原始"的 parts_to_messages。
 
     2. **write 路径**（4b 已做）：把 ToolNode 返回的 ToolMessage 列表镜像成
        ToolResult Part 一并写入 transcript。
@@ -326,6 +329,7 @@ def build_react_graph(
         _make_call_llm(
             chat,
             prompt_text,
+            provider=settings.llm_provider,
             keep_turns=prune_keep_turns,
             tool_output_max_chars=prune_max_chars,
             protected_tools=protected,

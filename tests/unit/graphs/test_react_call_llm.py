@@ -68,7 +68,7 @@ async def test_call_llm_prunes_long_old_tool_messages_before_invoke() -> None:
     已从 schema 移除。
     """
     chat = _CapturingChat(reply=AIMessage(content="ok"))
-    node = _make_call_llm(chat, prompt_text="sys")
+    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
     long_content = "X" * 3000
     transcript = [
         UserText(content="q1"),
@@ -123,7 +123,7 @@ async def test_call_llm_prunes_long_old_tool_messages_before_invoke() -> None:
 async def test_call_llm_no_prune_no_event_emitted() -> None:
     """单 turn 短 history → prune 没剪到 → 不写 prune_events。"""
     chat = _CapturingChat(reply=AIMessage(content="ok"))
-    node = _make_call_llm(chat, prompt_text="sys")
+    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
     state = {
         "transcript": [UserText(content="hi")],
         "reflection_count": 0,
@@ -146,7 +146,7 @@ async def test_call_llm_invokes_with_derived_messages_from_transcript() -> None:
     且首条是 SystemMessage。
     """
     chat = _CapturingChat(reply=AIMessage(content="done"))
-    node = _make_call_llm(chat, prompt_text="sys")
+    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
     transcript = [
         UserText(content="hi"),
         AssistantText(content="thinking"),
@@ -190,7 +190,7 @@ async def test_call_llm_reads_only_transcript_field() -> None:
     构造仅有 transcript 的最小 state，断言 LLM 收到的 messages 来自 transcript。
     """
     chat = _CapturingChat(reply=AIMessage(content="ok"))
-    node = _make_call_llm(chat, prompt_text="sys")
+    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
     state = {
         "transcript": [UserText(content="real")],
         "reflection_count": 0,
@@ -222,7 +222,7 @@ def _base_state(transcript_user: str = "hi") -> dict[str, Any]:
 async def test_call_llm_returns_transcript_key() -> None:
     """每次 return 都必须含 transcript（reducer 是 operator.add，空也得给）。"""
     chat = _CapturingChat(reply=AIMessage(content="ok"))
-    node = _make_call_llm(chat, prompt_text="sys")
+    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
     result = await node(_base_state())
     assert "transcript" in result
     assert isinstance(result["transcript"], list)
@@ -232,7 +232,7 @@ async def test_call_llm_returns_transcript_key() -> None:
 async def test_call_llm_transcript_starts_with_step_start() -> None:
     """StepStart 必须在调 LLM 之前写入，所以是 transcript 第一项。"""
     chat = _CapturingChat(reply=AIMessage(content="ok"))
-    node = _make_call_llm(chat, prompt_text="sys")
+    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
     result = await node(_base_state())
     parts = result["transcript"]
     assert len(parts) >= 1
@@ -243,7 +243,7 @@ async def test_call_llm_transcript_starts_with_step_start() -> None:
 async def test_call_llm_text_reply_appends_assistant_text_and_step_finish() -> None:
     """无 tool_calls 的 reply → [StepStart, AssistantText, StepFinish(normal)]."""
     chat = _CapturingChat(reply=AIMessage(content="answer"))
-    node = _make_call_llm(chat, prompt_text="sys")
+    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
     result = await node(_base_state())
     parts = result["transcript"]
     assert len(parts) == 3
@@ -264,7 +264,7 @@ async def test_call_llm_tool_calls_reply_no_step_finish() -> None:
         ],
     )
     chat = _CapturingChat(reply=reply)
-    node = _make_call_llm(chat, prompt_text="sys")
+    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
     result = await node(_base_state())
     parts = result["transcript"]
     assert isinstance(parts[0], StepStart)
@@ -286,7 +286,7 @@ async def test_call_llm_mixed_text_and_tool_calls_reply() -> None:
         ],
     )
     chat = _CapturingChat(reply=reply)
-    node = _make_call_llm(chat, prompt_text="sys")
+    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
     result = await node(_base_state())
     parts = result["transcript"]
     assert len(parts) == 4
