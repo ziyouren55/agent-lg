@@ -46,6 +46,7 @@ from agent_lg.config.settings import Settings, get_settings
 from agent_lg.context.prune import prune_for_llm
 from agent_lg.graphs.reflection import make_reflect_node, should_reflect
 from agent_lg.graphs.state import ReactState
+from agent_lg.llm.client import DefaultLLMClient, LLMClient
 from agent_lg.llm.compat import prepare_messages
 from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
 from agent_lg.transcript import (
@@ -124,9 +125,9 @@ def route_after_reflect(state: ReactState) -> str:
 
 
 def _make_compact_node(
-    *, llm: BaseChatModel, settings: Settings
+    *, client: LLMClient, settings: Settings
 ) -> Callable[[ReactState], Awaitable[dict[str, Any]]]:
-    """构造 compact 节点。闭包注入 llm + settings。"""
+    """构造 compact 节点。闭包注入 client + settings。"""
     async def compact(state: ReactState) -> dict[str, Any]:
         transcript = state.get("transcript", [])
         split_idx = pick_split_point(
@@ -135,7 +136,7 @@ def _make_compact_node(
         )
         new_parts, stats = await compact_transcript(
             transcript,
-            llm=llm,
+            client=client,
             split_idx=split_idx,
             trigger="auto",
             summary_max_chars=settings.compact_summary_max_chars,
@@ -340,7 +341,7 @@ def build_react_graph(
     tool_node = ToolNode(tools, handle_tool_errors=True)
     g.add_node("tools", _make_tools_node(tool_node))
     g.add_node("reflect", reflect_node)
-    g.add_node("compact", _make_compact_node(llm=llm, settings=settings))
+    g.add_node("compact", _make_compact_node(client=DefaultLLMClient(llm, provider=settings.llm_provider), settings=settings))
 
     g.add_conditional_edges(
         START,

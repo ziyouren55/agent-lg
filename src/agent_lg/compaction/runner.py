@@ -3,14 +3,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict
 
 from agent_lg.compaction.estimate import estimate_chars
 from agent_lg.compaction.prompt import build_summary_system_prompt
-from agent_lg.config.settings import get_settings
-from agent_lg.llm.compat import prepare_messages
+from agent_lg.llm.client import LLMClient
 from agent_lg.transcript.derive import parts_to_messages
 from agent_lg.transcript.parts import AssistantText, Compaction, Part
 
@@ -29,7 +26,7 @@ class CompactStats(BaseModel):
 async def compact_transcript(
     transcript: list[Part],
     *,
-    llm: BaseChatModel,
+    client: LLMClient,
     split_idx: int,
     trigger: Literal["auto", "manual"],
     summary_max_chars: int,
@@ -62,18 +59,13 @@ async def compact_transcript(
         )
 
     system_prompt = build_summary_system_prompt(max_chars=summary_max_chars)
-    head_messages = prepare_messages(
-        parts_to_messages(head),
-        provider=get_settings().llm_provider,
-    )
-    request_messages = [
-        SystemMessage(content=system_prompt),
-        *head_messages,
-        HumanMessage(content="请按模板输出摘要。"),
-    ]
 
     try:
-        response = await llm.ainvoke(request_messages)
+        summary_text = await client.summarize(
+            system=system_prompt,
+            messages=parts_to_messages(head),
+            trailing_user_prompt="请按模板输出摘要。",
+        )
     except Exception as e:  # noqa: BLE001 — runner 必须吞所有异常
         return [], CompactStats(
             success=False,
@@ -83,7 +75,6 @@ async def compact_transcript(
             error_message=str(e),
         )
 
-    summary_text = (response.content or "").strip()
     if not summary_text:
         return [], CompactStats(
             success=False,

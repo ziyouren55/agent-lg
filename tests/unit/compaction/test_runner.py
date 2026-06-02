@@ -1,9 +1,7 @@
-"""compact_transcript 主流程：mock LLM 测路径。"""
+"""compact_transcript 主流程：mock LLMClient 测路径。"""
 from __future__ import annotations
 
 import pytest
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage
 
 from agent_lg.compaction.runner import CompactStats, compact_transcript
 from agent_lg.transcript import (
@@ -11,6 +9,36 @@ from agent_lg.transcript import (
     Compaction,
     UserText,
 )
+
+
+class _FakeClient:
+    """实现 LLMClient.summarize 即可；call / call_structured 不会被调到。"""
+
+    def __init__(
+        self,
+        *,
+        summary: str = "summary",
+        raise_exc: BaseException | None = None,
+    ) -> None:
+        self.summary = summary
+        self.raise_exc = raise_exc
+        self.last_call: dict | None = None
+
+    async def summarize(
+        self,
+        *,
+        system: str,
+        messages: list,
+        trailing_user_prompt: str,
+    ) -> str:
+        self.last_call = {
+            "system": system,
+            "messages": messages,
+            "trailing_user_prompt": trailing_user_prompt,
+        }
+        if self.raise_exc is not None:
+            raise self.raise_exc
+        return self.summary
 
 
 def _make_transcript(n: int) -> list:
@@ -23,13 +51,11 @@ def _make_transcript(n: int) -> list:
 
 @pytest.mark.asyncio
 async def test_happy_path_returns_summary_and_anchor() -> None:
-    fake = FakeMessagesListChatModel(
-        responses=[AIMessage(content="## 目标\n做事\n## 关键上下文\n无")]
-    )
+    client = _FakeClient(summary="## 目标\n做事\n## 关键上下文\n无")
     transcript = _make_transcript(10)
     new_parts, stats = await compact_transcript(
         transcript,
-        llm=fake,
+        client=client,
         split_idx=14,
         trigger="auto",
         summary_max_chars=4000,
@@ -49,11 +75,11 @@ async def test_happy_path_returns_summary_and_anchor() -> None:
 
 @pytest.mark.asyncio
 async def test_chars_before_after_recorded() -> None:
-    fake = FakeMessagesListChatModel(responses=[AIMessage(content="短摘要")])
+    client = _FakeClient(summary="短摘要")
     transcript = _make_transcript(10)
     _, stats = await compact_transcript(
         transcript,
-        llm=fake,
+        client=client,
         split_idx=14,
         trigger="auto",
         summary_max_chars=4000,
@@ -66,11 +92,11 @@ async def test_chars_before_after_recorded() -> None:
 @pytest.mark.asyncio
 async def test_split_zero_returns_empty_and_failure() -> None:
     """split_idx=0 → 没东西可压。"""
-    fake = FakeMessagesListChatModel(responses=[AIMessage(content="never called")])
+    client = _FakeClient(summary="never called")
     transcript = _make_transcript(2)
     new_parts, stats = await compact_transcript(
         transcript,
-        llm=fake,
+        client=client,
         split_idx=0,
         trigger="auto",
         summary_max_chars=4000,
@@ -78,19 +104,18 @@ async def test_split_zero_returns_empty_and_failure() -> None:
     assert new_parts == []
     assert stats.success is False
     assert "nothing" in stats.error_message.lower() or stats.error_message
+    # client.summarize 不应被调到
+    assert client.last_call is None
 
 
 @pytest.mark.asyncio
 async def test_llm_error_returns_failure_stats() -> None:
     """LLM 抛错时返回 success=False，不冒泡。"""
-    class BoomLLM:
-        async def ainvoke(self, *args, **kwargs):
-            raise RuntimeError("LLM down")
-
+    client = _FakeClient(raise_exc=RuntimeError("LLM down"))
     transcript = _make_transcript(10)
     new_parts, stats = await compact_transcript(
         transcript,
-        llm=BoomLLM(),  # type: ignore[arg-type]
+        client=client,
         split_idx=14,
         trigger="auto",
         summary_max_chars=4000,
@@ -102,10 +127,14 @@ async def test_llm_error_returns_failure_stats() -> None:
 
 @pytest.mark.asyncio
 async def test_manual_trigger_propagated_to_anchor() -> None:
-    fake = FakeMessagesListChatModel(responses=[AIMessage(content="s")])
+    client = _FakeClient(summary="s")
     transcript = _make_transcript(5)
     new_parts, stats = await compact_transcript(
-        transcript, llm=fake, split_idx=6, trigger="manual", summary_max_chars=4000
+        transcript,
+        client=client,
+        split_idx=6,
+        trigger="manual",
+        summary_max_chars=4000,
     )
     assert stats.trigger == "manual"
     anchor = new_parts[1]

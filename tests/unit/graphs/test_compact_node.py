@@ -1,4 +1,4 @@
-"""compact 节点：闭包注入 llm + settings，调 runner 返回追加 Part 和事件。"""
+"""compact 节点：闭包注入 client + settings，调 runner 返回追加 Part 和事件。"""
 from __future__ import annotations
 
 import pytest
@@ -7,6 +7,7 @@ from langchain_core.messages import AIMessage
 
 from agent_lg.config.settings import Settings
 from agent_lg.graphs.react import _make_compact_node
+from agent_lg.llm.client import DefaultLLMClient
 from agent_lg.transcript import AssistantText, Compaction, UserText
 
 
@@ -32,7 +33,8 @@ async def test_compact_node_returns_append_parts_and_event() -> None:
         compact_preserve_recent_chars=100,
         compact_summary_max_chars=4000,
     )
-    node = _make_compact_node(llm=fake, settings=settings)
+    client = DefaultLLMClient(fake, provider=settings.llm_provider)
+    node = _make_compact_node(client=client, settings=settings)
 
     transcript = _long(20)
     state = {"transcript": transcript}
@@ -63,7 +65,8 @@ async def test_compact_node_failure_returns_event_only() -> None:
         compact_trigger_chars=200,
         compact_preserve_recent_chars=100,
     )
-    node = _make_compact_node(llm=BoomLLM(), settings=settings)  # type: ignore[arg-type]
+    client = DefaultLLMClient(BoomLLM(), provider=settings.llm_provider)  # type: ignore[arg-type]
+    node = _make_compact_node(client=client, settings=settings)
 
     state = {"transcript": _long(20)}
     out = await node(state)
