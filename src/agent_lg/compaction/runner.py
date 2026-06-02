@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict
 
 from agent_lg.compaction.estimate import estimate_chars
 from agent_lg.compaction.prompt import build_summary_system_prompt
+from agent_lg.config.settings import get_settings
 from agent_lg.llm.compat import prepare_messages
 from agent_lg.transcript.derive import parts_to_messages
 from agent_lg.transcript.parts import AssistantText, Compaction, Part
@@ -63,7 +64,7 @@ async def compact_transcript(
     system_prompt = build_summary_system_prompt(max_chars=summary_max_chars)
     head_messages = prepare_messages(
         parts_to_messages(head),
-        provider="anthropic",
+        provider=get_settings().llm_provider,
     )
     request_messages = [
         SystemMessage(content=system_prompt),

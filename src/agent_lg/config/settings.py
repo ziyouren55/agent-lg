@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -27,6 +28,9 @@ class Settings(BaseSettings):
     )
     llm_model_id: str = Field(default="gpt-4o-mini", alias="LLM_MODEL_ID")
     llm_temperature: float = Field(default=0.2, alias="LLM_TEMPERATURE")
+    llm_provider: Literal["anthropic"] = Field(
+        default="anthropic", alias="LLM_PROVIDER"
+    )
 
     react_recursion_limit: int = Field(default=100, alias="REACT_RECURSION_LIMIT")
     prune_keep_turns: int = Field(default=2, alias="PRUNE_KEEP_TURNS")

@@ -150,3 +150,30 @@ def test_compact_trigger_below_preserve_default_via_env_raises(
     monkeypatch.setenv("COMPACT_TRIGGER_CHARS", "10000")  # 10k < preserve 默认 32k
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_llm_provider_default_is_anthropic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LLM_PROVIDER 未设置时默认为 anthropic。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.llm_provider == "anthropic"
+
+
+def test_llm_provider_explicit_anthropic_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.llm_provider == "anthropic"
+
+
+def test_llm_provider_unknown_value_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Literal["anthropic"] 卡死取值;别的值应当被 pydantic 拒绝。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]
