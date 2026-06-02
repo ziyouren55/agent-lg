@@ -19,13 +19,17 @@ from langchain_core.language_models import BaseChatModel
 
 from agent_lg.graphs.reflection import policy
 from agent_lg.graphs.reflection.schema import ReflectionEvent, ReflectionVerdict
+from agent_lg.llm.compat import prepare_messages
 from agent_lg.transcript import AssistantText, StepFinish, derive_for_reflect
 
 ReflectNode = Callable[[dict], Awaitable[dict[str, Any]]]
 
 
-def make_reflect_node(reflect_llm: BaseChatModel) -> ReflectNode:
+def make_reflect_node(reflect_llm: BaseChatModel, *, provider: str) -> ReflectNode:
     """工厂式构造 reflect 节点，闭包持有 reflect_llm 的 structured 形态。
+
+    provider 透传给 prepare_messages，用于在投递给 LLM 前做 provider-aware
+    协议合法化（如 Anthropic 的 user-side 终止）。
 
     method="function_calling"：默认 json_schema 路径在 OpenAI 兼容网关
     （把 OpenAI 协议翻译成 Anthropic）下经常不被支持，导致 SDK 累积 chunk
@@ -34,7 +38,7 @@ def make_reflect_node(reflect_llm: BaseChatModel) -> ReflectNode:
     stream=False：防网关在 streaming 模式下中间 chunk 解析空 JSON。reflect
     单次调用，不需要流式。
     include_raw=True：兜底 reflect LLM 输出偏离 ReflectionVerdict schema 的
-    情况——主 ReAct 的 history 里满是 task_write/run_shell 等 tool_calls，
+    情况——主 ReAct 的 history 里满是 task_write/run_shell 等 tool_calls,
     LLM 看完容易"模仿历史"输出 task_write 而非 ReflectionVerdict（解析时抛
     OutputParserException），或干脆输出纯文本（解析得到 None）。include_raw
     让 langchain 把 raw/parsed/parsing_error 三件套打包返回，不抛异常。
@@ -47,11 +51,12 @@ def make_reflect_node(reflect_llm: BaseChatModel) -> ReflectNode:
     ).bind(stream=False)
 
     async def reflect_node(state: dict) -> dict[str, Any]:
-        # derive_for_reflect 把 transcript Parts 投影成 messages 并跑
-        # ensure_protocol_legal（孤儿 tool_calls 占位补齐 + 末尾归一），
-        # 保证 Anthropic 协议两条契约。
+        # derive_for_reflect 是纯投影（filter_compacted + parts_to_messages）；
+        # Anthropic 协议合法化（孤儿 tool_calls + user-side 终止）由 prepare_messages
+        # 显式负责。
         messages = derive_for_reflect(state["transcript"])
-        result = await structured.ainvoke(messages)
+        prepared = prepare_messages(messages, provider=provider)
+        result = await structured.ainvoke(prepared)
         verdict = result.get("parsed") if isinstance(result, dict) else None
         parsing_error = result.get("parsing_error") if isinstance(result, dict) else None
         # 重跑 should_reflect 拿 triggered_by。这是小冗余，换 router 的纯洁。

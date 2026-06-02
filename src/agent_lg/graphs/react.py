@@ -321,7 +321,7 @@ def build_react_graph(
     prune_max_chars = settings.prune_tool_output_max_chars
     protected = frozenset(settings.prune_protected_tools)
 
-    reflect_node = make_reflect_node(llm)
+    reflect_node = make_reflect_node(llm, provider=settings.llm_provider)
 
     g = StateGraph(ReactState)
     g.add_node(

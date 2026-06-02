@@ -90,7 +90,7 @@ def _make_node(verdict: ReflectionVerdict):
         responses=[],  # ainvoke 走 with_structured_output stub，原始 responses 不会被消费
         structured_responses=[verdict],
     )
-    return make_reflect_node(fake)
+    return make_reflect_node(fake, provider="anthropic")
 
 
 async def test_reflect_node_increments_count() -> None:
@@ -207,7 +207,7 @@ async def test_reflect_node_reads_from_transcript_not_messages() -> None:
         responses=[],
         structured_responses=[node_factory_verdict],
     )
-    node = make_reflect_node(fake)
+    node = make_reflect_node(fake, provider="anthropic")
 
     transcript: list[Part] = [
         UserText(content="找一下 README"),
@@ -259,7 +259,7 @@ async def test_reflect_node_legacy_inject_hint_falls_back_to_continue() -> None:
             "parsing_error": fake_error,
         }],
     )
-    node = make_reflect_node(fake)
+    node = make_reflect_node(fake, provider="anthropic")
     msgs = [
         _ai_with_tool("read_file", {"path": "x"}, "1"),
         _tool_error("not found", "1"),
@@ -294,7 +294,7 @@ async def test_reflect_node_appends_user_message_for_provider_compat() -> None:
             suggested_action="continue",
         )],
     )
-    node = make_reflect_node(fake)
+    node = make_reflect_node(fake, provider="anthropic")
     # 末尾是 AIMessage（最常踩坑的形态：agent 给完 final answer 后被
     # _finishing_after_recent_failures 触发 reflect）
     msgs = [
@@ -336,7 +336,7 @@ async def test_reflect_node_falls_back_when_parsing_error() -> None:
             "parsing_error": fake_error,
         }],
     )
-    node = make_reflect_node(fake)
+    node = make_reflect_node(fake, provider="anthropic")
     msgs = [
         _ai_with_tool("read_file", {"path": "x"}, "1"),
         _tool_error("not found", "1"),
@@ -373,7 +373,7 @@ async def test_reflect_node_falls_back_when_parsed_is_none() -> None:
             "parsing_error": None,
         }],
     )
-    node = make_reflect_node(fake)
+    node = make_reflect_node(fake, provider="anthropic")
     msgs = [
         _ai_with_tool("read_file", {"path": "x"}, "1"),
         _tool_error("not found", "1"),
@@ -404,7 +404,7 @@ async def test_reflect_node_truncates_long_raw_in_reasoning() -> None:
             "parsing_error": None,
         }],
     )
-    node = make_reflect_node(fake)
+    node = make_reflect_node(fake, provider="anthropic")
     update = await node(_state([HumanMessage(content="x")]))
     reasoning = update["reflection_events"][0]["reasoning"]
     # 整个 reasoning（含前缀）不应超过 ~300 字（前缀 ~80 + raw 上限 200 = ~280）
