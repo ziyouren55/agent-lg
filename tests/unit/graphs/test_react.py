@@ -20,6 +20,7 @@ from agent_lg.graphs import build_react_graph
 from agent_lg.graphs.react import _make_call_llm
 from agent_lg.graphs.reflection.schema import ReflectionVerdict
 from agent_lg.graphs.state import initial_react_state
+from agent_lg.llm.client import DefaultLLMClient
 from agent_lg.transcript import (
     AssistantText,
     StepFinish,
@@ -379,8 +380,8 @@ async def test_force_finish_without_hint_still_terminates() -> None:
 async def test_call_llm_raises_on_final_assistant_text_at_transcript_tail() -> None:
     """transcript 末尾是 AssistantText（final answer 形态）→ 立刻 RuntimeError。"""
     fake = FakeChatModelWithTools(responses=[AIMessage(content="ignored")])
-    chat = fake.bind_tools([])
-    call_llm = _make_call_llm(chat, "test prompt", provider="anthropic")
+    client = DefaultLLMClient(fake, provider="anthropic")
+    call_llm = _make_call_llm(client, "test prompt", [])
     state = {
         "transcript": [
             UserText(content="x"),
@@ -397,8 +398,8 @@ async def test_call_llm_raises_on_final_assistant_text_at_transcript_tail() -> N
 async def test_call_llm_raises_when_step_finish_follows_assistant_text() -> None:
     """transcript 末尾是 AssistantText + StepFinish → 仍被识别为 final，raise。"""
     fake = FakeChatModelWithTools(responses=[AIMessage(content="ignored")])
-    chat = fake.bind_tools([])
-    call_llm = _make_call_llm(chat, "test prompt", provider="anthropic")
+    client = DefaultLLMClient(fake, provider="anthropic")
+    call_llm = _make_call_llm(client, "test prompt", [])
     state = {
         "transcript": [
             UserText(content="x"),
@@ -416,8 +417,8 @@ async def test_call_llm_raises_when_step_finish_follows_assistant_text() -> None
 async def test_call_llm_accepts_user_text_terminal() -> None:
     """transcript 末尾是 UserText（首轮入口形态）→ 不 raise。"""
     fake = FakeChatModelWithTools(responses=[AIMessage(content="reply")])
-    chat = fake.bind_tools([])
-    call_llm = _make_call_llm(chat, "test prompt", provider="anthropic")
+    client = DefaultLLMClient(fake, provider="anthropic")
+    call_llm = _make_call_llm(client, "test prompt", [])
     state = {
         "transcript": [UserText(content="x")],
         "reflection_count": 0,
@@ -431,8 +432,8 @@ async def test_call_llm_accepts_user_text_terminal() -> None:
 async def test_call_llm_accepts_tool_result_terminal() -> None:
     """transcript 末尾是 ToolResult（mid-loop 工具回参后）→ 不 raise。"""
     fake = FakeChatModelWithTools(responses=[AIMessage(content="reply")])
-    chat = fake.bind_tools([])
-    call_llm = _make_call_llm(chat, "test prompt", provider="anthropic")
+    client = DefaultLLMClient(fake, provider="anthropic")
+    call_llm = _make_call_llm(client, "test prompt", [])
     state = {
         "transcript": [
             UserText(content="x"),
@@ -453,8 +454,8 @@ async def test_call_llm_accepts_mixed_assistant_with_tool_calls_terminal() -> No
     理论上路由会去 tools；这里测断言不会误伤还在执行中的 step。
     """
     fake = FakeChatModelWithTools(responses=[AIMessage(content="reply")])
-    chat = fake.bind_tools([])
-    call_llm = _make_call_llm(chat, "test prompt", provider="anthropic")
+    client = DefaultLLMClient(fake, provider="anthropic")
+    call_llm = _make_call_llm(client, "test prompt", [])
     state = {
         "transcript": [
             UserText(content="x"),

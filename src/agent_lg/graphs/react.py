@@ -29,8 +29,7 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import SystemMessage, ToolMessage
-from langchain_core.runnables import Runnable
+from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -47,7 +46,6 @@ from agent_lg.context.prune import prune_for_llm
 from agent_lg.graphs.reflection import make_reflect_node, should_reflect
 from agent_lg.graphs.state import ReactState
 from agent_lg.llm.client import DefaultLLMClient, LLMClient
-from agent_lg.llm.compat import prepare_messages
 from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
 from agent_lg.transcript import (
     AssistantText,
@@ -187,28 +185,31 @@ def _transcript_tail_is_final_answer(transcript: list[Part]) -> bool:
 
 
 def _make_call_llm(
-    chat: Runnable,
+    client: LLMClient,
     prompt_text: str,
+    tools: list[BaseTool],
     *,
-    provider: str,
     keep_turns: int = 2,
     tool_output_max_chars: int = 2000,
     protected_tools: frozenset[str] = frozenset({"task_write"}),
 ) -> CallLLMNode:
-    """call_llm 节点工厂。提到模块级是为了能被单测直接拿到（之前是
-    build_react_graph 内部 closure 不易测）。
+    """call_llm 节点工厂。
+
+    入口断言 + prune + 调 client.call(system, messages, tools) → 写 transcript。
+
+    与 PR1 对比的变化：
+    - 不再持 chat (Runnable)，持 client (LLMClient) + tools（用于每次调
+      client.call）
+    - 不再显式调 compat 层与 SystemMessage 拼接——这两件事在
+      DefaultLLMClient.call 内部统一做
+    - provider 字段不再需要——client 自己持有
 
     入口断言：transcript 末尾是"无后续 ToolCall 的 AssistantText"（即 final
     answer 形态）时直接 RuntimeError。防御未来路由层错把 final answer 喂回来——
     砍 policy._finishing_* 后理论上没路径会出现这种 state，断言确保未来谁加
-    新规则又把这条边引回来时立刻爆炸；不让 prepare_messages 静默追加伪
+    新规则又把这条边引回来时立刻爆炸；不让 client.call 内部静默追加伪
     HumanMessage 让 LLM 演下去（即"自作主张第 N 轮"症状）。
     详见 mydocs/specs/2026-05-31-reflection-minimal-fix-design.md。
-
-    read 路径：从 state["transcript"] 派生 messages 喂 LLM。derive_for_llm
-    是纯投影，调用方在此处显式调 prepare_messages（按 settings.llm_provider
-    分发）做协议合法化——这一职责从 transcript 模块上移到 llm/compat 后，
-    节点代码必须显式经过这步。
 
     prune：每次进 LLM 前对 derive 后的 messages 做临时拷贝裁剪（不写回 state）。
     设计见 mydocs/specs/2026-05-31-prune-context-design.md。
@@ -229,10 +230,13 @@ def _make_call_llm(
             tool_output_max_chars=tool_output_max_chars,
             protected_tools=protected_tools,
         )
-        prepared = prepare_messages(pruned, provider=provider)
         # StepStart 在调 LLM 前一刻写入——即便 LLM 抛异常也算"开始过这一步"。
         new_parts: list[Part] = [StepStart()]
-        reply = await chat.ainvoke([SystemMessage(prompt_text), *prepared])
+        reply = await client.call(
+            system=prompt_text,
+            messages=pruned,
+            tools=tools,
+        )
         # 把 reply 拆成 AssistantText? + ToolCall*；
         # 没 tool_calls 表示这一 step 完结，再补一条 StepFinish。
         new_parts.extend(parts_from_ai_message(reply))
@@ -263,11 +267,11 @@ def _make_tools_node(tool_node: ToolNode) -> ToolsNode:
        AIMessage 的 tool_calls），所以仍要给它一份 messages，但用 derive 出来的。
 
        为什么用 parts_to_messages 而不是 derive_for_llm：两者在 Task 3 之后
-       都是纯投影（不再做协议合法化——那一步上移到 llm/compat.prepare_messages
-       并由 call_llm 节点显式调用）。区别在于 derive_for_llm 还会做 compaction
-       过滤（filter_compacted），而 tools 节点必须看到 live tail 上最新的
-       ToolCall——若在此处套 compaction 过滤，可能把当前要 dispatch 的 ToolCall
-       误丢。所以 tools 节点用更"原始"的 parts_to_messages。
+       都是纯投影（不再做协议合法化——那一步上移到 llm/compat 并由
+       DefaultLLMClient.call 内部调用）。区别在于 derive_for_llm 还会做
+       compaction 过滤（filter_compacted），而 tools 节点必须看到 live tail 上
+       最新的 ToolCall——若在此处套 compaction 过滤，可能把当前要 dispatch 的
+       ToolCall 误丢。所以 tools 节点用更"原始"的 parts_to_messages。
 
     2. **write 路径**（4b 已做）：把 ToolNode 返回的 ToolMessage 列表镜像成
        ToolResult Part 一并写入 transcript。
@@ -299,8 +303,9 @@ def build_react_graph(
 
     Args:
         llm: 已就绪的 chat model。同时用作 agent llm 和 reflect llm
-            （reflect 走 with_structured_output(ReflectionVerdict)，
-            因此传未 bind tools 的原始 llm；node 内部不会再 bind tools）。
+            （reflect 走 structured output；本工厂把 llm 包成 LLMClient
+            喂给三处节点，所有 provider / wire 协议适配在 DefaultLLMClient
+            内部完成）。
         tools: 工具列表。空表合法 —— LLM 永远拿不到 tool schema，
                router 第一轮直接 finish。
         checkpointer: 可选状态持久化。REPL 模式传 InMemorySaver()，
@@ -314,7 +319,6 @@ def build_react_graph(
         `app.ainvoke({"transcript": [UserText(content="..."), ...], "reflection_count": 0, "reflection_events": [], "prune_events": []})`
         启动；通常用 `agent_lg.graphs.state.initial_react_state` 直接构造。
     """
-    chat = llm.bind_tools(tools)
     prompt_text = system_prompt or DEFAULT_REACT_SYSTEM_PROMPT
 
     settings = get_settings()
@@ -322,15 +326,19 @@ def build_react_graph(
     prune_max_chars = settings.prune_tool_output_max_chars
     protected = frozenset(settings.prune_protected_tools)
 
-    reflect_node = make_reflect_node(DefaultLLMClient(llm, provider=settings.llm_provider))
+    # 一次性构造 LLMClient，喂给 call_llm / reflect / compact 三处节点。
+    # 工具绑定 / SystemMessage 拼接 / 协议合法化全在 DefaultLLMClient 内部
+    # 统一处理；本工厂以及三处节点对 provider / wire 协议无感。
+    client = DefaultLLMClient(llm, provider=settings.llm_provider)
+    reflect_node = make_reflect_node(client)
 
     g = StateGraph(ReactState)
     g.add_node(
         "call_llm",
         _make_call_llm(
-            chat,
+            client,
             prompt_text,
-            provider=settings.llm_provider,
+            tools,
             keep_turns=prune_keep_turns,
             tool_output_max_chars=prune_max_chars,
             protected_tools=protected,
@@ -341,7 +349,7 @@ def build_react_graph(
     tool_node = ToolNode(tools, handle_tool_errors=True)
     g.add_node("tools", _make_tools_node(tool_node))
     g.add_node("reflect", reflect_node)
-    g.add_node("compact", _make_compact_node(client=DefaultLLMClient(llm, provider=settings.llm_provider), settings=settings))
+    g.add_node("compact", _make_compact_node(client=client, settings=settings))
 
     g.add_conditional_edges(
         START,

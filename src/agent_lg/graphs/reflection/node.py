@@ -27,7 +27,7 @@ def make_reflect_node(client: LLMClient) -> ReflectNode:
     """工厂式构造 reflect 节点，闭包持有 LLMClient。
 
     structured output 细节（method=function_calling, stream=False, include_raw=True）、
-    provider 协议合法化（prepare_messages）全交给 client.call_structured。
+    provider 协议合法化全交给 client.call_structured。
     本节点只关心：派生 messages → 调 client → 据 verdict 写 state update。
 
     reflect 节点旧行为"无 system prompt"保留：调用方传 system=""，

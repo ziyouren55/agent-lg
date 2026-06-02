@@ -7,6 +7,9 @@
 - 当 prune 真的剪到东西时，返回 dict 含 prune_events；没剪时不含
 - 返回 dict 写 transcript：StepStart 在头，AssistantText/ToolCall 紧跟，
   无 tool_calls 时尾部追加 StepFinish
+
+PR2 起：节点接 LLMClient 而非 Runnable chat。本测试用 _FakeClient 直接
+mock LLMClient.call，断言传入的 system / messages / tools。
 """
 
 from __future__ import annotations
@@ -16,8 +19,8 @@ from typing import Any
 import pytest
 from langchain_core.messages import (
     AIMessage,
+    BaseMessage,
     HumanMessage,
-    SystemMessage,
     ToolMessage,
 )
 
@@ -32,15 +35,27 @@ from agent_lg.transcript import (
 )
 
 
-class _CapturingChat:
-    """记录最后一次 ainvoke 的 messages 入参，回放预设 AIMessage。"""
+class _FakeClient:
+    """LLMClient.call 的最简 fake：记录最后一次调用的 system/messages/tools，
+    回放预设 AIMessage。call_structured / summarize 在 call_llm 节点不会被调到。
+    """
 
     def __init__(self, reply: AIMessage) -> None:
         self.reply = reply
-        self.last_messages: list[Any] | None = None
+        self.last_call: dict[str, Any] | None = None
 
-    async def ainvoke(self, messages: list[Any]) -> AIMessage:
-        self.last_messages = messages
+    async def call(
+        self,
+        *,
+        system: str,
+        messages: list[BaseMessage],
+        tools: list[Any] = (),
+    ) -> AIMessage:
+        self.last_call = {
+            "system": system,
+            "messages": list(messages),
+            "tools": list(tools),
+        }
         return self.reply
 
 
@@ -67,8 +82,8 @@ async def test_call_llm_prunes_long_old_tool_messages_before_invoke() -> None:
     Step 5 起：state 只在 transcript 上构造历史。Step 8.3 起 messages 字段
     已从 schema 移除。
     """
-    chat = _CapturingChat(reply=AIMessage(content="ok"))
-    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
+    client = _FakeClient(reply=AIMessage(content="ok"))
+    node = _make_call_llm(client, "sys", [])
     long_content = "X" * 3000
     transcript = [
         UserText(content="q1"),
@@ -99,12 +114,13 @@ async def test_call_llm_prunes_long_old_tool_messages_before_invoke() -> None:
 
     result = await node(state)
 
-    assert chat.last_messages is not None
-    assert isinstance(chat.last_messages[0], SystemMessage)
+    assert client.last_call is not None
+    assert client.last_call["system"] == "sys"
+    msgs = client.last_call["messages"]
     tool_in_invoke = next(
         (
             m
-            for m in chat.last_messages
+            for m in msgs
             if isinstance(m, ToolMessage) and m.tool_call_id == "c1"
         ),
         None,
@@ -122,8 +138,8 @@ async def test_call_llm_prunes_long_old_tool_messages_before_invoke() -> None:
 @pytest.mark.asyncio
 async def test_call_llm_no_prune_no_event_emitted() -> None:
     """单 turn 短 history → prune 没剪到 → 不写 prune_events。"""
-    chat = _CapturingChat(reply=AIMessage(content="ok"))
-    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
+    client = _FakeClient(reply=AIMessage(content="ok"))
+    node = _make_call_llm(client, "sys", [])
     state = {
         "transcript": [UserText(content="hi")],
         "reflection_count": 0,
@@ -141,12 +157,13 @@ async def test_call_llm_no_prune_no_event_emitted() -> None:
 async def test_call_llm_invokes_with_derived_messages_from_transcript() -> None:
     """LLM 收到的 messages 是 derive_for_llm(transcript) 的产出。
 
-    构造一个 transcript，断言 ainvoke 收到的 messages 序列形态等价于
-    HumanMessage("hi") + AIMessage(tool_call) + ToolMessage("ok") + ...
-    且首条是 SystemMessage。
+    构造一个 transcript，断言 client.call 收到的 messages 序列形态等价于
+    HumanMessage("hi") + AIMessage(tool_call) + ToolMessage("ok")。
+    system 通过 system 形参传入而不再前置在 messages 头部（PR2 之后由
+    DefaultLLMClient.call 内部前置 SystemMessage）。
     """
-    chat = _CapturingChat(reply=AIMessage(content="done"))
-    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
+    client = _FakeClient(reply=AIMessage(content="done"))
+    node = _make_call_llm(client, "sys", [])
     transcript = [
         UserText(content="hi"),
         AssistantText(content="thinking"),
@@ -167,20 +184,20 @@ async def test_call_llm_invokes_with_derived_messages_from_transcript() -> None:
 
     await node(state)
 
-    inv = chat.last_messages
-    assert inv is not None
-    assert isinstance(inv[0], SystemMessage)
-    # 后续：HumanMessage("hi") → AIMessage(content="thinking", tool_calls=[c1])
+    assert client.last_call is not None
+    assert client.last_call["system"] == "sys"
+    inv = client.last_call["messages"]
+    # HumanMessage("hi") → AIMessage(content="thinking", tool_calls=[c1])
     # → ToolMessage(c1, "echo:x")
-    assert isinstance(inv[1], HumanMessage)
-    assert inv[1].content == "hi"
-    assert isinstance(inv[2], AIMessage)
-    assert inv[2].content == "thinking"
-    assert len(inv[2].tool_calls) == 1
-    assert inv[2].tool_calls[0]["id"] == "c1"
-    assert isinstance(inv[3], ToolMessage)
-    assert inv[3].tool_call_id == "c1"
-    assert inv[3].content == "echo:x"
+    assert isinstance(inv[0], HumanMessage)
+    assert inv[0].content == "hi"
+    assert isinstance(inv[1], AIMessage)
+    assert inv[1].content == "thinking"
+    assert len(inv[1].tool_calls) == 1
+    assert inv[1].tool_calls[0]["id"] == "c1"
+    assert isinstance(inv[2], ToolMessage)
+    assert inv[2].tool_call_id == "c1"
+    assert inv[2].content == "echo:x"
 
 
 @pytest.mark.asyncio
@@ -189,8 +206,8 @@ async def test_call_llm_reads_only_transcript_field() -> None:
 
     构造仅有 transcript 的最小 state，断言 LLM 收到的 messages 来自 transcript。
     """
-    chat = _CapturingChat(reply=AIMessage(content="ok"))
-    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
+    client = _FakeClient(reply=AIMessage(content="ok"))
+    node = _make_call_llm(client, "sys", [])
     state = {
         "transcript": [UserText(content="real")],
         "reflection_count": 0,
@@ -199,10 +216,29 @@ async def test_call_llm_reads_only_transcript_field() -> None:
     }
     # 不应抛——因为 transcript 末尾是 UserText（合法）
     await node(state)
-    inv = chat.last_messages
-    assert inv is not None
+    assert client.last_call is not None
+    inv = client.last_call["messages"]
     contents = [getattr(m, "content", "") for m in inv]
     assert any(c == "real" for c in contents)
+
+
+@pytest.mark.asyncio
+async def test_call_llm_passes_tools_to_client() -> None:
+    """tools 参数透传到 client.call —— bind_tools 由 client 内部处理。"""
+    client = _FakeClient(reply=AIMessage(content="ok"))
+    sentinel_tool = object()
+    node = _make_call_llm(client, "sys", [sentinel_tool])  # type: ignore[list-item]
+    state = {
+        "transcript": [UserText(content="hi")],
+        "reflection_count": 0,
+        "reflection_events": [],
+        "prune_events": [],
+    }
+
+    await node(state)
+
+    assert client.last_call is not None
+    assert client.last_call["tools"] == [sentinel_tool]
 
 
 # ----- transcript 双写（Step 4a） -----
@@ -221,8 +257,8 @@ def _base_state(transcript_user: str = "hi") -> dict[str, Any]:
 @pytest.mark.asyncio
 async def test_call_llm_returns_transcript_key() -> None:
     """每次 return 都必须含 transcript（reducer 是 operator.add，空也得给）。"""
-    chat = _CapturingChat(reply=AIMessage(content="ok"))
-    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
+    client = _FakeClient(reply=AIMessage(content="ok"))
+    node = _make_call_llm(client, "sys", [])
     result = await node(_base_state())
     assert "transcript" in result
     assert isinstance(result["transcript"], list)
@@ -231,8 +267,8 @@ async def test_call_llm_returns_transcript_key() -> None:
 @pytest.mark.asyncio
 async def test_call_llm_transcript_starts_with_step_start() -> None:
     """StepStart 必须在调 LLM 之前写入，所以是 transcript 第一项。"""
-    chat = _CapturingChat(reply=AIMessage(content="ok"))
-    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
+    client = _FakeClient(reply=AIMessage(content="ok"))
+    node = _make_call_llm(client, "sys", [])
     result = await node(_base_state())
     parts = result["transcript"]
     assert len(parts) >= 1
@@ -242,8 +278,8 @@ async def test_call_llm_transcript_starts_with_step_start() -> None:
 @pytest.mark.asyncio
 async def test_call_llm_text_reply_appends_assistant_text_and_step_finish() -> None:
     """无 tool_calls 的 reply → [StepStart, AssistantText, StepFinish(normal)]."""
-    chat = _CapturingChat(reply=AIMessage(content="answer"))
-    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
+    client = _FakeClient(reply=AIMessage(content="answer"))
+    node = _make_call_llm(client, "sys", [])
     result = await node(_base_state())
     parts = result["transcript"]
     assert len(parts) == 3
@@ -263,8 +299,8 @@ async def test_call_llm_tool_calls_reply_no_step_finish() -> None:
             {"id": "c1", "name": "read_file", "args": {"path": "/x"}, "type": "tool_call"},
         ],
     )
-    chat = _CapturingChat(reply=reply)
-    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
+    client = _FakeClient(reply=reply)
+    node = _make_call_llm(client, "sys", [])
     result = await node(_base_state())
     parts = result["transcript"]
     assert isinstance(parts[0], StepStart)
@@ -285,8 +321,8 @@ async def test_call_llm_mixed_text_and_tool_calls_reply() -> None:
             {"id": "c2", "name": "write_file", "args": {"x": 1}, "type": "tool_call"},
         ],
     )
-    chat = _CapturingChat(reply=reply)
-    node = _make_call_llm(chat, prompt_text="sys", provider="anthropic")
+    client = _FakeClient(reply=reply)
+    node = _make_call_llm(client, "sys", [])
     result = await node(_base_state())
     parts = result["transcript"]
     assert len(parts) == 4
