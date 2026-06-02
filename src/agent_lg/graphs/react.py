@@ -4,8 +4,12 @@
     START --(route_compact)--> compact | call_llm
     compact -> call_llm
     call_llm --(route_after_agent)--> tools | reflect | END
-    tools -> call_llm
+    tools --(route_compact)--> compact | call_llm
     reflect --(route_after_reflect)--> call_llm | END
+
+route_compact 在两处使用：turn 入口（START）和工具结果回流（tools 出口）。
+后者是关键——单 turn 内多轮工具调用会让 transcript 字数飞涨，光在 START
+检测一次会让"循环内堆爆"绕过 compact。每次 ToolResult 写完都重检字数即可。
 
 route_after_agent 替掉 LangGraph 内置 tools_condition 的二选一，
 变三选一。route_after_reflect 让 force_finish 直达 END，避免
@@ -349,7 +353,17 @@ def build_react_graph(
         route_after_agent,
         {"tools": "tools", "reflect": "reflect", END: END},
     )
-    g.add_edge("tools", "call_llm")
+    # tools 出口也接 route_compact——防止单 turn 内多轮工具调用让 transcript
+    # 飞涨却绕过 compact。enabled=False 时该 router 直返 call_llm，等价于无条件边。
+    g.add_conditional_edges(
+        "tools",
+        lambda s: _route_compact(
+            s,
+            enabled=settings.compact_enabled,
+            trigger_chars=settings.compact_trigger_chars,
+        ),
+        {"compact": "compact", "call_llm": "call_llm"},
+    )
     g.add_conditional_edges(
         "reflect",
         route_after_reflect,
