@@ -21,6 +21,12 @@ def _clean_settings_cache() -> Generator[None, None, None]:
     get_settings.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def _disable_archive_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """默认关闭归档，避免测试污染文件系统。需要测归档逻辑的测试显式 enable。"""
+    monkeypatch.setenv("AGENT_LG_ARCHIVE_ENABLED", "false")
+
+
 @pytest.fixture
 def clean_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """清空所有 LLM_* 环境变量。模拟"用户什么都没配"的场景。"""

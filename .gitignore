@@ -27,6 +27,7 @@ logs/
 output/
 workspace/
 .cache/
+.agent-lg/
 
 # Testing
 .pytest_cache/

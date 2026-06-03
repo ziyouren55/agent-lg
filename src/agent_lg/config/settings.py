@@ -56,6 +56,9 @@ class Settings(BaseSettings):
         default=4_000, alias="COMPACT_SUMMARY_MAX_CHARS"
     )
 
+    archive_enabled: bool = Field(default=True, alias="AGENT_LG_ARCHIVE_ENABLED")
+    archive_dir: str = Field(default="", alias="AGENT_LG_ARCHIVE_DIR")
+
     @model_validator(mode="after")
     def _check_compact_thresholds(self) -> Settings:
         if self.compact_preserve_recent_chars >= self.compact_trigger_chars:
