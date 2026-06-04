@@ -229,3 +229,29 @@ def test_assistant_text_existing_callsites_not_broken() -> None:
     """没传 metadata 的旧调用方仍然能造对象。"""
     a = AssistantText(content="x")
     assert isinstance(a.metadata, dict)
+
+
+def test_cancelled_part_schema():
+    from agent_lg.transcript import Cancelled
+    p = Cancelled(reason="user_interrupt")
+    assert p.type == "cancelled"
+    assert p.reason == "user_interrupt"
+    # frozen
+    import pytest
+    with pytest.raises(Exception):
+        p.reason = "other"  # type: ignore[misc]
+
+
+def test_cancelled_part_round_trip_json():
+    from agent_lg.transcript import Cancelled
+    p = Cancelled(reason="user_interrupt")
+    s = p.model_dump_json()
+    p2 = Cancelled.model_validate_json(s)
+    assert p2.reason == "user_interrupt"
+    assert p2.id == p.id
+
+
+def test_step_finish_reason_supports_cancelled():
+    from agent_lg.transcript import StepFinish
+    sf = StepFinish(reason="cancelled")
+    assert sf.reason == "cancelled"

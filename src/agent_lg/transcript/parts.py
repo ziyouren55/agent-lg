@@ -44,7 +44,7 @@ class StepStart(_PartBase):
 
 class StepFinish(_PartBase):
     type: Literal["step_finish"] = "step_finish"
-    reason: Literal["normal", "interrupted", "recursion_limit"] = "normal"
+    reason: Literal["normal", "interrupted", "recursion_limit", "cancelled"] = "normal"
 
 
 class Compaction(_PartBase):
@@ -55,4 +55,19 @@ class Compaction(_PartBase):
     trigger: Literal["auto", "manual"] = "auto"
 
 
-Part = UserText | AssistantText | ToolCall | ToolResult | StepStart | StepFinish | Compaction
+class Cancelled(_PartBase):
+    """异常终止的结构化标记。
+
+    跟 StepFinish 不同:StepFinish 是 step 边界的"正常结束"事件,
+    Cancelled 是"被外部信号中止"的事实标记,带 reason 字段说明终止原因。
+
+    derive_for_llm 把它翻译成中性 SystemMessage("[上一轮被用户中止,未完成]"),
+    给 LLM 显式信号,避免下一轮把孤儿 UserText 当未答问题继续做。
+
+    设计见 mydocs/specs/2026-06-04-cancel-compensation-design.md。
+    """
+    type: Literal["cancelled"] = "cancelled"
+    reason: str  # "user_interrupt" / 未来扩展 "timeout" / "network_error" 等
+
+
+Part = UserText | AssistantText | ToolCall | ToolResult | StepStart | StepFinish | Compaction | Cancelled
