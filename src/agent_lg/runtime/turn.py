@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, AsyncIterator
 
 from langgraph.errors import GraphRecursionError
@@ -36,6 +37,7 @@ from agent_lg.runtime.cancellation import (
 )
 from agent_lg.transcript import (
     AssistantText,
+    Cancelled,
     Part,
     StepFinish,
     ToolResult,
@@ -87,6 +89,45 @@ def _recursion_limit_text(limit: int) -> str:
         f"⚠️ 已达最大推理步数（{limit} 步），"
         "本轮中止。请缩小任务范围或分步提问。"
     )
+
+
+async def _emit_cancel_compensation(
+    app: CompiledStateGraph,
+    config: dict[str, Any],
+    archive_writer: ArchiveWriter | NullWriter,
+    *,
+    reason: str,
+) -> None:
+    """中断补偿:孤儿 ToolResult + Cancelled + StepFinish 三件套。
+
+    与 GraphRecursionError 现有补偿同构(turn.py 内 except GraphRecursionError 分支),
+    区别:
+    - 异常终止用 Cancelled Part(独立类型),不是 AssistantText
+    - StepFinish.reason='cancelled' 而非 'recursion_limit'
+    - 调用方负责重新 raise(asyncio 取消传播规则)
+
+    必须从 except 分支或 finally 调用——保证补偿写回 checkpoint 不再被 cancel
+    截断(asyncio 行为:cancel 信号只投递一次,补偿 await 不会二次中断)。
+
+    设计见 mydocs/specs/2026-06-04-cancel-compensation-design.md §补偿生成逻辑。
+    """
+    snapshot: Any = await app.aget_state(config)
+    transcript: list[Part] = snapshot.values.get("transcript", []) or []
+    compensation_parts: list[Part] = []
+    for orphan in find_orphan_tool_calls(transcript):
+        compensation_parts.append(
+            ToolResult(
+                tool_call_id=orphan.tool_call_id,
+                tool_name=orphan.tool_name,
+                content="[工具调用被用户中止]",
+                status="cancelled",
+            )
+        )
+    compensation_parts.append(Cancelled(reason=reason))
+    compensation_parts.append(StepFinish(reason="cancelled"))
+    await app.aupdate_state(config, {"transcript": compensation_parts})
+    updated: Any = await app.aget_state(config)
+    archive_writer.append_diff(updated.values.get("transcript", []) or [])
 
 
 async def run_turn(
@@ -216,6 +257,37 @@ async def run_turn(
         synthetic = {"event": "on_recursion_limit", "data": {"content": friendly_text}}
         _sink.write(synthetic)
         yield synthetic
+    except (asyncio.CancelledError, GeneratorExit) as exc:
+        # 用户 ^C / gen.aclose() 触发。补偿 transcript 让下一轮 LLM 知道
+        # 上一轮被中止,消除跨轮孤儿 UserText 上下文污染。
+        # 设计见 mydocs/specs/2026-06-04-cancel-compensation-design.md。
+        if thread_id is not None:
+            try:
+                await _emit_cancel_compensation(
+                    app, config, archive_writer, reason="user_interrupt"
+                )
+            except Exception as comp_exc:  # noqa: BLE001
+                # 补偿失败不能挡住 cancel 传播——只 warn,继续 raise
+                import logging
+                logging.getLogger(__name__).warning(
+                    "cancel compensation failed: %s", comp_exc
+                )
+        synthetic = {
+            "event": "on_cancelled",
+            "data": {"reason": "user_interrupt"},
+        }
+        # sink.write 永远做——事件日志即使在 aclose 路径也要落盘。
+        _sink.write(synthetic)
+        # GeneratorExit 路径下 Python 禁止 yield(否则抛 RuntimeError
+        # "async generator ignored GeneratorExit");只在 CancelledError 路径
+        # yield 给消费者一个合成事件。
+        if isinstance(exc, asyncio.CancelledError):
+            try:
+                yield synthetic
+            except (asyncio.CancelledError, GeneratorExit):
+                # yield 在被取消的生成器里可能再次抛——吞掉(我们已经准备 raise)
+                pass
+        raise
     finally:
         if _own_sink:
             _sink.close()
