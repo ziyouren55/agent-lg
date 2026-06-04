@@ -94,3 +94,21 @@ async def test_repl_serde_round_trips_transcript_across_turns(monkeypatch) -> No
         f"AssistantText 没在 snapshot 里——可能 round-trip 退化成 dict。"
         f"transcript types: {[type(p).__name__ for p in transcript]}"
     )
+
+
+def test_cancelled_part_round_trips_through_serde():
+    """Cancelled 必须能跨 checkpoint round-trip,不能默默丢成 None / dict。"""
+    from agent_lg.runtime.checkpoint import make_repl_serde
+    from agent_lg.transcript import Cancelled
+
+    serde = make_repl_serde()
+    original = Cancelled(reason="user_interrupt")
+
+    type_tag, blob = serde.dumps_typed(original)
+    restored = serde.loads_typed((type_tag, blob))
+
+    assert isinstance(restored, Cancelled), (
+        f"Cancelled 反序列化失败 -> {type(restored).__name__}"
+    )
+    assert restored.reason == "user_interrupt"
+    assert restored.id == original.id

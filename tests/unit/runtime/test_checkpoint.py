@@ -14,6 +14,7 @@ from __future__ import annotations
 from agent_lg.runtime.checkpoint import ALLOWED_MSGPACK_TYPES
 from agent_lg.transcript.parts import (
     AssistantText,
+    Cancelled,
     Compaction,
     StepFinish,
     StepStart,
@@ -38,6 +39,7 @@ def test_all_part_types_are_in_msgpack_allowlist() -> None:
         StepStart,
         StepFinish,
         Compaction,
+        Cancelled,
     }
     allowlist_set = set(ALLOWED_MSGPACK_TYPES)
     missing = all_part_types - allowlist_set
