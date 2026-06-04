@@ -18,6 +18,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 
 from .parts import (
     AssistantText,
+    Cancelled,
     Compaction,
     Part,
     StepFinish,
@@ -151,6 +152,10 @@ def parts_to_messages(transcript: list[Part]) -> list[BaseMessage]:
             i += advance
             messages.append(_make_ai_message("", tool_calls))
             continue
+        if isinstance(part, Cancelled):
+            messages.append(_cancelled_to_system_message(part))
+            i += 1
+            continue
         i += 1
     return messages
 
@@ -202,3 +207,18 @@ def _make_ai_message(content: str, tool_calls: list[ToolCall]) -> AIMessage:
         for tc in tool_calls
     ]
     return AIMessage(content=content, tool_calls=lc_tool_calls)
+
+
+_CANCELLED_REASON_TEXT: dict[str, str] = {
+    "user_interrupt": "[上一轮被用户中止,未完成]",
+}
+_CANCELLED_FALLBACK_TEXT = "[上一轮异常终止,未完成]"
+
+
+def _cancelled_to_system_message(part: Cancelled) -> SystemMessage:
+    """中性措辞:只陈述事实,不下'放弃/继续'判断,把消歧权留给 LLM。
+
+    设计见 mydocs/specs/2026-06-04-cancel-compensation-design.md §derive_for_llm 翻译规则。
+    """
+    text = _CANCELLED_REASON_TEXT.get(part.reason, _CANCELLED_FALLBACK_TEXT)
+    return SystemMessage(content=text)

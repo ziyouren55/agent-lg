@@ -12,6 +12,7 @@ from langchain_core.messages import (
 
 from agent_lg.transcript import (
     AssistantText,
+    Cancelled,
     StepFinish,
     StepStart,
     ToolCall,
@@ -363,3 +364,36 @@ def test_normal_assistant_text_still_projects_to_ai_message() -> None:
     assert len(msgs) == 1
     assert isinstance(msgs[0], AIMessage)
     assert msgs[0].content == "normal reply"
+
+
+def test_cancelled_part_translates_to_neutral_system_message() -> None:
+    """Cancelled(reason="user_interrupt") 翻成中性 SystemMessage。
+    措辞只陈述事实,不下"放弃/继续"判断,把消歧权留给 LLM 看下一条 UserText。"""
+    transcript = [
+        UserText(content="帮我看看baidu网址"),
+        Cancelled(reason="user_interrupt"),
+        StepFinish(reason="cancelled"),
+        UserText(content="帮我看看bing网址"),
+    ]
+    msgs = derive_for_llm(transcript)
+
+    assert len(msgs) == 3, [type(m).__name__ for m in msgs]
+    assert isinstance(msgs[0], HumanMessage)
+    assert msgs[0].content == "帮我看看baidu网址"
+    assert isinstance(msgs[1], SystemMessage)
+    # 中性措辞:只讲"被中止、未完成"
+    assert "中止" in msgs[1].content
+    assert "未完成" in msgs[1].content
+    # 不能含强制性判断词
+    assert "放弃" not in msgs[1].content
+    assert "请勿" not in msgs[1].content
+    assert isinstance(msgs[2], HumanMessage)
+    assert msgs[2].content == "帮我看看bing网址"
+
+
+def test_cancelled_with_unknown_reason_still_translates() -> None:
+    """未来扩展的 reason 值(timeout 等),翻译时也走兜底文案,不抛异常。"""
+    msgs = derive_for_llm([Cancelled(reason="some_future_reason")])
+    assert len(msgs) == 1
+    assert isinstance(msgs[0], SystemMessage)
+    assert msgs[0].content  # 非空兜底文案
