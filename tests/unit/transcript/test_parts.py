@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from agent_lg.transcript import (
     AssistantText,
+    Cancelled,
     Part,
     StepFinish,
     StepStart,
@@ -171,7 +172,7 @@ class TestStepFinish:
 
 
 class TestPartUnion:
-    def test_union_includes_all_six(self):
+    def test_union_includes_all_part_types(self):
         parts: list[Part] = [
             UserText(content="x"),
             AssistantText(content="x"),
@@ -179,6 +180,8 @@ class TestPartUnion:
             ToolResult(tool_call_id="tc1", tool_name="x", content=""),
             StepStart(),
             StepFinish(),
+            Compaction(tail_start_id="x"),
+            Cancelled(reason="user_interrupt"),
         ]
         types = {p.type for p in parts}
         assert types == {
@@ -188,6 +191,8 @@ class TestPartUnion:
             "tool_result",
             "step_start",
             "step_finish",
+            "compaction",
+            "cancelled",
         }
 
 
@@ -232,18 +237,15 @@ def test_assistant_text_existing_callsites_not_broken() -> None:
 
 
 def test_cancelled_part_schema():
-    from agent_lg.transcript import Cancelled
     p = Cancelled(reason="user_interrupt")
     assert p.type == "cancelled"
     assert p.reason == "user_interrupt"
     # frozen
-    import pytest
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         p.reason = "other"  # type: ignore[misc]
 
 
 def test_cancelled_part_round_trip_json():
-    from agent_lg.transcript import Cancelled
     p = Cancelled(reason="user_interrupt")
     s = p.model_dump_json()
     p2 = Cancelled.model_validate_json(s)
@@ -252,6 +254,5 @@ def test_cancelled_part_round_trip_json():
 
 
 def test_step_finish_reason_supports_cancelled():
-    from agent_lg.transcript import StepFinish
     sf = StepFinish(reason="cancelled")
     assert sf.reason == "cancelled"

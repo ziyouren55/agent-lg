@@ -67,7 +67,7 @@ class Cancelled(_PartBase):
     设计见 mydocs/specs/2026-06-04-cancel-compensation-design.md。
     """
     type: Literal["cancelled"] = "cancelled"
-    reason: str  # "user_interrupt" / 未来扩展 "timeout" / "network_error" 等
+    reason: str  # 开放字符串而非 Literal:未来 timeout/network_error 等扩展无需改 schema,derive 有 fallback
 
 
 Part = UserText | AssistantText | ToolCall | ToolResult | StepStart | StepFinish | Compaction | Cancelled
