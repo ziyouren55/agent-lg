@@ -25,7 +25,7 @@ from agent_lg.transcript import (
     Compaction,
     UserText,
 )
-from agent_lg.transcript.derive import derive_for_llm, filter_compacted
+from agent_lg.transcript import Transcript
 
 
 class _FakeLLM(FakeMessagesListChatModel):
@@ -168,7 +168,7 @@ async def test_after_compact_derive_only_sees_tail(monkeypatch) -> None:
     assert len(compactions) >= 1, "前提失败：没有触发 compact，无法验证 derive 逻辑"
 
     # 断言 1：filter_compacted 之后更短
-    filtered = filter_compacted(full_transcript)
+    filtered = Transcript.from_parts(full_transcript).filter_compacted().parts
     assert len(filtered) < len(full_transcript), (
         f"filter_compacted 后应更短，full={len(full_transcript)}, filtered={len(filtered)}"
     )
@@ -182,7 +182,7 @@ async def test_after_compact_derive_only_sees_tail(monkeypatch) -> None:
     )
 
     # 断言 3：derive_for_llm 渲染后不含 q0（最早一条用户消息）
-    messages = derive_for_llm(full_transcript)
+    messages = Transcript.from_parts(full_transcript).derive_for_llm()
     rendered = " ".join(
         m.content if isinstance(m.content, str) else str(m.content)
         for m in messages

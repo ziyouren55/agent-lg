@@ -55,11 +55,10 @@ from agent_lg.transcript import (
     StepStart,
     ToolCall,
     ToolResult,
+    Transcript,
     UserText,
-    derive_for_llm,
     part_from_tool_message,
     parts_from_ai_message,
-    parts_to_messages,
 )
 
 
@@ -224,7 +223,7 @@ def _make_call_llm(
                 "Routing layer should have ended the turn. "
                 "Bug in route_after_agent / route_after_reflect."
             )
-        msgs = derive_for_llm(transcript)
+        msgs = Transcript.from_state(state).derive_for_llm()
         pruned, stats = prune_for_llm(
             list(msgs),
             keep_turns=keep_turns,
@@ -267,19 +266,19 @@ def _make_tools_node(tool_node: ToolNode) -> ToolsNode:
        真理来源；ToolNode 内部协议绑死 messages（_parse_input 倒扫找最后一条
        AIMessage 的 tool_calls），所以仍要给它一份 messages，但用 derive 出来的。
 
-       为什么用 parts_to_messages 而不是 derive_for_llm：两者在 Task 3 之后
+       为什么用 to_messages 而不是 derive_for_llm：两者在 Task 3 之后
        都是纯投影（不再做协议合法化——那一步上移到 llm/compat 并由
        DefaultLLMClient.call 内部调用）。区别在于 derive_for_llm 还会做
        compaction 过滤（filter_compacted），而 tools 节点必须看到 live tail 上
        最新的 ToolCall——若在此处套 compaction 过滤，可能把当前要 dispatch 的
-       ToolCall 误丢。所以 tools 节点用更"原始"的 parts_to_messages。
+       ToolCall 误丢。所以 tools 节点用更"原始"的 to_messages。
 
     2. **write 路径**（4b 已做）：把 ToolNode 返回的 ToolMessage 列表镜像成
        ToolResult Part 一并写入 transcript。
     """
 
     async def tools_with_transcript(state: ReactState) -> dict[str, Any]:
-        derived_messages = parts_to_messages(state["transcript"])
+        derived_messages = Transcript.from_state(state).to_messages()
         base_result = await tool_node.ainvoke({"messages": derived_messages})
         tool_messages = base_result.get("messages", [])
         transcript_parts: list[Part] = [

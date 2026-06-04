@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable
 from agent_lg.graphs.reflection import policy
 from agent_lg.graphs.reflection.schema import ReflectionEvent, ReflectionVerdict
 from agent_lg.llm.client import LLMClient
-from agent_lg.transcript import AssistantText, StepFinish, derive_for_reflect
+from agent_lg.transcript import AssistantText, StepFinish, Transcript
 
 ReflectNode = Callable[[dict], Awaitable[dict[str, Any]]]
 
@@ -36,7 +36,7 @@ def make_reflect_node(client: LLMClient) -> ReflectNode:
     """
 
     async def reflect_node(state: dict) -> dict[str, Any]:
-        messages = derive_for_reflect(state["transcript"])
+        messages = Transcript.from_state(state).derive_for_reflect()
         result = await client.call_structured(
             schema=ReflectionVerdict,
             system="",  # reflect 节点旧行为：无 system prompt

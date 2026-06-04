@@ -4,20 +4,20 @@ from __future__ import annotations
 from agent_lg.transcript import (
     AssistantText,
     Compaction,
+    Transcript,
     UserText,
-    filter_compacted,
 )
 from agent_lg.transcript.parts import StepStart, ToolCall, ToolResult
 
 
 def test_no_compaction_returns_input_unchanged() -> None:
     transcript = [UserText(content="q"), AssistantText(content="a")]
-    out = filter_compacted(transcript)
+    out = Transcript.from_parts(transcript).filter_compacted().parts
     assert out == transcript
 
 
 def test_empty_returns_empty() -> None:
-    assert filter_compacted([]) == []
+    assert Transcript.from_parts([]).filter_compacted().parts == []
 
 
 def test_single_compaction_keeps_summary_plus_tail() -> None:
@@ -29,7 +29,7 @@ def test_single_compaction_keeps_summary_plus_tail() -> None:
     anchor = Compaction(tail_start_id=tail_user.id)
     transcript = [u1, a1, tail_user, tail_assistant, summary, anchor]
 
-    out = filter_compacted(transcript)
+    out = Transcript.from_parts(transcript).filter_compacted().parts
     assert out == [summary, tail_user, tail_assistant]
 
 
@@ -41,7 +41,7 @@ def test_summary_without_metadata_flag_not_picked() -> None:
     anchor = Compaction(tail_start_id=tail.id)
     transcript = [u1, a1, tail, anchor]
 
-    out = filter_compacted(transcript)
+    out = Transcript.from_parts(transcript).filter_compacted().parts
     # 没找到 summary，只返回 tail
     assert out == [tail]
 
@@ -58,7 +58,7 @@ def test_picks_latest_compaction_when_multiple() -> None:
     anchor2 = Compaction(tail_start_id=tail.id)
     transcript = [u1, a1, mid, summary1, anchor1, tail, summary2, anchor2]
 
-    out = filter_compacted(transcript)
+    out = Transcript.from_parts(transcript).filter_compacted().parts
     assert out == [summary2, tail]
 
 
@@ -68,7 +68,7 @@ def test_corrupted_tail_start_id_returns_original() -> None:
     anchor = Compaction(tail_start_id="nonexistent-id")
     transcript = [u1, anchor]
 
-    out = filter_compacted(transcript)
+    out = Transcript.from_parts(transcript).filter_compacted().parts
     assert out == transcript
 
 
@@ -85,7 +85,7 @@ def test_other_part_types_in_tail_pass_through() -> None:
     anchor = Compaction(tail_start_id=tail_step.id)
     transcript = [u1, tail_step, tail_assistant, tail_tc, tail_tr, summary, anchor]
 
-    out = filter_compacted(transcript)
+    out = Transcript.from_parts(transcript).filter_compacted().parts
     assert out == [summary, tail_step, tail_assistant, tail_tc, tail_tr]
 
 
@@ -94,7 +94,7 @@ def test_anchor_at_beginning_no_summary() -> None:
     tail = UserText(content="q")
     anchor = Compaction(tail_start_id=tail.id)
     transcript = [tail, anchor]
-    out = filter_compacted(transcript)
+    out = Transcript.from_parts(transcript).filter_compacted().parts
     assert out == [tail]
 
 
@@ -117,7 +117,7 @@ def test_new_turn_parts_after_anchor_included() -> None:
     new_a = AssistantText(content="new-a")
     transcript = [u1, a1, tail_u, tail_a, summary, anchor, new_u, new_a]
 
-    out = filter_compacted(transcript)
+    out = Transcript.from_parts(transcript).filter_compacted().parts
     assert out == [summary, tail_u, tail_a, new_u, new_a]
 
 
@@ -127,5 +127,5 @@ def test_filter_does_not_mutate_input() -> None:
     anchor = Compaction(tail_start_id=tail.id)
     transcript = [UserText(content="q-old"), tail, summary, anchor]
     original = list(transcript)
-    filter_compacted(transcript)
+    Transcript.from_parts(transcript).filter_compacted().parts
     assert transcript == original

@@ -41,7 +41,7 @@ from agent_lg.transcript import (
     Part,
     StepFinish,
     ToolResult,
-    find_orphan_tool_calls,
+    Transcript,
 )
 from agent_lg.utils.event_log import EventLogSink, open_session
 
@@ -114,7 +114,7 @@ async def _emit_cancel_compensation(
     snapshot: Any = await app.aget_state(config)
     transcript: list[Part] = snapshot.values.get("transcript", []) or []
     compensation_parts: list[Part] = []
-    for orphan in find_orphan_tool_calls(transcript):
+    for orphan in Transcript.from_parts(transcript).orphan_tool_calls():
         compensation_parts.append(
             ToolResult(
                 tool_call_id=orphan.tool_call_id,
@@ -232,7 +232,7 @@ async def run_turn(
         if thread_id is not None:
             snapshot: Any = await app.aget_state(config)
             transcript: list[Part] = snapshot.values.get("transcript", []) or []
-            orphans = find_orphan_tool_calls(transcript)
+            orphans = Transcript.from_parts(transcript).orphan_tool_calls()
             for orphan in orphans:
                 compensation_parts.append(
                     ToolResult(

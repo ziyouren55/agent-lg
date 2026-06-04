@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict
 from agent_lg.compaction.estimate import estimate_chars
 from agent_lg.compaction.prompt import build_summary_system_prompt
 from agent_lg.llm.client import LLMClient
-from agent_lg.transcript.derive import parts_to_messages
+from agent_lg.transcript import Transcript
 from agent_lg.transcript.parts import AssistantText, Compaction, Part
 
 
@@ -63,7 +63,7 @@ async def compact_transcript(
     try:
         summary_text = await client.summarize(
             system=system_prompt,
-            messages=parts_to_messages(head),
+            messages=Transcript.from_parts(head).to_messages(),
             trailing_user_prompt="请按模板输出摘要。",
         )
     except Exception as e:  # noqa: BLE001 — runner 必须吞所有异常

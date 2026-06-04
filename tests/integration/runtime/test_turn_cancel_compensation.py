@@ -37,8 +37,8 @@ from agent_lg.transcript import (
     StepFinish,
     ToolCall,
     ToolResult,
+    Transcript,
     UserText,
-    derive_for_llm,
 )
 
 
@@ -162,7 +162,7 @@ async def test_cross_turn_llm_sees_cancellation_marker(
     transcript_round2_view = transcript_after_round1 + [
         UserText(content="查 bing 网址")
     ]
-    msgs = derive_for_llm(transcript_round2_view)
+    msgs = Transcript.from_parts(transcript_round2_view).derive_for_llm()
 
     human_msgs = [m for m in msgs if isinstance(m, HumanMessage)]
     system_msgs = [m for m in msgs if isinstance(m, SystemMessage)]

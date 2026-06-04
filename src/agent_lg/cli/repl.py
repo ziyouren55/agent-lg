@@ -40,7 +40,7 @@ from agent_lg.llm.factory import resolve_client_protocol
 from agent_lg.runtime import CancellationToken, run_turn
 from agent_lg.tools import BUILTIN_TOOLS
 from agent_lg.compaction import compact_transcript, pick_split_point
-from agent_lg.transcript import ToolResult, find_orphan_tool_calls
+from agent_lg.transcript import ToolResult, Transcript
 from agent_lg.utils.event_log import EventLogSink, open_session
 
 DOUBLE_INTERRUPT_WINDOW_SEC = 1.0
@@ -227,7 +227,7 @@ class Repl:
         if not transcript:
             return
 
-        orphans = find_orphan_tool_calls(transcript)
+        orphans = Transcript.from_parts(transcript).orphan_tool_calls()
         if not orphans:
             return
 

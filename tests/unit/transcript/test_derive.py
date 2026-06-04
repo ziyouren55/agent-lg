@@ -13,14 +13,13 @@ from langchain_core.messages import (
 from agent_lg.transcript import (
     AssistantText,
     Cancelled,
+    Compaction,
     StepFinish,
     StepStart,
     ToolCall,
     ToolResult,
+    Transcript,
     UserText,
-    derive_for_llm,
-    derive_for_reflect,
-    parts_to_messages,
 )
 
 
@@ -35,19 +34,19 @@ def _tc_msg(name: str, tc_id: str, args: dict | None = None) -> dict:
 
 class TestPartsToMessages:
     def test_empty_transcript(self) -> None:
-        assert parts_to_messages([]) == []
+        assert Transcript.from_parts([]).to_messages() == []
 
     def test_single_user_text(self) -> None:
-        out = parts_to_messages([UserText(content="hello")])
+        out = Transcript.from_parts([UserText(content="hello")]).to_messages()
         assert len(out) == 1
         assert isinstance(out[0], HumanMessage)
         assert out[0].content == "hello"
 
     def test_user_then_assistant_text(self) -> None:
-        out = parts_to_messages([
+        out = Transcript.from_parts([
             UserText(content="q"),
             AssistantText(content="a"),
-        ])
+        ]).to_messages()
         assert len(out) == 2
         assert isinstance(out[0], HumanMessage)
         assert out[0].content == "q"
@@ -56,10 +55,10 @@ class TestPartsToMessages:
         assert out[1].tool_calls == []
 
     def test_assistant_text_with_one_tool_call_merges(self) -> None:
-        out = parts_to_messages([
+        out = Transcript.from_parts([
             AssistantText(content="thinking"),
             ToolCall(tool_call_id="1", tool_name="read_file", args={"path": "x"}),
-        ])
+        ]).to_messages()
         assert len(out) == 1
         ai = out[0]
         assert isinstance(ai, AIMessage)
@@ -71,12 +70,12 @@ class TestPartsToMessages:
         assert ai.tool_calls[0]["type"] == "tool_call"
 
     def test_assistant_text_with_multiple_tool_calls_merges(self) -> None:
-        out = parts_to_messages([
+        out = Transcript.from_parts([
             AssistantText(content="parallel"),
             ToolCall(tool_call_id="1", tool_name="read_file", args={}),
             ToolCall(tool_call_id="2", tool_name="write_file", args={}),
             ToolCall(tool_call_id="3", tool_name="run_shell", args={}),
-        ])
+        ]).to_messages()
         assert len(out) == 1
         ai = out[0]
         assert isinstance(ai, AIMessage)
@@ -84,9 +83,9 @@ class TestPartsToMessages:
         assert [tc["id"] for tc in ai.tool_calls] == ["1", "2", "3"]
 
     def test_tool_call_without_preceding_assistant_text(self) -> None:
-        out = parts_to_messages([
+        out = Transcript.from_parts([
             ToolCall(tool_call_id="x", tool_name="grep", args={}),
-        ])
+        ]).to_messages()
         assert len(out) == 1
         ai = out[0]
         assert isinstance(ai, AIMessage)
@@ -95,9 +94,9 @@ class TestPartsToMessages:
         assert ai.tool_calls[0]["id"] == "x"
 
     def test_tool_result_projects_to_tool_message(self) -> None:
-        out = parts_to_messages([
+        out = Transcript.from_parts([
             ToolResult(tool_call_id="1", tool_name="read_file", content="hello", status="ok"),
-        ])
+        ]).to_messages()
         assert len(out) == 1
         tm = out[0]
         assert isinstance(tm, ToolMessage)
@@ -107,34 +106,34 @@ class TestPartsToMessages:
         assert tm.status == "success"
 
     def test_tool_result_error_status(self) -> None:
-        out = parts_to_messages([
+        out = Transcript.from_parts([
             ToolResult(tool_call_id="1", tool_name="read_file", content="oops", status="error"),
-        ])
+        ]).to_messages()
         assert isinstance(out[0], ToolMessage)
         assert out[0].status == "error"
 
     def test_tool_result_cancelled_maps_to_error(self) -> None:
-        out = parts_to_messages([
+        out = Transcript.from_parts([
             ToolResult(tool_call_id="1", tool_name="read_file", content="x", status="cancelled"),
-        ])
+        ]).to_messages()
         assert isinstance(out[0], ToolMessage)
         assert out[0].status == "error"
 
     def test_step_start_finish_not_emitted(self) -> None:
-        out = parts_to_messages([
+        out = Transcript.from_parts([
             StepStart(),
             StepFinish(),
-        ])
+        ]).to_messages()
         assert out == []
 
     def test_step_start_transparent_inside_group(self) -> None:
         """UserText + StepStart + AssistantText + ToolCall → [Human, AI(content+tool_calls)]"""
-        out = parts_to_messages([
+        out = Transcript.from_parts([
             UserText(content="q"),
             StepStart(),
             AssistantText(content="thinking"),
             ToolCall(tool_call_id="1", tool_name="read_file", args={}),
-        ])
+        ]).to_messages()
         assert len(out) == 2
         assert isinstance(out[0], HumanMessage)
         ai = out[1]
@@ -145,11 +144,11 @@ class TestPartsToMessages:
 
     def test_step_start_between_assistant_and_tool_call(self) -> None:
         """AssistantText + StepStart + ToolCall → 仍合并成一个 AIMessage（StepStart 透明）"""
-        out = parts_to_messages([
+        out = Transcript.from_parts([
             AssistantText(content="thinking"),
             StepStart(),
             ToolCall(tool_call_id="1", tool_name="read_file", args={}),
-        ])
+        ]).to_messages()
         assert len(out) == 1
         ai = out[0]
         assert isinstance(ai, AIMessage)
@@ -158,12 +157,12 @@ class TestPartsToMessages:
 
     def test_step_finish_closes_group(self) -> None:
         """AssistantText + ToolCall + StepFinish + ToolCall → 两个 AIMessage"""
-        out = parts_to_messages([
+        out = Transcript.from_parts([
             AssistantText(content="step1"),
             ToolCall(tool_call_id="1", tool_name="read_file", args={}),
             StepFinish(),
             ToolCall(tool_call_id="2", tool_name="write_file", args={}),
-        ])
+        ]).to_messages()
         assert len(out) == 2
         ai1 = out[0]
         ai2 = out[1]
@@ -176,12 +175,12 @@ class TestPartsToMessages:
 
     def test_tool_result_closes_group(self) -> None:
         """AssistantText + ToolCall + ToolResult + ToolCall → 第二个 ToolCall 起新组"""
-        out = parts_to_messages([
+        out = Transcript.from_parts([
             AssistantText(content="step1"),
             ToolCall(tool_call_id="1", tool_name="read_file", args={}),
             ToolResult(tool_call_id="1", tool_name="read_file", content="ok", status="ok"),
             ToolCall(tool_call_id="2", tool_name="write_file", args={}),
-        ])
+        ]).to_messages()
         assert len(out) == 3
         ai1, tm, ai2 = out
         assert isinstance(ai1, AIMessage)
@@ -193,12 +192,12 @@ class TestPartsToMessages:
         assert [tc["id"] for tc in ai2.tool_calls] == ["2"]
 
     def test_user_text_closes_group(self) -> None:
-        out = parts_to_messages([
+        out = Transcript.from_parts([
             AssistantText(content="step1"),
             ToolCall(tool_call_id="1", tool_name="read_file", args={}),
             UserText(content="next"),
             ToolCall(tool_call_id="2", tool_name="write_file", args={}),
-        ])
+        ]).to_messages()
         assert len(out) == 3
         ai1, hm, ai2 = out
         assert isinstance(ai1, AIMessage)
@@ -225,7 +224,7 @@ class TestDeriveForLLM:
             StepFinish(),
             AssistantText(content="done"),
         ]
-        out = derive_for_llm(transcript)
+        out = Transcript.from_parts(transcript).derive_for_llm()
         # 纯投影：Human → AI(content+tool_calls=[1]) → Tool(1) → AI("done")
         # derive 不做协议合法化，末尾不追加占位 HumanMessage
         assert len(out) == 4
@@ -241,7 +240,7 @@ class TestDeriveForLLM:
         assert out[3].content == "done"
 
     def test_empty_transcript(self) -> None:
-        assert derive_for_llm([]) == []
+        assert Transcript.from_parts([]).derive_for_llm() == []
 
     def test_idempotent_equal_outputs(self) -> None:
         transcript = [
@@ -250,9 +249,9 @@ class TestDeriveForLLM:
             ToolCall(tool_call_id="1", tool_name="read_file", args={}),
             ToolResult(tool_call_id="1", tool_name="read_file", content="x", status="ok"),
         ]
-        a = derive_for_llm(transcript)
-        b = derive_for_llm(transcript)
-        c = derive_for_llm(transcript)
+        a = Transcript.from_parts(transcript).derive_for_llm()
+        b = Transcript.from_parts(transcript).derive_for_llm()
+        c = Transcript.from_parts(transcript).derive_for_llm()
         # 同一组输入，多次调用结果稳定（不要求 is 相等）
         assert _messages_equal(a, b)
         assert _messages_equal(b, c)
@@ -268,7 +267,7 @@ class TestDeriveForLLM:
             ToolCall(tool_call_id="orphan", tool_name="read_file", args={}),
             StepFinish(reason="interrupted"),
         ]
-        out = derive_for_llm(transcript)
+        out = Transcript.from_parts(transcript).derive_for_llm()
         # 纯投影：Human → AI(content + tool_calls=[orphan])
         # derive 不合成 fake ToolMessage，那是 prepare_messages 的职责
         assert len(out) == 2
@@ -291,8 +290,8 @@ def test_derive_for_reflect_equals_derive_for_llm() -> None:
         ToolResult(tool_call_id="1", tool_name="read_file", content="data", status="ok"),
         StepFinish(),
     ]
-    a = derive_for_llm(transcript)
-    b = derive_for_reflect(transcript)
+    a = Transcript.from_parts(transcript).derive_for_llm()
+    b = Transcript.from_parts(transcript).derive_for_reflect()
     assert _messages_equal(a, b)
 
 
@@ -322,17 +321,13 @@ def _messages_equal(a: list[BaseMessage], b: list[BaseMessage]) -> bool:
 
 def test_derive_for_llm_uses_filter_compacted() -> None:
     """derive_for_llm 头部串了 filter_compacted：压缩后的 transcript 投影只看尾巴。"""
-    from agent_lg.transcript import (
-        AssistantText, Compaction, UserText, derive_for_llm,
-    )
-
     old_user = UserText(content="头部 q0")
     tail_user = UserText(content="尾部 q1")
     summary = AssistantText(content="## 目标\nx", metadata={"is_summary": True})
     anchor = Compaction(tail_start_id=tail_user.id)
     transcript = [old_user, tail_user, summary, anchor]
 
-    msgs = derive_for_llm(transcript)
+    msgs = Transcript.from_parts(transcript).derive_for_llm()
     rendered = "\n".join(str(getattr(m, "content", "")) for m in msgs)
     assert "头部 q0" not in rendered
     assert "尾部 q1" in rendered
@@ -340,12 +335,9 @@ def test_derive_for_llm_uses_filter_compacted() -> None:
 
 def test_summary_assistant_text_projects_to_system_message() -> None:
     """is_summary=True 的 AssistantText 应投影成 SystemMessage，不是 AIMessage。"""
-    from agent_lg.transcript import AssistantText, UserText
-    from agent_lg.transcript.derive import parts_to_messages
-
     summary = AssistantText(content="## 目标\nfoo", metadata={"is_summary": True})
     user = UserText(content="继续")
-    msgs = parts_to_messages([summary, user])
+    msgs = Transcript.from_parts([summary, user]).to_messages()
 
     assert len(msgs) == 2
     assert isinstance(msgs[0], SystemMessage)
@@ -355,11 +347,8 @@ def test_summary_assistant_text_projects_to_system_message() -> None:
 
 def test_normal_assistant_text_still_projects_to_ai_message() -> None:
     """没有 is_summary 标记的 AssistantText 仍然投影成 AIMessage。"""
-    from agent_lg.transcript import AssistantText
-    from agent_lg.transcript.derive import parts_to_messages
-
     at = AssistantText(content="normal reply")
-    msgs = parts_to_messages([at])
+    msgs = Transcript.from_parts([at]).to_messages()
 
     assert len(msgs) == 1
     assert isinstance(msgs[0], AIMessage)
@@ -375,7 +364,7 @@ def test_cancelled_part_translates_to_neutral_system_message() -> None:
         StepFinish(reason="cancelled"),
         UserText(content="帮我看看bing网址"),
     ]
-    msgs = derive_for_llm(transcript)
+    msgs = Transcript.from_parts(transcript).derive_for_llm()
 
     assert len(msgs) == 3, [type(m).__name__ for m in msgs]
     assert isinstance(msgs[0], HumanMessage)
@@ -393,7 +382,7 @@ def test_cancelled_part_translates_to_neutral_system_message() -> None:
 
 def test_cancelled_with_unknown_reason_still_translates() -> None:
     """未来扩展的 reason 值(timeout 等),翻译时也走兜底文案,不抛异常。"""
-    msgs = derive_for_llm([Cancelled(reason="some_future_reason")])
+    msgs = Transcript.from_parts([Cancelled(reason="some_future_reason")]).derive_for_llm()
     assert len(msgs) == 1
     assert isinstance(msgs[0], SystemMessage)
     assert msgs[0].content  # 非空兜底文案

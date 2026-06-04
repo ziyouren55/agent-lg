@@ -4,8 +4,8 @@ from agent_lg.transcript import (
     StepStart,
     ToolCall,
     ToolResult,
+    Transcript,
     UserText,
-    find_orphan_tool_calls,
 )
 
 
@@ -19,7 +19,7 @@ def _tr(tcid: str, name: str = "grep", status: str = "ok") -> ToolResult:
 
 class TestFindOrphanToolCalls:
     def test_empty_transcript(self):
-        assert find_orphan_tool_calls([]) == []
+        assert Transcript.from_parts([]).orphan_tool_calls() == []
 
     def test_no_tool_calls(self):
         transcript = [
@@ -28,7 +28,7 @@ class TestFindOrphanToolCalls:
             StepStart(),
             StepFinish(),
         ]
-        assert find_orphan_tool_calls(transcript) == []
+        assert Transcript.from_parts(transcript).orphan_tool_calls() == []
 
     def test_all_paired(self):
         tc1 = _tc("a")
@@ -40,7 +40,7 @@ class TestFindOrphanToolCalls:
             tc2,
             _tr("b"),
         ]
-        assert find_orphan_tool_calls(transcript) == []
+        assert Transcript.from_parts(transcript).orphan_tool_calls() == []
 
     def test_single_orphan(self):
         tc1 = _tc("a")
@@ -49,7 +49,7 @@ class TestFindOrphanToolCalls:
             AssistantText(content="thinking"),
             tc1,
         ]
-        assert find_orphan_tool_calls(transcript) == [tc1]
+        assert Transcript.from_parts(transcript).orphan_tool_calls() == [tc1]
 
     def test_multiple_orphans(self):
         tc1 = _tc("a")
@@ -61,7 +61,7 @@ class TestFindOrphanToolCalls:
             tc2,
             tc3,
         ]
-        assert find_orphan_tool_calls(transcript) == [tc1, tc2, tc3]
+        assert Transcript.from_parts(transcript).orphan_tool_calls() == [tc1, tc2, tc3]
 
     def test_partial_pairing_across_steps(self):
         tc_paired = _tc("paired")
@@ -83,7 +83,7 @@ class TestFindOrphanToolCalls:
             tc_orphan_2,
             StepFinish(reason="recursion_limit"),
         ]
-        assert find_orphan_tool_calls(transcript) == [tc_orphan_1, tc_orphan_2]
+        assert Transcript.from_parts(transcript).orphan_tool_calls() == [tc_orphan_1, tc_orphan_2]
 
     def test_returns_in_transcript_order_not_reverse(self):
         tc_first = _tc("first")
@@ -94,7 +94,7 @@ class TestFindOrphanToolCalls:
             tc_second,
             tc_third,
         ]
-        result = find_orphan_tool_calls(transcript)
+        result = Transcript.from_parts(transcript).orphan_tool_calls()
         assert [p.tool_call_id for p in result] == ["first", "second", "third"]
 
     def test_orphan_with_tool_result_for_other_id(self):
@@ -103,7 +103,7 @@ class TestFindOrphanToolCalls:
             tc1,
             _tr("z"),
         ]
-        assert find_orphan_tool_calls(transcript) == [tc1]
+        assert Transcript.from_parts(transcript).orphan_tool_calls() == [tc1]
 
     def test_tool_result_before_call_does_not_count_as_pair(self):
         tc1 = _tc("a")
@@ -111,4 +111,4 @@ class TestFindOrphanToolCalls:
             _tr("a"),
             tc1,
         ]
-        assert find_orphan_tool_calls(transcript) == [tc1]
+        assert Transcript.from_parts(transcript).orphan_tool_calls() == [tc1]
