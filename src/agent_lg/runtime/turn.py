@@ -27,6 +27,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
 
 from agent_lg.config.settings import get_settings
+from agent_lg.archive import ArchiveWriter, NullWriter, resolve_archive_dir
 from agent_lg.graphs.state import initial_react_state
 from agent_lg.runtime.cancellation import (
     CancellationToken,
@@ -41,6 +42,39 @@ from agent_lg.transcript import (
     find_orphan_tool_calls,
 )
 from agent_lg.utils.event_log import EventLogSink, open_session
+
+
+# 哪些节点 on_chain_end 时尝试归档 transcript。新增节点必须扩这里——
+# 否则该节点产生的 Part 不会被归档（集成测试守这个契约）。
+# "LangGraph" 是顶层图自身的 on_chain_end，作为保底——前面节点的 snapshot
+# 可能还没看到本 superstep 的提交，顶层结束时一定能拿到完整 transcript。
+_ARCHIVE_NODE_NAMES = frozenset(
+    {"call_llm", "tools", "reflect", "compact", "LangGraph"}
+)
+
+
+async def _archive_from_event(
+    writer: ArchiveWriter | NullWriter,
+    ev: dict[str, Any],
+    app: CompiledStateGraph,
+    config: dict[str, Any],
+) -> None:
+    """节点 on_chain_end 后从 checkpoint 拿全量 transcript 喂 writer。
+
+    on_chain_end[node] 触发时 checkpoint 未必已经包含本节点 delta，所以
+    取 snapshot 拿到的可能是上一个 superstep 的状态——但 ArchiveWriter
+    用 _last_id 水位做幂等差量写入，多余的旧 snapshot 不会重复 append。
+    最终 on_chain_end[LangGraph]（顶层图）一定能看到完整 transcript，作为
+    保底。
+
+    NullWriter 直接早返：oneshot 模式没 checkpointer，aget_state 会抛。
+    """
+    if isinstance(writer, NullWriter):
+        return
+    snapshot: Any = await app.aget_state(config)
+    transcript = snapshot.values.get("transcript", []) or []
+    if transcript:
+        writer.append_diff(transcript)
 
 
 def _recursion_limit_text(limit: int) -> str:
@@ -108,6 +142,19 @@ async def run_turn(
     if thread_id is not None:
         config["configurable"] = {"thread_id": thread_id}
 
+    # Archive：旁路只读归档。enabled 且有 thread_id 才真写文件。
+    # 新增节点时必须扩 _ARCHIVE_NODE_NAMES 白名单——否则该节点产生的 Part
+    # 不会被归档（集成测试会守住这个契约）。
+    archive_writer: ArchiveWriter | NullWriter
+    if settings.archive_enabled and thread_id is not None:
+        archive_writer = ArchiveWriter(
+            thread_id=thread_id,
+            archive_dir=resolve_archive_dir(settings),
+        )
+        archive_writer.ensure_session(initial_user_input=user_input)
+    else:
+        archive_writer = NullWriter()
+
     _own_sink = sink is None
     _sink = sink if sink is not None else open_session(
         log_dir=settings.log_dir,
@@ -118,6 +165,11 @@ async def run_turn(
     try:
         async for ev in app.astream_events(inputs, config=config, version="v2"):
             _sink.write(ev)
+            if (
+                ev.get("event") == "on_chain_end"
+                and ev.get("name") in _ARCHIVE_NODE_NAMES
+            ):
+                await _archive_from_event(archive_writer, ev, app, config)
             yield ev
     except GraphRecursionError:
         friendly_text = _recursion_limit_text(settings.react_recursion_limit)
@@ -148,6 +200,9 @@ async def run_turn(
                     "transcript": compensation_parts,
                 },
             )
+            # 补偿 Parts 写回 state 后也归档
+            updated: Any = await app.aget_state(config)
+            archive_writer.append_diff(updated.values.get("transcript", []) or [])
         synthetic = {"event": "on_recursion_limit", "data": {"content": friendly_text}}
         _sink.write(synthetic)
         yield synthetic

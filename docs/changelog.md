@@ -1,5 +1,32 @@
 # 变更记录
 
+## 2026-06-04 — Transcript JSONL 归档（feat/archive-jsonl）
+
+新增 `src/agent_lg/archive/` 模块：把 `state["transcript"]` 持久化到本地
+JSONL（每 thread 一文件 + sessions.json 索引）。**只读旁路视图**，不参与
+agent 状态主路径——失败仅 warn，不影响 agent 流。
+
+落地点 `runtime/turn.py`：节点 `on_chain_end` 触发（白名单
+`call_llm` / `tools` / `reflect` / `compact` / 顶层 `LangGraph`）→ 调
+`ArchiveWriter.append_diff(transcript)`，writer 内部 `_last_id` 水位做幂等
+差量追加。GraphRecursionError 补偿写回 state 后也归档一次。
+
+存储路径：`<cwd>/.agent-lg/archive/{sessions.json, threads/<thread_id>.jsonl}`
+（dev 默认；可由 `AGENT_LG_ARCHIVE_DIR` 覆盖；`AGENT_LG_ARCHIVE_ENABLED=false`
+关闭）。`tests/conftest.py` autouse fixture 默认关，避免测试污染文件系统。
+
+配套 `examples/inspect_session.py`：无参列出全部 thread；带 thread_id 用
+Rich 渲染该 thread 的 Part 流。
+
+**涉及文件**：
+- `src/agent_lg/archive/{__init__,paths,index,writer,reader}.py`（新）
+- `src/agent_lg/config/settings.py`（+2 字段 `archive_enabled` / `archive_dir`）
+- `src/agent_lg/runtime/turn.py`（接入 writer + 节点白名单）
+- `tests/unit/archive/`（新，25 cases）
+- `tests/integration/runtime/test_turn_archive.py`（新，4 cases）
+- `tests/conftest.py` / `.gitignore` / `examples/inspect_session.py`
+- `mydocs/specs/2026-06-03-archive-jsonl-design.md` / `mydocs/plans/2026-06-03-archive-jsonl-plan.md`
+
 ## 2026-06-03 — LLM 层重构 Step 4：provider 注册表（feat/llm-layer-refactor-step4）
 
 **BREAKING**：删除 `LLM_PROVIDER` 字段；新增 `LLM_API_PROVIDER` / `LLM_MODEL_PROVIDER`。
