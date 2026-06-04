@@ -26,6 +26,7 @@ from agent_lg.graphs.state import initial_react_state
 from agent_lg.runtime.checkpoint import make_repl_serde
 from agent_lg.transcript import (
     AssistantText,
+    Cancelled,
     UserText,
 )
 
@@ -96,11 +97,8 @@ async def test_repl_serde_round_trips_transcript_across_turns(monkeypatch) -> No
     )
 
 
-def test_cancelled_part_round_trips_through_serde():
+def test_cancelled_part_round_trips_through_serde() -> None:
     """Cancelled 必须能跨 checkpoint round-trip,不能默默丢成 None / dict。"""
-    from agent_lg.runtime.checkpoint import make_repl_serde
-    from agent_lg.transcript import Cancelled
-
     serde = make_repl_serde()
     original = Cancelled(reason="user_interrupt")
 
