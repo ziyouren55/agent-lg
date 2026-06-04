@@ -28,6 +28,9 @@ class NullWriter:
     def append_diff(self, transcript: Sequence[Part]) -> None:  # noqa: ARG002
         return
 
+    def append_new(self, parts: Sequence[Part]) -> None:  # noqa: ARG002
+        return
+
 
 class ArchiveWriter:
     """单 thread 的归档器。每 turn 复用一个实例（持有 _last_id 水位）。"""
@@ -74,20 +77,45 @@ class ArchiveWriter:
             logger.warning("archive ensure_session failed: %s", exc)
 
     def append_diff(self, transcript: Sequence[Part]) -> None:
-        """把 transcript 中 _last_id 之后的 Part 追加到 .jsonl。失败只 warn。"""
+        """喂全量 transcript,按 _last_id 水位切片只追加新部分。失败只 warn。
+
+        契约:调用方传"包含历史 + 新内容"的全量 list。typically 用于
+        on_chain_end 后从 aget_state 拿完整 snapshot 的场景。
+
+        水位丢失(全量里找不到 _last_id)是真异常——续命 thread 的全量必须
+        含上次的水位 part,否则说明数据被截断或调用方传错。
+        """
         try:
             new_parts = self._slice_after_watermark(transcript)
             if not new_parts:
                 return
-            _append_lines(
-                self._jsonl,
-                [p.model_dump_json() for p in new_parts],
-            )
-            self._last_id = new_parts[-1].id
-            self._part_count += len(new_parts)
-            self._update_index_entry()
+            self._write(new_parts)
         except Exception as exc:  # noqa: BLE001
             logger.warning("archive append_diff failed: %s", exc)
+
+    def append_new(self, parts: Sequence[Part]) -> None:
+        """直接落盘 + 推进水位。调用方明确知道这些 part 还没归档过。
+
+        契约:调用方负责保证 parts 不与已归档内容重复。typically 用于
+        run_turn 入口把 inputs["transcript"] 预写——拿到的是 runtime
+        自己造的新 UserText,跟 LangGraph checkpoint 时机无关。
+        """
+        try:
+            if not parts:
+                return
+            self._write(list(parts))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("archive append_new failed: %s", exc)
+
+    def _write(self, new_parts: list[Part]) -> None:
+        """落盘 + 推进水位 + 刷索引。两种 append 路径共用。"""
+        _append_lines(
+            self._jsonl,
+            [p.model_dump_json() for p in new_parts],
+        )
+        self._last_id = new_parts[-1].id
+        self._part_count += len(new_parts)
+        self._update_index_entry()
 
     def _slice_after_watermark(self, transcript: Sequence[Part]) -> list[Part]:
         if self._last_id is None:
@@ -98,7 +126,8 @@ class ArchiveWriter:
                 idx = i
                 break
         if idx < 0:
-            # 水位丢了（不该发生但兜底）：从头写会重复。保守：不写
+            # 全量里找不到水位 = 数据真异常(续命 thread 的全量必须含历史水位)。
+            # 保守不写,避免重复落盘。入口预写场景应走 append_new,不来这。
             logger.warning(
                 "archive watermark %s not found in transcript; skip append",
                 self._last_id,
