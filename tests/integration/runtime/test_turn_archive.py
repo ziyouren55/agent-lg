@@ -156,3 +156,33 @@ async def test_archive_write_failure_does_not_break_agent(
     assert any(
         "archive append_diff failed" in rec.message for rec in caplog.records
     ), f"应记录 archive 失败 warning, records={[r.message for r in caplog.records]}"
+
+
+@pytest.mark.asyncio
+async def test_archive_user_text_persists_when_cancelled_before_first_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """中断打在第一个 superstep commit 之前：UserText 仍要落到 .jsonl。
+
+    模拟方式：拉到第一个事件就 close 生成器，模拟 Ctrl+C 极早期击中。
+    此时 checkpoint 还没 commit，aget_state 是空——靠入口预写救。
+    """
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("AGENT_LG_ARCHIVE_ENABLED", "true")
+    monkeypatch.setenv("AGENT_LG_ARCHIVE_DIR", str(tmp_path))
+    from agent_lg.config.settings import get_settings
+
+    get_settings.cache_clear()
+
+    app = _make_app()
+    gen = run_turn(app, "被中断的输入", thread_id="archive-it-cancel")
+    # 拉一个事件就退（模拟超快手 Ctrl+C）
+    async for _ in gen:
+        break
+    await gen.aclose()
+
+    # UserText 必须已经落盘（来自入口预写）
+    parts = load_session(tmp_path, "archive-it-cancel")
+    assert len(parts) >= 1
+    assert isinstance(parts[0], UserText)
+    assert parts[0].content == "被中断的输入"

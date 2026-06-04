@@ -152,6 +152,13 @@ async def run_turn(
             archive_dir=resolve_archive_dir(settings),
         )
         archive_writer.ensure_session(initial_user_input=user_input)
+        # 入口预写：把 inputs["transcript"] 的 UserText 直接落盘，跟 LangGraph
+        # superstep commit 时机解耦。中断发生在第一个节点 commit 之前时
+        # （Ctrl+C 在等 LLM 时常见），aget_state 拿到的 checkpoint 还是空的，
+        # 这条会丢。预写依赖的 inputs["transcript"] 是 run_turn 自己造的 Python
+        # 对象，引用与后续 channel 共享，UserText.id 整轮不变——后续节点
+        # on_chain_end 触发归档时 watermark 命中 idx=0 自动跳过，不重复。
+        archive_writer.append_diff(inputs["transcript"])
     else:
         archive_writer = NullWriter()
 
