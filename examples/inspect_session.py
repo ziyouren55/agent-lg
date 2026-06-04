@@ -21,6 +21,7 @@ from agent_lg.archive import list_sessions, load_session, resolve_archive_dir
 from agent_lg.config.settings import get_settings
 from agent_lg.transcript import (
     AssistantText,
+    Cancelled,
     Compaction,
     StepFinish,
     StepStart,
@@ -81,6 +82,10 @@ def _render_part(console: Console, part) -> None:  # type: ignore[no-untyped-def
         console.print("[dim]── step start ──[/dim]")
     elif isinstance(part, StepFinish):
         console.print(f"[dim]── step finish ({part.reason}) ──[/dim]")
+    elif isinstance(part, Cancelled):
+        console.print(
+            f"[red dim]── cancelled (reason={part.reason}) ──[/red dim]"
+        )
     elif isinstance(part, Compaction):
         console.print(
             f"[dim italic]── compaction tail_start={part.tail_start_id} "
