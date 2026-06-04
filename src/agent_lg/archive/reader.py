@@ -14,6 +14,7 @@ from agent_lg.archive.index import IndexStore, SessionIndexEntry
 from agent_lg.archive.paths import session_file
 from agent_lg.transcript import (
     AssistantText,
+    Cancelled,
     Compaction,
     Part,
     StepFinish,
@@ -35,7 +36,8 @@ _PartUnion = Annotated[
     | ToolResult
     | StepStart
     | StepFinish
-    | Compaction,
+    | Compaction
+    | Cancelled,
     Field(discriminator="type"),
 ]
 _PartAdapter: TypeAdapter[Part] = TypeAdapter(_PartUnion)
