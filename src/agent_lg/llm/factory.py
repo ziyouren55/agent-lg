@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from importlib import import_module
+from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 
 from agent_lg.config.settings import Settings, get_settings
 from agent_lg.llm.providers import PROVIDERS
+from agent_lg.llm.transport import make_http_client
 
 
 def create_chat_model(
@@ -20,6 +22,9 @@ def create_chat_model(
     base_url 处理：留空时不传给底层 ChatXxx，让其各自走默认 endpoint
     （ChatOpenAI → api.openai.com，ChatAnthropic → api.anthropic.com）；
     填了则无条件信任传给底层。
+
+    llm_http_capture_enabled=True 时构造一个挂了 request hook 的 httpx
+    AsyncClient 注入进去，把真实 wire payload 落到 llm_http_capture_dir。
     """
     cfg = settings or get_settings()
     meta = PROVIDERS[cfg.llm_api_provider]
@@ -34,6 +39,10 @@ def create_chat_model(
     }
     if cfg.llm_base_url:
         kwargs["base_url"] = cfg.llm_base_url
+    if cfg.llm_http_capture_enabled:
+        kwargs["http_async_client"] = make_http_client(
+            capture_dir=Path(cfg.llm_http_capture_dir)
+        )
     kwargs.update(overrides)
     return chat_class(**kwargs)
 
