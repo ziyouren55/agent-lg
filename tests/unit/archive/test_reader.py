@@ -45,11 +45,11 @@ def test_load_session_round_trip_all_part_types(tmp_path: Path) -> None:
 
     loaded = load_session(tmp_path, "t1")
     assert len(loaded) == 6
-    assert isinstance(loaded[0], UserText)
-    assert isinstance(loaded[2], AssistantText)
-    assert loaded[2].metadata == {"k": "v"}
-    assert isinstance(loaded[3], ToolCall)
-    assert loaded[3].args == {"q": "x"}
+    assert isinstance(loaded.parts[0], UserText)
+    assert isinstance(loaded.parts[2], AssistantText)
+    assert loaded.parts[2].metadata == {"k": "v"}
+    assert isinstance(loaded.parts[3], ToolCall)
+    assert loaded.parts[3].args == {"q": "x"}
 
 
 def test_load_session_missing_file_raises(tmp_path: Path) -> None:

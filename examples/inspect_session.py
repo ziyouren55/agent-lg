@@ -98,12 +98,12 @@ def _render_part(console: Console, part) -> None:  # type: ignore[no-untyped-def
 def _show(console: Console, thread_id: str) -> None:
     archive_dir = resolve_archive_dir(get_settings())
     try:
-        parts = load_session(archive_dir, thread_id)
+        transcript = load_session(archive_dir, thread_id)
     except FileNotFoundError:
         console.print(f"[red]未找到 thread: {thread_id}[/red]")
         sys.exit(1)
-    console.print(f"[dim]thread={thread_id}  parts={len(parts)}[/dim]\n")
-    for p in parts:
+    console.print(f"[dim]thread={thread_id}  parts={len(transcript)}[/dim]\n")
+    for p in transcript:
         _render_part(console, p)
 
 

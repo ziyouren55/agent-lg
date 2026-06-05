@@ -21,6 +21,7 @@ from agent_lg.transcript import (
     StepStart,
     ToolCall,
     ToolResult,
+    Transcript,
     UserText,
 )
 
@@ -43,8 +44,8 @@ _PartUnion = Annotated[
 _PartAdapter: TypeAdapter[Part] = TypeAdapter(_PartUnion)
 
 
-def load_session(archive_dir: Path, thread_id: str) -> list[Part]:
-    """读 thread 的 .jsonl，逐行反序列化。损坏 / 未知类型 skip + warn。"""
+def load_session(archive_dir: Path, thread_id: str) -> Transcript:
+    """读 thread 的 .jsonl，返回 Transcript view。损坏 / 未知类型 skip + warn。"""
     path = session_file(archive_dir, thread_id)
     if not path.exists():
         raise FileNotFoundError(f"archive session not found: {path}")
@@ -71,7 +72,7 @@ def load_session(archive_dir: Path, thread_id: str) -> list[Part]:
                     lineno,
                     exc,
                 )
-    return parts
+    return Transcript.from_parts(parts)
 
 
 def list_sessions(archive_dir: Path) -> list[SessionIndexEntry]:

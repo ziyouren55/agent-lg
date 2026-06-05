@@ -184,5 +184,5 @@ async def test_archive_user_text_persists_when_cancelled_before_first_commit(
     # UserText 必须已经落盘（来自入口预写）
     parts = load_session(tmp_path, "archive-it-cancel")
     assert len(parts) >= 1
-    assert isinstance(parts[0], UserText)
-    assert parts[0].content == "被中断的输入"
+    assert isinstance(parts.parts[0], UserText)
+    assert parts.parts[0].content == "被中断的输入"
