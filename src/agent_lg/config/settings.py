@@ -59,6 +59,13 @@ class Settings(BaseSettings):
     archive_enabled: bool = Field(default=True, alias="AGENT_LG_ARCHIVE_ENABLED")
     archive_dir: str = Field(default="", alias="AGENT_LG_ARCHIVE_DIR")
 
+    tool_timeout_default_sec: float = Field(
+        default=30.0, alias="TOOL_TIMEOUT_DEFAULT_SEC"
+    )
+    tool_timeout_max_sec: float = Field(
+        default=300.0, alias="TOOL_TIMEOUT_MAX_SEC"
+    )
+
     llm_http_capture_enabled: bool = Field(
         default=False, alias="LLM_HTTP_CAPTURE_ENABLED"
     )
