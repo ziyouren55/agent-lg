@@ -1,3 +1,4 @@
+from ._internal import INTERRUPTED_MARKER, INTERRUPTED_TOOL_MARKER
 from .emit import part_from_tool_message, parts_from_ai_message
 from .parts import (
     AssistantText,
@@ -16,6 +17,8 @@ __all__ = [
     "AssistantText",
     "Cancelled",
     "Compaction",
+    "INTERRUPTED_MARKER",
+    "INTERRUPTED_TOOL_MARKER",
     "Part",
     "StepFinish",
     "StepStart",

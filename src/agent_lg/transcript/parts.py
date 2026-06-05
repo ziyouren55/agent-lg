@@ -61,8 +61,10 @@ class Cancelled(_PartBase):
     跟 StepFinish 不同:StepFinish 是 step 边界的"正常结束"事件,
     Cancelled 是"被外部信号中止"的事实标记,带 reason 字段说明终止原因。
 
-    derive_for_llm 把它翻译成中性 SystemMessage("[上一轮被用户中止,未完成]"),
-    给 LLM 显式信号,避免下一轮把孤儿 UserText 当未答问题继续做。
+    derive_for_llm 把它翻译成残缺 AIMessage(INTERRUPTED_MARKER),紧贴在被中断
+    user 之后,把"上一轮已经过去"在 wire 协议里钉死,避免下一轮 LLM 把孤儿
+    UserText 当未答问题继续做。固定字符串("[Request interrupted by user]")
+    跟 Claude 训练分布对齐,模型识别率比中性中文 SystemMessage 更稳。
 
     设计见 mydocs/specs/2026-06-04-cancel-compensation-design.md。
     """

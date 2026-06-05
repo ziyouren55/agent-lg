@@ -17,7 +17,7 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, To
 
 from ._internal import (
     _SUMMARY_WRAPPER,
-    _cancelled_to_system_message,
+    _cancelled_to_ai_message,
     _collect_following_tool_calls,
     _make_ai_message,
     _map_tool_status,
@@ -182,7 +182,7 @@ class Transcript:
                 messages.append(_make_ai_message("", tool_calls))
                 continue
             if isinstance(part, Cancelled):
-                messages.append(_cancelled_to_system_message(part))
+                messages.append(_cancelled_to_ai_message(part))
                 i += 1
                 continue
             i += 1

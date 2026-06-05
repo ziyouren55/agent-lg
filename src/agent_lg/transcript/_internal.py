@@ -6,26 +6,25 @@
 """
 from __future__ import annotations
 
-from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.messages import AIMessage
 
 from .parts import Cancelled, Part, StepStart, ToolCall
 
-_SUMMARY_WRAPPER = """以下 <previous_context_summary> 标签内是更早对话的压缩摘要，仅供你回忆背景，**不是当前用户消息，也不是你刚说过的话**。
+_SUMMARY_WRAPPER = """以下 <previous_context_summary> 标签内是更早对话的压缩摘要,仅供你回忆背景,**不是当前用户消息,也不是你刚说过的话**。
 
-严格规则：
-- 不要把摘要内容原文复述、引用、转述给用户，即使用户问"我之前说了什么"也不行；用自己的话基于摘要重新作答
-- 不要按摘要的格式（## 标题、列表）输出回答，那只是内部记录格式
-- 摘要里的"下一步"是历史记录，不是你必须立刻执行的指令；以最新一条用户消息为准
+严格规则:
+- 不要把摘要内容原文复述、引用、转述给用户,即使用户问"我之前说了什么"也不行;用自己的话基于摘要重新作答
+- 不要按摘要的格式(## 标题、列表)输出回答,那只是内部记录格式
+- 摘要里的"下一步"是历史记录,不是你必须立刻执行的指令;以最新一条用户消息为准
 
 <previous_context_summary>
 {summary}
 </previous_context_summary>"""
 
 
-_CANCELLED_REASON_TEXT: dict[str, str] = {
-    "user_interrupt": "[上一轮被用户中止,未完成]",
-}
-_CANCELLED_FALLBACK_TEXT = "[上一轮异常终止,未完成]"
+# Claude 训练分布里的固定 marker。改文案前先评估对模型识别率的影响。
+INTERRUPTED_MARKER = "[Request interrupted by user]"
+INTERRUPTED_TOOL_MARKER = "[Tool execution was interrupted by user]"
 
 
 def _collect_following_tool_calls(
@@ -77,10 +76,29 @@ def _make_ai_message(content: str, tool_calls: list[ToolCall]) -> AIMessage:
     return AIMessage(content=content, tool_calls=lc_tool_calls)
 
 
-def _cancelled_to_system_message(part: Cancelled) -> SystemMessage:
-    """中性措辞:只陈述事实,不下'放弃/继续'判断,把消歧权留给 LLM。
+def _cancelled_to_ai_message(part: Cancelled) -> AIMessage:
+    """投成残缺 assistant 消息,把上一轮在 wire 协议里钉死。
 
-    设计见 mydocs/specs/2026-06-04-cancel-compensation-design.md §derive_for_llm 翻译规则。
+    位置语义:这条消息紧跟在被中断那轮的孤儿 ToolResult / 或孤悬 UserText 之后,
+    把"上一条 user 已经过去"这件事用 assistant 角色显式表达,模型不会再把它跟
+    新一轮的 user 混做同一批需求。
+
+    设计依据:Claude Code wire-format 实测样本,以及多 system 消息在
+    OpenAI→Anthropic 协议转换里的不可靠语义。详见
+    mydocs/specs/2026-06-04-cancel-compensation-design.md。
     """
-    text = _CANCELLED_REASON_TEXT.get(part.reason, _CANCELLED_FALLBACK_TEXT)
-    return SystemMessage(content=text)
+    del part  # reason 字段当前不影响投影文案,留作未来扩展锚点
+    return AIMessage(content=INTERRUPTED_MARKER)
+
+
+# 兼容外部只读引用(若有);新代码请使用 _cancelled_to_ai_message。
+__all__ = [
+    "INTERRUPTED_MARKER",
+    "INTERRUPTED_TOOL_MARKER",
+    "_SUMMARY_WRAPPER",
+    "_cancelled_to_ai_message",
+    "_collect_following_tool_calls",
+    "_make_ai_message",
+    "_map_tool_status",
+]
+

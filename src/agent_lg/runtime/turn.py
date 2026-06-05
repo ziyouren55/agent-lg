@@ -38,6 +38,7 @@ from agent_lg.runtime.cancellation import (
 from agent_lg.transcript import (
     AssistantText,
     Cancelled,
+    INTERRUPTED_TOOL_MARKER,
     Part,
     StepFinish,
     ToolResult,
@@ -119,7 +120,7 @@ async def _emit_cancel_compensation(
             ToolResult(
                 tool_call_id=orphan.tool_call_id,
                 tool_name=orphan.tool_name,
-                content="[工具调用被用户中止]",
+                content=INTERRUPTED_TOOL_MARKER,
                 status="cancelled",
             )
         )

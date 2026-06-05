@@ -10,7 +10,6 @@ import pytest
 from langchain_core.messages import (
     AIMessage,
     HumanMessage,
-    SystemMessage,
     ToolMessage,
 )
 
@@ -160,13 +159,13 @@ class TestToMessages:
         assert isinstance(out[0], ToolMessage)
         assert out[0].tool_call_id == "c1"
 
-    def test_cancelled_to_system_message(self) -> None:
+    def test_cancelled_to_ai_message(self) -> None:
         out = Transcript.from_parts([
             Cancelled(reason="user_interrupt"),
         ]).to_messages()
         assert len(out) == 1
-        assert isinstance(out[0], SystemMessage)
-        assert "中止" in str(out[0].content)
+        assert isinstance(out[0], AIMessage)
+        assert out[0].content == "[Request interrupted by user]"
 
 
 class TestFilterCompacted:

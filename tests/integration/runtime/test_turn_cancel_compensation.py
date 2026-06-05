@@ -3,7 +3,8 @@
 钉死契约:
 1. CancelledError 路径:补偿三件套写进 transcript + archive 同步
 2. GeneratorExit 路径(gen.aclose()):同样触发补偿
-3. 跨轮 LLM 视角:第二轮 derive 出的 messages 含 SystemMessage('[已中止]')
+3. 跨轮 LLM 视角:第二轮 derive 出的 messages 含残缺 AIMessage(INTERRUPTED_MARKER)
+   紧贴在被中断 user 之后,把上一轮在 wire 协议里钉死
 4. 孤儿 ToolCall 配对:中断打在 tools commit 之后,孤儿 ToolCall 各配 ToolResult
 5. oneshot 模式无 thread_id,不抛、不补偿
 6. on_cancelled 合成事件被 yield
@@ -25,7 +26,7 @@ import pytest
 from langchain_core.language_models.fake_chat_models import (
     FakeMessagesListChatModel,
 )
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from agent_lg.archive import load_session
@@ -34,6 +35,7 @@ from agent_lg.runtime.checkpoint import make_repl_serde
 from agent_lg.runtime.turn import run_turn
 from agent_lg.transcript import (
     Cancelled,
+    INTERRUPTED_MARKER,
     StepFinish,
     ToolCall,
     ToolResult,
@@ -141,7 +143,12 @@ async def test_compensation_synced_to_archive(
 async def test_cross_turn_llm_sees_cancellation_marker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """跨轮关键场景:第二轮 derive 出的 messages 含 SystemMessage('[已中止]')。"""
+    """跨轮关键场景:第二轮 derive 出的 messages 含残缺 AIMessage(INTERRUPTED_MARKER),
+    且位置紧贴在被中断 user 之后、新 user 之前。
+
+    这个结构(user → assistant[残缺] → user[新])跟 Claude Code wire-format 对齐,
+    能让 LLM 把上一轮跟新一轮在结构上分开,不再合并补做。
+    """
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     monkeypatch.setenv("AGENT_LG_ARCHIVE_ENABLED", "true")
     monkeypatch.setenv("AGENT_LG_ARCHIVE_DIR", str(tmp_path))
@@ -164,18 +171,28 @@ async def test_cross_turn_llm_sees_cancellation_marker(
     ]
     msgs = Transcript.from_parts(transcript_round2_view).derive_for_llm()
 
-    human_msgs = [m for m in msgs if isinstance(m, HumanMessage)]
-    system_msgs = [m for m in msgs if isinstance(m, SystemMessage)]
-    assert len(human_msgs) == 2, f"期望 2 条 Human, 实际 {len(human_msgs)}"
-    assert len(system_msgs) >= 1, (
-        f"缺 SystemMessage: {[type(m).__name__ for m in msgs]}"
-    )
-    assert any("中止" in str(m.content) for m in system_msgs)
-
+    # 期望序列: HumanMessage("查 baidu 网址") → AIMessage(INTERRUPTED_MARKER)
+    # → HumanMessage("查 bing 网址")
     types_seq = [type(m).__name__ for m in msgs]
-    sys_idx = types_seq.index("SystemMessage")
-    assert types_seq[:sys_idx].count("HumanMessage") == 1
-    assert types_seq[sys_idx + 1 :].count("HumanMessage") == 1
+    human_idx = [i for i, t in enumerate(types_seq) if t == "HumanMessage"]
+    assert len(human_idx) == 2, f"期望 2 条 Human, 实际 {types_seq}"
+
+    interrupt_msgs = [
+        m for m in msgs
+        if isinstance(m, AIMessage) and m.content == INTERRUPTED_MARKER
+    ]
+    assert len(interrupt_msgs) == 1, (
+        f"缺残缺 AIMessage(INTERRUPTED_MARKER): {types_seq}"
+    )
+
+    # 残缺 AIMessage 必须在两条 Human 之间
+    interrupt_idx = next(
+        i for i, m in enumerate(msgs)
+        if isinstance(m, AIMessage) and m.content == INTERRUPTED_MARKER
+    )
+    assert human_idx[0] < interrupt_idx < human_idx[1], (
+        f"残缺 AIMessage 位置错: types={types_seq}"
+    )
 
 
 @pytest.mark.asyncio
@@ -227,7 +244,7 @@ async def test_orphan_tool_call_paired_on_cancel(
         f"transcript={[type(p).__name__ for p in transcript]}"
     )
     assert matched[0].status == "cancelled"
-    assert "中止" in matched[0].content
+    assert matched[0].content == "[Tool execution was interrupted by user]"
 
 
 @pytest.mark.asyncio
