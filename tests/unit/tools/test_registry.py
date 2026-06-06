@@ -62,3 +62,11 @@ class TestRegistryFailureTolerance:
             "failing" in rec.message and "boom" in rec.message
             for rec in caplog.records
         )
+
+
+class TestRegistryLen:
+    def test_len_reflects_source_count(self) -> None:
+        reg = ToolRegistry()
+        assert len(reg) == 0
+        reg.register(BuiltinSource())
+        assert len(reg) == 1

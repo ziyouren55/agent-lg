@@ -49,6 +49,10 @@ class ToolRegistry:
     def register(self, source: ToolSource) -> None:
         self._sources.append(source)
 
+    def __len__(self) -> int:
+        """source 数量。给 CLI banner 用,避免戳 _sources 私有属性。"""
+        return len(self._sources)
+
     async def list_tools(self) -> list[BaseTool]:
         out: list[BaseTool] = []
         for src in self._sources:

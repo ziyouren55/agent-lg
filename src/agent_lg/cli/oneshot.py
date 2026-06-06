@@ -14,29 +14,16 @@ from agent_lg.config.settings import get_settings
 from agent_lg.runtime import run_turn
 from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
-from agent_lg.tools.registry import BuiltinSource, ToolRegistry
-from agent_lg.tools.wrap import wrap_tools
+from agent_lg.tools.assembly import assemble_tools
 
 _logger = logging.getLogger(__name__)
 
 
-async def _assemble_tools() -> list:
-    """构造 registry,挂内置 source,聚合 + 包装。"""
-    settings = get_settings()
-    registry = ToolRegistry()
-    registry.register(BuiltinSource())
-    raw = await registry.list_tools()
-    tools = wrap_tools(raw, timeout=settings.tool_timeout_default_sec)
-    _logger.info(
-        "loaded %d tools from %d sources",
-        len(tools), len(registry._sources),
-    )
-    return tools
-
-
 async def _build_oneshot_app() -> CompiledStateGraph:
     """组装单次模式的 graph。不传 checkpointer：无状态一次性。"""
-    tools = await _assemble_tools()
+    settings = get_settings()
+    tools, registry = await assemble_tools(settings)
+    _logger.info("loaded %d tools from %d sources", len(tools), len(registry))
     return build_react_graph(
         llm=create_chat_model(),
         tools=tools,
