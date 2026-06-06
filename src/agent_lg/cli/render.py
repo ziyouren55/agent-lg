@@ -198,6 +198,12 @@ class PanelRenderer:
             return self._render_ai(event["data"]["output"])
         if kind == "on_tool_end":
             output = event["data"]["output"]
+            # wrap_tools 套出来的工具有嵌套 BaseTool 调用：外层 wrapper 的
+            # on_tool_end output 是 _runner 函数的 raw return(str),内层
+            # ToolNode 才把 str 包成 ToolMessage。两次事件都到 dispatch,
+            # 只渲染最后那次 ToolMessage,跳过中间裸 str(它没 .content)。
+            if not isinstance(output, ToolMessage):
+                return []
             # 同 _is_task_write_panel：顶层 event["name"] 是 LangGraph 的真实形状，
             # ToolMessage.name 是兜底（测试 fixture 也设了）
             tool_name = event.get("name") or getattr(output, "name", "") or ""

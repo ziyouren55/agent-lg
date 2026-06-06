@@ -77,6 +77,21 @@ def test_render_tool_end_emits_tool_result_panel() -> None:
     assert "tool_result" in str(panels[0].title)
 
 
+def test_render_tool_end_skips_non_tool_message_output() -> None:
+    """wrap_tools 嵌套场景:外层 wrapper 的 on_tool_end output 是裸 str(_runner
+    return),内层 ToolNode 才包成 ToolMessage。dispatcher 只渲染 ToolMessage
+    那次,中间裸 str 跳过——避免 str.content AttributeError。
+    """
+    r = _make_renderer()
+    r.step = 1
+    event = {
+        "event": "on_tool_end",
+        "name": "run_shell",
+        "data": {"output": "exit code: 0\nhi\n"},
+    }
+    assert r._dispatch(event) == []
+
+
 def test_render_step_increments_per_chat_model_end() -> None:
     r = _make_renderer()
     e = {
