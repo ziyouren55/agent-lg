@@ -38,7 +38,8 @@ from agent_lg.llm import create_chat_model
 from agent_lg.llm.client import DefaultLLMClient
 from agent_lg.llm.factory import resolve_client_protocol
 from agent_lg.runtime import CancellationToken, run_turn
-from agent_lg.tools import BUILTIN_TOOLS
+from agent_lg.tools.registry import BuiltinSource, ToolRegistry
+from agent_lg.tools.wrap import wrap_tools
 from agent_lg.compaction import compact_transcript, pick_split_point
 from agent_lg.transcript import ToolResult, Transcript
 from agent_lg.utils.event_log import EventLogSink, open_session
@@ -309,9 +310,16 @@ async def run_repl(args: argparse.Namespace) -> None:
 
     settings = get_settings()
     llm = create_chat_model()
+    registry = ToolRegistry()
+    registry.register(BuiltinSource())
+    raw_tools = await registry.list_tools()
+    tools = wrap_tools(raw_tools, timeout=settings.tool_timeout_default_sec)
+    console.print(
+        f"[dim]loaded {len(tools)} tools from {len(registry._sources)} sources[/dim]"
+    )
     app = build_react_graph(
         llm=llm,
-        tools=BUILTIN_TOOLS,
+        tools=tools,
         checkpointer=InMemorySaver(serde=make_repl_serde()),
     )
     loop = asyncio.get_running_loop()

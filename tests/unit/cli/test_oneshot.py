@@ -62,7 +62,10 @@ async def test_oneshot_runs_to_completion(monkeypatch: pytest.MonkeyPatch) -> No
         events=[{"event": "on_chat_model_end", "data": {"output": None}}]
     )
 
-    monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", lambda: sentinel_app)
+    async def _build_app() -> object:
+        return sentinel_app
+
+    monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", _build_app)
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_renderer", lambda console, debug: fake_renderer)
     monkeypatch.setattr(oneshot_mod, "load_dotenv", lambda: None)
     monkeypatch.setattr(oneshot_mod, "run_turn", fake_run_turn)
@@ -80,7 +83,7 @@ async def test_oneshot_runs_to_completion(monkeypatch: pytest.MonkeyPatch) -> No
 async def test_oneshot_propagates_agent_error_from_app_build(monkeypatch: pytest.MonkeyPatch) -> None:
     """决策 #12：app 组装阶段抛 ConfigError 必须冒泡（env 缺 key 等）。"""
 
-    def _boom() -> NoReturn:
+    async def _boom() -> NoReturn:
         raise ConfigError("missing LLM_API_KEY")
 
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", _boom)
@@ -99,7 +102,10 @@ async def test_oneshot_propagates_error_from_run_turn(monkeypatch: pytest.Monkey
     fake_renderer = _FakeRenderer()
     fake_run_turn, _ = _make_fake_run_turn(raise_exc=ConfigError("LLM rejected"))
 
-    monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", lambda: sentinel_app)
+    async def _build_app() -> object:
+        return sentinel_app
+
+    monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", _build_app)
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_renderer", lambda console, debug: fake_renderer)
     monkeypatch.setattr(oneshot_mod, "load_dotenv", lambda: None)
     monkeypatch.setattr(oneshot_mod, "run_turn", fake_run_turn)
