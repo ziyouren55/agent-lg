@@ -78,3 +78,44 @@ class BuiltinSource:
         from agent_lg.tools import BUILTIN_TOOLS
 
         return list(BUILTIN_TOOLS)
+
+
+class RagSource:
+    """RAG 工具来源。按需加载:索引存在 + 凭证齐才返回 [doc_search]。
+
+    探测三件事:
+    1. RAG_CHROMA_PATH(默认 .chroma)目录存在(已 build 过)
+    2. RAG_EMBEDDING_API_KEY 环境变量存在(凭证)
+    3. RagSettings() 能成功实例化(必填字段都有,不抛 ValidationError)
+
+    任一不满足 → 返回 [],工具列表里不会出现 doc_search。
+    LLM 不会调到一个会报错的工具,降低用户启动期心智成本。
+    """
+
+    name = "rag"
+
+    async def load(self) -> list[BaseTool]:
+        if not self._enabled():
+            return []
+        # 延迟 import:避免没装 langchain-chroma 时启动报错
+        from agent_lg.tools.doc_search import doc_search
+
+        return [doc_search]
+
+    @staticmethod
+    def _enabled() -> bool:
+        import os
+        from pathlib import Path
+
+        chroma_path = Path(os.environ.get("RAG_CHROMA_PATH", ".chroma"))
+        if not chroma_path.exists():
+            return False
+        if not os.environ.get("RAG_EMBEDDING_API_KEY"):
+            return False
+        try:
+            from agent_lg.rag.settings import RagSettings
+
+            RagSettings()  # ValidationError → 凭证不齐
+        except Exception:  # noqa: BLE001
+            return False
+        return True
