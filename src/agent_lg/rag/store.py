@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import shutil
 
+import chromadb
 from langchain_chroma import Chroma
 from langchain_openai import OpenAIEmbeddings
 
@@ -23,8 +24,12 @@ def open_store(settings: RagSettings, *, fresh: bool = False) -> Chroma:
 
     fresh=True 删旧目录重建——build CLI --rebuild 时用,逃生通道。
     collection_name 固定 "docs",对外不暴露 collection 抽象。
+
+    删目录前调 clear_system_cache() 释放 chromadb rust bindings 持有的
+    全局连接池——否则新建同路径的库会拿到"只读"状态的旧连接。
     """
     if fresh and settings.chroma_path.exists():
+        chromadb.api.client.Client.clear_system_cache()
         shutil.rmtree(settings.chroma_path)
     settings.chroma_path.mkdir(parents=True, exist_ok=True)
 
