@@ -1,0 +1,45 @@
+"""RAG 子系统配置。
+
+embedding 凭证独立于 LLMSettings——chat 和 embedding 可能跨供应商
+(LiteLLM proxy 用户两边填一样的值,混供应商用户分别填)。
+
+source_dirs 不在这里——build CLI 用 --source 参数传,settings 只管
+"索引怎么存、embed 用什么"。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class RagSettings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    chroma_path: Path = Field(default=Path(".chroma"), alias="RAG_CHROMA_PATH")
+
+    # embedding 凭证(必填)
+    embedding_base_url: str = Field(..., alias="RAG_EMBEDDING_BASE_URL")
+    embedding_api_key: str = Field(..., alias="RAG_EMBEDDING_API_KEY")
+    embedding_model: str = Field(
+        default="text-embedding-3-small", alias="RAG_EMBEDDING_MODEL"
+    )
+    embedding_dim: int = Field(default=1536, alias="RAG_EMBEDDING_DIM")
+
+    # chunk 参数
+    chunk_size: int = Field(default=1000, alias="RAG_CHUNK_SIZE")
+    chunk_overlap: int = Field(default=100, alias="RAG_CHUNK_OVERLAP")
+
+    # 召回参数
+    top_k: int = Field(default=5, alias="RAG_TOP_K")
+
+    # 实验开关:embedding 文本是否拼 section 前缀
+    embed_with_section: bool = Field(default=False, alias="RAG_EMBED_WITH_SECTION")

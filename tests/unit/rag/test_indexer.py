@@ -1,0 +1,194 @@
+"""indexer 单测——重点验 chunk_id 三元组哈希 + 增量 diff 集合。
+
+用 FakeStore 替代真 Chroma,只验 indexer 的 diff 计算逻辑。
+真实 Chroma + embedding 走 tests/integration/rag/。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agent_lg.rag.indexer import _chunk_id, build_index
+from agent_lg.rag.settings import RagSettings
+
+
+@pytest.fixture
+def rag_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> RagSettings:
+    monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "https://x.com/v1")
+    monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "sk-x")
+    monkeypatch.setenv("RAG_CHROMA_PATH", str(tmp_path / ".chroma"))
+    monkeypatch.chdir(tmp_path)
+    return RagSettings()
+
+
+class FakeStore:
+    """模拟 Chroma 的 add_texts / delete / get 接口。"""
+
+    def __init__(self) -> None:
+        self.data: dict[str, dict[str, Any]] = {}
+
+    def add_texts(
+        self,
+        texts: list[str],
+        metadatas: list[dict[str, Any]],
+        ids: list[str],
+    ) -> None:
+        for t, m, i in zip(texts, metadatas, ids, strict=True):
+            self.data[i] = {"text": t, "metadata": m}
+
+    def delete(self, ids: list[str]) -> None:
+        for i in ids:
+            self.data.pop(i, None)
+
+    def get(self) -> dict[str, list[Any]]:
+        return {"ids": list(self.data.keys())}
+
+
+@pytest.fixture
+def fake_store(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
+    """patch open_store 返回 FakeStore。"""
+    store = FakeStore()
+    from agent_lg.rag import indexer as indexer_mod
+
+    monkeypatch.setattr(indexer_mod, "open_store", lambda settings, *, fresh: store)
+    return store
+
+
+class TestChunkId:
+    def test_different_source_yields_different_id(self) -> None:
+        a = _chunk_id("a.md", "S", "body")
+        b = _chunk_id("b.md", "S", "body")
+        assert a != b
+
+    def test_different_section_yields_different_id(self) -> None:
+        a = _chunk_id("x.md", "S1", "body")
+        b = _chunk_id("x.md", "S2", "body")
+        assert a != b
+
+    def test_different_text_yields_different_id(self) -> None:
+        a = _chunk_id("x.md", "S", "body1")
+        b = _chunk_id("x.md", "S", "body2")
+        assert a != b
+
+    def test_same_triple_yields_same_id(self) -> None:
+        assert _chunk_id("x.md", "S", "b") == _chunk_id("x.md", "S", "b")
+
+    def test_id_is_16_chars_hex(self) -> None:
+        i = _chunk_id("a", "b", "c")
+        assert len(i) == 16
+        assert all(c in "0123456789abcdef" for c in i)
+
+
+class TestBuildIndexDiff:
+    def test_first_build_all_added(
+        self, tmp_path: Path, rag_settings: RagSettings, fake_store: FakeStore
+    ) -> None:
+        (tmp_path / "a.md").write_text("# A\n\nbody A", encoding="utf-8")
+        (tmp_path / "b.md").write_text("# B\n\nbody B", encoding="utf-8")
+
+        stats = build_index([tmp_path], settings=rag_settings)
+
+        assert stats.added >= 2
+        assert stats.deleted == 0
+        assert stats.unchanged == 0
+
+    def test_unchanged_files_not_re_added(
+        self, tmp_path: Path, rag_settings: RagSettings, fake_store: FakeStore
+    ) -> None:
+        (tmp_path / "a.md").write_text("# A\n\nbody A", encoding="utf-8")
+        build_index([tmp_path], settings=rag_settings)
+
+        stats = build_index([tmp_path], settings=rag_settings)
+        assert stats.added == 0
+        assert stats.deleted == 0
+        assert stats.unchanged >= 1
+
+    def test_modified_file_re_indexes_only_changed_chunks(
+        self, tmp_path: Path, rag_settings: RagSettings, fake_store: FakeStore
+    ) -> None:
+        (tmp_path / "a.md").write_text("# A\n\nbody A", encoding="utf-8")
+        (tmp_path / "b.md").write_text("# B\n\nbody B", encoding="utf-8")
+        build_index([tmp_path], settings=rag_settings)
+
+        # 只改 a.md
+        (tmp_path / "a.md").write_text("# A\n\nbody A modified", encoding="utf-8")
+        stats = build_index([tmp_path], settings=rag_settings)
+
+        # a.md 的旧 chunk 被删,新 chunk 加;b.md 不动
+        assert stats.added >= 1
+        assert stats.deleted >= 1
+        assert stats.unchanged >= 1  # b.md 至少 1 个 chunk 没变
+
+    def test_deleted_file_removes_chunks(
+        self, tmp_path: Path, rag_settings: RagSettings, fake_store: FakeStore
+    ) -> None:
+        (tmp_path / "a.md").write_text("# A\n\nbody A", encoding="utf-8")
+        (tmp_path / "b.md").write_text("# B\n\nbody B", encoding="utf-8")
+        build_index([tmp_path], settings=rag_settings)
+
+        (tmp_path / "a.md").unlink()
+        stats = build_index([tmp_path], settings=rag_settings)
+
+        assert stats.added == 0
+        assert stats.deleted >= 1
+
+    def test_unreadable_file_does_not_abort_build(
+        self,
+        tmp_path: Path,
+        rag_settings: RagSettings,
+        fake_store: FakeStore,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        import logging
+
+        (tmp_path / "good.md").write_text("# G\n\nbody", encoding="utf-8")
+        # 写一个二进制文件(非 utf-8)伪装成 .md
+        (tmp_path / "bad.md").write_bytes(b"\xff\xfe\x00\x00\xff invalid utf-8")
+
+        with caplog.at_level(logging.WARNING, logger="agent_lg.rag.indexer"):
+            stats = build_index([tmp_path], settings=rag_settings)
+
+        # good.md 仍被索引
+        assert stats.added >= 1
+        # 跳过 bad.md 时记 warning
+        assert any("bad.md" in rec.message for rec in caplog.records)
+
+
+class TestEmbedTextSwitch:
+    def test_default_does_not_prepend_section(
+        self, tmp_path: Path, rag_settings: RagSettings, fake_store: FakeStore
+    ) -> None:
+        (tmp_path / "a.md").write_text("# Title\n\nthe body line", encoding="utf-8")
+        build_index([tmp_path], settings=rag_settings)
+
+        # FakeStore 里存的 text(给 embedding 的)不应包含 "Title >"
+        embedded = [d["text"] for d in fake_store.data.values()]
+        assert any("the body line" in t for t in embedded)
+        assert not any(t.startswith("Title\n\n") for t in embedded)
+
+    def test_embed_with_section_prepends(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        fake_store: FakeStore,
+    ) -> None:
+        monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "https://x.com/v1")
+        monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "sk-x")
+        monkeypatch.setenv("RAG_CHROMA_PATH", str(tmp_path / ".chroma"))
+        monkeypatch.setenv("RAG_EMBED_WITH_SECTION", "true")
+        monkeypatch.chdir(tmp_path)
+        from agent_lg.rag.settings import RagSettings as RS
+
+        s = RS()
+        (tmp_path / "a.md").write_text("# Title\n\nthe body", encoding="utf-8")
+        build_index([tmp_path], settings=s)
+
+        embedded = [d["text"] for d in fake_store.data.values()]
+        # 至少一条以 "Title\n\n" 开头(embedding 文本拼了 section)
+        assert any(t.startswith("Title\n\n") for t in embedded)
+        # metadata.text 里仍是原文(不含 section 前缀)
+        meta_texts = [d["metadata"]["text"] for d in fake_store.data.values()]
+        assert any(t == "the body" for t in meta_texts)
