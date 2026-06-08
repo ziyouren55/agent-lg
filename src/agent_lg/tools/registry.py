@@ -83,10 +83,11 @@ class BuiltinSource:
 class RagSource:
     """RAG 工具来源。按需加载:索引存在 + 凭证齐才返回 [doc_search]。
 
-    探测三件事:
+    探测两件事:
     1. RAG_CHROMA_PATH(默认 .chroma)目录存在(已 build 过)
-    2. RAG_EMBEDDING_API_KEY 环境变量存在(凭证)
-    3. RagSettings() 能成功实例化(必填字段都有,不抛 ValidationError)
+    2. RagSettings() 能成功实例化(必填字段都有,不抛 ValidationError)
+       —— 它内部走 pydantic-settings,会读 .env,不要直接查 os.environ
+       否则 .env 里写了 key 但 shell env 没 export 的合法用户会被挡。
 
     任一不满足 → 返回 [],工具列表里不会出现 doc_search。
     LLM 不会调到一个会报错的工具,降低用户启动期心智成本。
@@ -104,18 +105,10 @@ class RagSource:
 
     @staticmethod
     def _enabled() -> bool:
-        import os
-        from pathlib import Path
+        from agent_lg.rag.settings import RagSettings
 
-        chroma_path = Path(os.environ.get("RAG_CHROMA_PATH", ".chroma"))
-        if not chroma_path.exists():
-            return False
-        if not os.environ.get("RAG_EMBEDDING_API_KEY"):
-            return False
         try:
-            from agent_lg.rag.settings import RagSettings
-
-            RagSettings()  # ValidationError → 凭证不齐
+            settings = RagSettings()
         except Exception:  # noqa: BLE001
             return False
-        return True
+        return settings.chroma_path.exists()

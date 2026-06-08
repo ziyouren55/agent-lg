@@ -37,6 +37,8 @@ def open_store(settings: RagSettings, *, fresh: bool = False) -> Chroma:
         model=settings.embedding_model,
         base_url=settings.embedding_base_url,
         api_key=settings.embedding_api_key,
+        check_embedding_ctx_length=False,
+        model_kwargs={"encoding_format": "float"},
     )
     return Chroma(
         collection_name="docs",
