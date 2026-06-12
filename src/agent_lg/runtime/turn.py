@@ -22,7 +22,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Literal
 
 from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
@@ -45,6 +45,7 @@ from agent_lg.transcript import (
     Transcript,
 )
 from agent_lg.utils.event_log import EventLogSink, open_session
+from agent_lg.runtime.recursion import RuntimeRecursionConfig
 
 
 # 哪些节点 on_chain_end 时尝试归档 transcript。新增节点必须扩这里——
@@ -131,6 +132,58 @@ async def _emit_cancel_compensation(
     archive_writer.append_diff(updated.values.get("transcript", []) or [])
 
 
+async def _emit_recursion_compensation(
+    app: CompiledStateGraph,
+    config: dict[str, Any],
+    archive_writer: ArchiveWriter | NullWriter,
+    *,
+    thread_id: str | None,
+    reason: Literal["grants_exhausted", "hard_ceiling"],
+    step: int,
+    soft_limit: int,
+) -> dict[str, Any]:
+    """硬退补偿: 孤儿 ToolResult + AssistantText + StepFinish。
+
+    spec §4.2 / §8: aget_state 失败时跳过补偿 Parts, 只 yield 合成事件。
+
+    Returns:
+        synthetic event dict {"event": "on_recursion_limit", "data": {...}}
+    """
+    friendly_text = _recursion_limit_text(soft_limit)
+    if thread_id is not None:
+        try:
+            snapshot: Any = await app.aget_state(config)
+            transcript: list[Part] = snapshot.values.get("transcript", []) or []
+            compensation_parts: list[Part] = []
+            for orphan in Transcript.from_parts(transcript).orphan_tool_calls():
+                compensation_parts.append(
+                    ToolResult(
+                        tool_call_id=orphan.tool_call_id,
+                        tool_name=orphan.tool_name,
+                        content="[工具调用未执行：本轮被中止]",
+                        status="error",
+                    )
+                )
+            compensation_parts.append(AssistantText(content=friendly_text))
+            compensation_parts.append(StepFinish(reason="recursion_limit"))
+            await app.aupdate_state(config, {"transcript": compensation_parts})
+            updated: Any = await app.aget_state(config)
+            archive_writer.append_diff(updated.values.get("transcript", []) or [])
+        except Exception as exc:  # noqa: BLE001
+            import logging
+            logging.getLogger(__name__).warning(
+                "recursion compensation failed: %s", exc
+            )
+    return {
+        "event": "on_recursion_limit",
+        "data": {
+            "content": friendly_text,
+            "reason": reason,
+            "step": step,
+        },
+    }
+
+
 async def run_turn(
     app: CompiledStateGraph,
     user_input: str,
@@ -138,8 +191,9 @@ async def run_turn(
     thread_id: str | None = None,
     token: CancellationToken | None = None,
     sink: EventLogSink | None = None,
+    recursion_config: RuntimeRecursionConfig | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
-    """跑一轮 agent，吐 LangGraph astream_events v2 的事件流。
+    """跑一轮 agent，吐 LangGraph astream_events v2 的事件流。支持续杯。
 
     Args:
         app: 已编译的 graph（来自 build_react_graph 等工厂）。
@@ -152,35 +206,32 @@ async def run_turn(
             （永不 cancel）——oneshot 模式走这条路。
         sink: 可选外部 EventLogSink。REPL 模式由 run_repl 在启动时创建并跨轮
             共享（一次启动一个文件）；None 时自建一个临时 sink（oneshot / 测试）。
+        recursion_config: 可选续杯配置。None 时从 settings 构造即用即弃实例。
+            REPL 模式由 Repl 实例持有并跨轮共享（/recursion 命令可改写）。
 
     Yields:
         astream_events v2 的事件 dict（on_chat_model_end / on_tool_end /
-        on_chain_end 等）。Renderer 直接消费。
+        on_chain_end 等），及合成事件 on_extension_granted / on_recursion_limit /
+        on_cancelled。Renderer 直接消费。
 
-    config 注入：始终包含 recursion_limit（来自 settings）；thread_id 存在
-    时附加 configurable.thread_id。
+    续杯语义（spec §4.2 / §8）：
+        - 每次 GraphRecursionError 先看 grants_used < extension_grants 且
+          step + extension_size <= hard_ceiling；两门均通则 yield
+          on_extension_granted（黄面板）并以 input=None resume checkpoint；
+        - 否则 yield on_recursion_limit（红面板，reason=grants_exhausted|hard_ceiling）
+          + 补偿 Parts 写回 state（孤儿 ToolResult + AssistantText + StepFinish）；
+        - 续杯过程 transcript 零写入；aget_state 失败时跳过补偿 Parts 直接红面板退。
 
-    异常处理：捕获 GraphRecursionError，往 transcript 追加补偿 Parts 并写回
-    state（需 thread_id；oneshot 模式无 checkpoint，只 yield 合成事件）。其他
-    异常仍由调用方处理（决策 #12）。
-
-    transcript 补偿（A 层）：捕到 GraphRecursionError 时，从 state 读当前
-    transcript，对所有孤儿 ToolCall 各补一条 error 状态的 ToolResult，再
-    追加 AssistantText（友好文案）+ StepFinish(reason="recursion_limit")。
-    设计见 mydocs/specs/2026-05-31-message-stream-layering-design.md §5.2。
-
-    合成事件 on_recursion_limit 的 data 字段 = {"content": friendly_text}，
-    渲染层据此独立画 panel，不再依赖 AIMessage 实例。
-
-    ContextVar 每轮显式 set：无论调用方是否传 token，都调用
-    _set_current_token（传 sentinel 或真 token），确保同一 asyncio task
-    内连续跑多轮时不会让上一轮的 token 泄漏到下一轮。
+    grants_used 在 run_turn 入口重置（reset_grants()），不跨轮累计。
+    Ctrl+C 优先级 > 续杯：CancelledError 不被 except GraphRecursionError 截。
     """
     _set_current_token(token if token is not None else _SENTINEL)
     settings = get_settings()
+    cfg = recursion_config or RuntimeRecursionConfig.from_settings(settings)
+    cfg.reset_grants()
     inputs = initial_react_state(user_input)
 
-    config: dict[str, Any] = {"recursion_limit": settings.react_soft_limit}
+    config: dict[str, Any] = {"recursion_limit": cfg.soft_limit}
     if thread_id is not None:
         config["configurable"] = {"thread_id": thread_id}
 
@@ -194,15 +245,6 @@ async def run_turn(
             archive_dir=resolve_archive_dir(settings),
         )
         archive_writer.ensure_session(initial_user_input=user_input)
-        # 入口预写:把 inputs["transcript"] 的 UserText 直接落盘,跟 LangGraph
-        # superstep commit 时机解耦。中断发生在第一个节点 commit 之前时
-        # (Ctrl+C 在等 LLM 时常见),aget_state 拿到的 checkpoint 还是空的,
-        # 这条会丢。
-        # 用 append_new 而不是 append_diff:inputs["transcript"] 是 runtime
-        # 自己造的新 Part 列表,不含历史水位——append_diff 会判定为"全量缺水位"
-        # 异常路径并跳过。append_new 契约就是"调用方保证这些是新的"。
-        # 后续节点 on_chain_end 走 append_diff(全量 snapshot),watermark 命中
-        # UserText.id 自动跳过,不重复。
         archive_writer.append_new(inputs["transcript"])
     else:
         archive_writer = NullWriter()
@@ -214,50 +256,78 @@ async def run_turn(
         max_files=settings.log_max_files,
     )
     _sink.turn_start(user_input)
+
+    input_arg: Any = inputs  # 首段=完整 inputs;续杯=None(resume from checkpoint)
     try:
-        async for ev in app.astream_events(inputs, config=config, version="v2"):
-            _sink.write(ev)
-            if (
-                ev.get("event") == "on_chain_end"
-                and ev.get("name") in _ARCHIVE_NODE_NAMES
-            ):
-                await _archive_from_event(archive_writer, ev, app, config)
-            yield ev
-    except GraphRecursionError:
-        friendly_text = _recursion_limit_text(settings.react_soft_limit)
+        while True:
+            try:
+                async for ev in app.astream_events(
+                    input_arg, config=config, version="v2"
+                ):
+                    _sink.write(ev)
+                    if (
+                        ev.get("event") == "on_chain_end"
+                        and ev.get("name") in _ARCHIVE_NODE_NAMES
+                    ):
+                        await _archive_from_event(archive_writer, ev, app, config)
+                    yield ev
+                break  # 正常跑完
+            except GraphRecursionError:
+                # 取当前 step (checkpoint metadata)
+                current_step = 0
+                if thread_id is not None:
+                    try:
+                        snap: Any = await app.aget_state(config)
+                        if hasattr(snap, "metadata") and snap.metadata is not None:
+                            current_step = snap.metadata.get("step", 0)
+                    except Exception:  # noqa: BLE001
+                        pass
 
-        # A 层（写入侧补偿）：找孤儿 ToolCall，给每个补一条 error 状态的 ToolResult，
-        # 再附 AssistantText + StepFinish，让 transcript 自洽。
-        # 设计见 mydocs/specs/2026-05-31-message-stream-layering-design.md §5.2。
-        compensation_parts: list[Part] = []
-        if thread_id is not None:
-            snapshot: Any = await app.aget_state(config)
-            transcript: list[Part] = snapshot.values.get("transcript", []) or []
-            orphans = Transcript.from_parts(transcript).orphan_tool_calls()
-            for orphan in orphans:
-                compensation_parts.append(
-                    ToolResult(
-                        tool_call_id=orphan.tool_call_id,
-                        tool_name=orphan.tool_name,
-                        content="[工具调用未执行：本轮被中止]",
-                        status="error",
+                # 决策 1: grants 用尽
+                if cfg.grants_used >= cfg.extension_grants:
+                    synthetic = await _emit_recursion_compensation(
+                        app, config, archive_writer,
+                        thread_id=thread_id,
+                        reason="grants_exhausted",
+                        step=current_step,
+                        soft_limit=cfg.soft_limit,
                     )
-                )
-            compensation_parts.append(AssistantText(content=friendly_text))
-            compensation_parts.append(StepFinish(reason="recursion_limit"))
+                    _sink.write(synthetic)
+                    yield synthetic
+                    break
 
-            await app.aupdate_state(
-                config,
-                {
-                    "transcript": compensation_parts,
-                },
-            )
-            # 补偿 Parts 写回 state 后也归档
-            updated: Any = await app.aget_state(config)
-            archive_writer.append_diff(updated.values.get("transcript", []) or [])
-        synthetic = {"event": "on_recursion_limit", "data": {"content": friendly_text}}
-        _sink.write(synthetic)
-        yield synthetic
+                # 决策 2: 下一窗超 hard_ceiling
+                if current_step + cfg.extension_size > cfg.hard_ceiling:
+                    synthetic = await _emit_recursion_compensation(
+                        app, config, archive_writer,
+                        thread_id=thread_id,
+                        reason="hard_ceiling",
+                        step=current_step,
+                        soft_limit=cfg.soft_limit,
+                    )
+                    _sink.write(synthetic)
+                    yield synthetic
+                    break
+
+                # 续杯: 不写 transcript, 只 yield synthetic
+                cfg.grants_used += 1
+                input_arg = None
+                config = {"recursion_limit": cfg.extension_size}
+                if thread_id is not None:
+                    config["configurable"] = {"thread_id": thread_id}
+                granted = {
+                    "event": "on_extension_granted",
+                    "data": {
+                        "grant_no": cfg.grants_used,
+                        "grants_total": cfg.extension_grants,
+                        "new_limit": cfg.extension_size,
+                        "step": current_step,
+                        "hard_ceiling": cfg.hard_ceiling,
+                    },
+                }
+                _sink.write(granted)
+                yield granted
+                continue
     except (asyncio.CancelledError, GeneratorExit) as exc:
         # 用户 ^C / gen.aclose() 触发。补偿 transcript 让下一轮 LLM 知道
         # 上一轮被中止,消除跨轮孤儿 UserText 上下文污染。
@@ -268,7 +338,6 @@ async def run_turn(
                     app, config, archive_writer, reason="user_interrupt"
                 )
             except Exception as comp_exc:  # noqa: BLE001
-                # 补偿失败不能挡住 cancel 传播——只 warn,继续 raise
                 import logging
                 logging.getLogger(__name__).warning(
                     "cancel compensation failed: %s", comp_exc
@@ -277,16 +346,11 @@ async def run_turn(
             "event": "on_cancelled",
             "data": {"reason": "user_interrupt"},
         }
-        # sink.write 永远做——事件日志即使在 aclose 路径也要落盘。
         _sink.write(synthetic)
-        # GeneratorExit 路径下 Python 禁止 yield(否则抛 RuntimeError
-        # "async generator ignored GeneratorExit");只在 CancelledError 路径
-        # yield 给消费者一个合成事件。
         if isinstance(exc, asyncio.CancelledError):
             try:
                 yield synthetic
             except (asyncio.CancelledError, GeneratorExit):
-                # yield 在被取消的生成器里可能再次抛——吞掉(我们已经准备 raise)
                 pass
         raise
     finally:
