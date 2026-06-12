@@ -799,3 +799,55 @@ def test_compact_end_failure_shows_warning_text() -> None:
     assert len(items) == 1
     text = str(items[0])
     assert "失败" in text
+
+
+async def test_render_extension_granted_panel() -> None:
+    """on_extension_granted 事件出黄面板, 含 grant_no/grants_total/new_limit/step。"""
+    from io import StringIO
+    from rich.console import Console
+    from agent_lg.cli.render import PanelRenderer
+
+    console = Console(file=StringIO(), width=80, force_terminal=True)
+    renderer = PanelRenderer(console)
+
+    async def gen():
+        yield {
+            "event": "on_extension_granted",
+            "data": {
+                "grant_no": 2,
+                "grants_total": 3,
+                "new_limit": 50,
+                "step": 50,
+                "hard_ceiling": 500,
+            },
+        }
+
+    await renderer.render(gen())
+    output = console.file.getvalue()
+    assert "自动延展" in output or "extension" in output.lower()
+    assert "2/3" in output or "2 / 3" in output
+    assert "50" in output
+
+
+async def test_render_recursion_limit_red_panel_with_reason() -> None:
+    """on_recursion_limit 含 reason=grants_exhausted 时面板提示原因。"""
+    from io import StringIO
+    from rich.console import Console
+    from agent_lg.cli.render import PanelRenderer
+
+    console = Console(file=StringIO(), width=80, force_terminal=True)
+    renderer = PanelRenderer(console)
+
+    async def gen():
+        yield {
+            "event": "on_recursion_limit",
+            "data": {
+                "content": "⚠️ 已达最大推理步数",
+                "reason": "grants_exhausted",
+                "step": 200,
+            },
+        }
+
+    await renderer.render(gen())
+    output = console.file.getvalue()
+    assert "grants 已用尽" in output or "已用尽" in output

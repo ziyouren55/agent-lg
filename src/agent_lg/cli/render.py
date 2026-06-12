@@ -208,6 +208,8 @@ class PanelRenderer:
             # ToolMessage.name 是兜底（测试 fixture 也设了）
             tool_name = event.get("name") or getattr(output, "name", "") or ""
             return self._render_tool(output, tool_name)
+        if kind == "on_extension_granted":
+            return self._render_extension_granted(event)
         if kind == "on_recursion_limit":
             return self._render_recursion_limit(event)
         if kind == "on_chain_start":
@@ -227,14 +229,42 @@ class PanelRenderer:
         return []
 
     def _render_recursion_limit(self, event: dict) -> list[ConsoleRenderable]:
-        """runtime 兜住 GraphRecursionError 后 yield 的合成事件。红色边框比
-        answer 绿色更醒目，标题写"已中止"避免和正常收尾混淆。"""
+        """runtime 兜住 GraphRecursionError 后 yield 的合成事件。
+
+        新增 reason 字段(spec §6.2): grants_exhausted | hard_ceiling。
+        老调用方不传 reason 也能跑(走默认 '已中止')。
+        """
         self.step += 1
-        content = event.get("data", {}).get("content", "") or "⚠️ 本轮中止。"
+        data = event.get("data", {}) or {}
+        content = data.get("content", "") or "⚠️ 本轮中止。"
+        reason = data.get("reason", "")
+        reason_label = {
+            "grants_exhausted": "grants 已用尽",
+            "hard_ceiling": "已达 hard_ceiling",
+        }.get(reason, "已中止")
         return [Panel(
             Markdown(content),
-            title=f"step {self.step} · ⚠️ 已中止",
+            title=f"step {self.step} · ⚠️ {reason_label}",
             border_style="red",
+        )]
+
+    def _render_extension_granted(self, event: dict) -> list[ConsoleRenderable]:
+        """续杯黄面板。中性告知, 不打断流式输出。"""
+        data = event.get("data", {})
+        grant_no = data.get("grant_no", 0)
+        grants_total = data.get("grants_total", 0)
+        new_limit = data.get("new_limit", 0)
+        step = data.get("step", 0)
+        hard_ceiling = data.get("hard_ceiling", 0)
+        body = (
+            f"第 {grant_no}/{grants_total} 次续杯, "
+            f"在 step {step} 自动追加 {new_limit} step\n"
+            f"当前总步进: {step}, 触顶 hard_ceiling: {hard_ceiling}"
+        )
+        return [Panel(
+            body,
+            title="🟡 自动延展",
+            border_style="yellow",
         )]
 
     def _render_reflection_if_any(self, event: dict) -> list[ConsoleRenderable]:
