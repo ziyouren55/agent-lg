@@ -250,7 +250,7 @@ class PanelRenderer:
 
     def _render_extension_granted(self, event: dict) -> list[ConsoleRenderable]:
         """续杯黄面板。中性告知, 不打断流式输出。"""
-        data = event.get("data", {})
+        data = event.get("data", {}) or {}
         grant_no = data.get("grant_no", 0)
         grants_total = data.get("grants_total", 0)
         new_limit = data.get("new_limit", 0)

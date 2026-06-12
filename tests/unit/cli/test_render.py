@@ -803,10 +803,6 @@ def test_compact_end_failure_shows_warning_text() -> None:
 
 async def test_render_extension_granted_panel() -> None:
     """on_extension_granted 事件出黄面板, 含 grant_no/grants_total/new_limit/step。"""
-    from io import StringIO
-    from rich.console import Console
-    from agent_lg.cli.render import PanelRenderer
-
     console = Console(file=StringIO(), width=80, force_terminal=True)
     renderer = PanelRenderer(console)
 
@@ -824,17 +820,13 @@ async def test_render_extension_granted_panel() -> None:
 
     await renderer.render(gen())
     output = console.file.getvalue()
-    assert "自动延展" in output or "extension" in output.lower()
+    assert "自动延展" in output
     assert "2/3" in output or "2 / 3" in output
     assert "50" in output
 
 
 async def test_render_recursion_limit_red_panel_with_reason() -> None:
     """on_recursion_limit 含 reason=grants_exhausted 时面板提示原因。"""
-    from io import StringIO
-    from rich.console import Console
-    from agent_lg.cli.render import PanelRenderer
-
     console = Console(file=StringIO(), width=80, force_terminal=True)
     renderer = PanelRenderer(console)
 
@@ -850,4 +842,4 @@ async def test_render_recursion_limit_red_panel_with_reason() -> None:
 
     await renderer.render(gen())
     output = console.file.getvalue()
-    assert "grants 已用尽" in output or "已用尽" in output
+    assert "grants 已用尽" in output
