@@ -171,3 +171,77 @@ async def test_slash_compact_unknown_returns_false() -> None:
 
     handled = await dispatch("/nope", FakeRepl())  # type: ignore[arg-type]
     assert handled is False
+
+
+async def test_slash_rag_build_no_args_warns() -> None:
+    repl = _StubRepl()
+    handled = await dispatch("/rag-build", repl)
+    assert handled is False
+    assert "至少一个 source" in repl.out.getvalue()
+
+
+async def test_slash_rag_build_non_dir_warns(tmp_path) -> None:
+    repl = _StubRepl()
+    bad = tmp_path / "not-a-dir"  # 不创建
+    handled = await dispatch(f"/rag-build {bad}", repl)
+    assert handled is False
+    assert "不是目录" in repl.out.getvalue()
+
+
+async def test_slash_rag_build_success_invokes_build_index(
+    tmp_path, monkeypatch
+) -> None:
+    """正常路径：stub build_index 验参数透传 + stats 打印。"""
+    from agent_lg.rag.indexer import BuildStats
+
+    src = tmp_path / "docs"
+    src.mkdir()
+
+    captured: dict = {}
+
+    def fake_build_index(sources, *, settings, rebuild):
+        captured["sources"] = sources
+        captured["rebuild"] = rebuild
+        return BuildStats(added=3, deleted=1, unchanged=10)
+
+    class FakeSettings:
+        chroma_path = tmp_path / ".chroma"
+
+    monkeypatch.setattr("agent_lg.rag.indexer.build_index", fake_build_index)
+    monkeypatch.setattr("agent_lg.rag.settings.RagSettings", FakeSettings)
+
+    repl = _StubRepl()
+    handled = await dispatch(f"/rag-build {src} --rebuild", repl)
+    assert handled is False
+    assert captured["sources"] == [src]
+    assert captured["rebuild"] is True
+
+    out = repl.out.getvalue()
+    assert "+3" in out and "-1" in out and "=10" in out
+
+
+async def test_slash_rag_build_settings_failure_prints_hint(
+    tmp_path, monkeypatch
+) -> None:
+    """RagSettings 实例化失败 → 打提示，不抛、不调 build_index。"""
+    src = tmp_path / "docs"
+    src.mkdir()
+
+    class FakeSettings:
+        def __init__(self) -> None:
+            raise RuntimeError("missing RAG_EMBEDDING_API_KEY")
+
+    called = []
+
+    def fake_build_index(*a, **kw):
+        called.append(True)
+        return None
+
+    monkeypatch.setattr("agent_lg.rag.settings.RagSettings", FakeSettings)
+    monkeypatch.setattr("agent_lg.rag.indexer.build_index", fake_build_index)
+
+    repl = _StubRepl()
+    handled = await dispatch(f"/rag-build {src}", repl)
+    assert handled is False
+    assert "RagSettings" in repl.out.getvalue()
+    assert called == []  # build_index 未被调到

@@ -80,6 +80,68 @@ async def _cmd_compact(repl: "Repl", args: list[str]) -> bool:
     return True
 
 
+@_register(
+    "rag-build",
+    "构建/更新本地文档向量索引；用法：/rag-build <source>... [--rebuild]",
+)
+async def _cmd_rag_build(repl: "Repl", args: list[str]) -> bool:
+    import asyncio
+    from pathlib import Path
+
+    rebuild = "--rebuild" in args
+    sources = [Path(a) for a in args if not a.startswith("--")]
+    if not sources:
+        repl.console.print(
+            "[red]/rag-build 需要至少一个 source 目录[/red]"
+            "（用法：/rag-build <source>... [--rebuild]）"
+        )
+        return False
+    bad = [s for s in sources if not s.is_dir()]
+    if bad:
+        repl.console.print(
+            "[red]这些路径不是目录：[/red]" + ", ".join(str(s) for s in bad)
+        )
+        return False
+
+    try:
+        from agent_lg.rag.indexer import build_index
+        from agent_lg.rag.settings import RagSettings
+    except ImportError as exc:
+        repl.console.print(f"[red]RAG 模块不可用：{exc}[/red]")
+        return False
+
+    try:
+        settings = RagSettings()
+    except Exception as exc:  # noqa: BLE001
+        repl.console.print(
+            f"[red]RagSettings 初始化失败：{exc}[/red]"
+            "（检查 .env 里 RAG_EMBEDDING_BASE_URL / RAG_EMBEDDING_API_KEY）"
+        )
+        return False
+
+    repl.console.print(
+        f"[dim]📦 索引：{settings.chroma_path}　"
+        f"📄 source：{', '.join(str(s) for s in sources)}　"
+        f"🔄 {'全量重建' if rebuild else '增量更新'}[/dim]"
+    )
+
+    # build_index 同步阻塞 + embedding API 慢，丢 default executor 别堵事件循环。
+    # 失败 traceback 不吞——直接打到 console，便于排查 proxy / 凭证问题。
+    try:
+        stats = await asyncio.to_thread(
+            build_index, sources, settings=settings, rebuild=rebuild
+        )
+    except Exception:  # noqa: BLE001
+        repl.console.print_exception()
+        return False
+
+    repl.console.print(
+        f"[green]✅ 完成：+{stats.added} 新增, "
+        f"-{stats.deleted} 删除, ={stats.unchanged} 未变[/green]"
+    )
+    return False
+
+
 async def dispatch(line: str, repl: "Repl") -> bool:
     """解析 `/name [args...]` 并调用注册的命令。
 
