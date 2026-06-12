@@ -33,7 +33,22 @@ class Settings(BaseSettings):
         default="", alias="LLM_MODEL_PROVIDER"
     )
 
-    react_recursion_limit: int = Field(default=100, alias="REACT_RECURSION_LIMIT")
+    react_soft_limit: int = Field(
+        default=50, alias="REACT_SOFT_LIMIT",
+        description="单次 invoke 的 recursion_limit, 撞顶后触发续杯判定",
+    )
+    react_extension_grants: int = Field(
+        default=3, alias="REACT_EXTENSION_GRANTS",
+        description="本轮最多续杯几次, 0=禁用续杯",
+    )
+    react_extension_size: int = Field(
+        default=50, alias="REACT_EXTENSION_SIZE",
+        description="每次续杯追加多少 step",
+    )
+    react_hard_ceiling: int = Field(
+        default=500, alias="REACT_HARD_CEILING",
+        description="本轮 step 总数硬上限, 兜底防跑飞",
+    )
     prune_keep_turns: int = Field(default=2, alias="PRUNE_KEEP_TURNS")
     prune_tool_output_max_chars: int = Field(
         default=2000, alias="PRUNE_TOOL_OUTPUT_MAX_CHARS"

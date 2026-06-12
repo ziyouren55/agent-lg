@@ -180,7 +180,7 @@ async def run_turn(
     settings = get_settings()
     inputs = initial_react_state(user_input)
 
-    config: dict[str, Any] = {"recursion_limit": settings.react_recursion_limit}
+    config: dict[str, Any] = {"recursion_limit": settings.react_soft_limit}
     if thread_id is not None:
         config["configurable"] = {"thread_id": thread_id}
 
@@ -224,7 +224,7 @@ async def run_turn(
                 await _archive_from_event(archive_writer, ev, app, config)
             yield ev
     except GraphRecursionError:
-        friendly_text = _recursion_limit_text(settings.react_recursion_limit)
+        friendly_text = _recursion_limit_text(settings.react_soft_limit)
 
         # A 层（写入侧补偿）：找孤儿 ToolCall，给每个补一条 error 状态的 ToolResult，
         # 再附 AssistantText + StepFinish，让 transcript 自洽。

@@ -197,9 +197,9 @@ async def test_run_turn_token_does_not_leak_across_turns() -> None:
 
 
 async def test_run_turn_injects_recursion_limit_into_config(monkeypatch) -> None:
-    """run_turn 应该从 settings 读 react_recursion_limit 注入 config。"""
+    """run_turn 应该从 settings 读 react_soft_limit 注入 config。"""
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
-    monkeypatch.setenv("REACT_RECURSION_LIMIT", "150")
+    monkeypatch.setenv("REACT_SOFT_LIMIT", "150")
 
     from agent_lg.config.settings import get_settings
     get_settings.cache_clear()

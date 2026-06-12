@@ -84,7 +84,10 @@ def test_settings_defaults_include_prune_and_recursion(
     _set_anthropic_direct(monkeypatch)
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
-    assert s.react_recursion_limit == 100
+    assert s.react_soft_limit == 50
+    assert s.react_extension_grants == 3
+    assert s.react_extension_size == 50
+    assert s.react_hard_ceiling == 500
     assert s.prune_keep_turns == 2
     assert s.prune_tool_output_max_chars == 2000
     assert s.prune_protected_tools == ["task_write"]
@@ -95,10 +98,10 @@ def test_settings_recursion_limit_overridable_via_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _set_anthropic_direct(monkeypatch)
-    monkeypatch.setenv("REACT_RECURSION_LIMIT", "200")
+    monkeypatch.setenv("REACT_SOFT_LIMIT", "200")
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
-    assert s.react_recursion_limit == 200
+    assert s.react_soft_limit == 200
 
 
 def test_compact_defaults(
