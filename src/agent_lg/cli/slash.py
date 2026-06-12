@@ -142,6 +142,82 @@ async def _cmd_rag_build(repl: "Repl", args: list[str]) -> bool:
     return False
 
 
+@_register(
+    "recursion",
+    "查看/调整 recursion 配置;用法:/recursion [show | set <field> <int> | preset <name>]",
+)
+async def _cmd_recursion(repl: "Repl", args: list[str]) -> bool:
+    from dataclasses import replace
+
+    from agent_lg.errors.types import ConfigError
+    from agent_lg.runtime.recursion import PRESETS, RuntimeRecursionConfig
+
+    cfg = repl.recursion_config
+    sub = args[0] if args else "show"
+
+    if sub == "show":
+        repl.console.print(
+            "[bold]recursion config[/bold] (REPL 进程态):\n"
+            f"  soft_limit:        {cfg.soft_limit}\n"
+            f"  extension_grants:  {cfg.extension_grants}\n"
+            f"  extension_size:    {cfg.extension_size}\n"
+            f"  hard_ceiling:      {cfg.hard_ceiling}\n"
+            f"  本轮已用 grants:    {cfg.grants_used} / {cfg.extension_grants}"
+        )
+        return False
+
+    if sub == "set":
+        if len(args) < 3:
+            repl.console.print(
+                "[red]/recursion set 用法:/recursion set <field> <int>[/red]"
+            )
+            return False
+        field, raw_value = args[1], args[2]
+        valid_fields = {"soft_limit", "extension_grants", "extension_size", "hard_ceiling"}
+        if field not in valid_fields:
+            repl.console.print(
+                f"[red]未知字段:{field}[/red] (可选:{sorted(valid_fields)})"
+            )
+            return False
+        try:
+            value = int(raw_value)
+        except ValueError:
+            repl.console.print(f"[red]值必须是整数:{raw_value}[/red]")
+            return False
+        new_cfg = replace(cfg, **{field: value})
+        try:
+            new_cfg.validate()
+        except ConfigError as exc:
+            repl.console.print(f"[red]ConfigError:{exc}[/red]")
+            return False
+        # 保留 grants_used(set 不重置)
+        new_cfg.grants_used = cfg.grants_used
+        repl.recursion_config = new_cfg
+        repl.console.print(f"[green]已更新 {field} = {value}[/green]")
+        return False
+
+    if sub == "preset":
+        if len(args) < 2:
+            repl.console.print(
+                f"[red]/recursion preset 需要名字[/red] (可选:{sorted(PRESETS)})"
+            )
+            return False
+        name = args[1]
+        if name not in PRESETS:
+            repl.console.print(
+                f"[red]未知 preset:{name}[/red] (可选:{sorted(PRESETS)})"
+            )
+            return False
+        repl.recursion_config = RuntimeRecursionConfig(**PRESETS[name])
+        repl.console.print(f"[green]已切换到 preset:{name}[/green]")
+        return False
+
+    repl.console.print(
+        f"[red]未知子命令:{sub}[/red] (可选:show | set | preset)"
+    )
+    return False
+
+
 async def dispatch(line: str, repl: "Repl") -> bool:
     """解析 `/name [args...]` 并调用注册的命令。
 

@@ -42,9 +42,12 @@ async def run_oneshot(args: argparse.Namespace) -> None:
     """
     load_dotenv()
     console = Console()
+    settings = get_settings()
     app = await _build_oneshot_app()
     renderer = _build_oneshot_renderer(console, debug=args.debug)
+    from agent_lg.runtime.recursion import RuntimeRecursionConfig
+    cfg = RuntimeRecursionConfig.from_settings(settings)
     try:
-        await renderer.render(run_turn(app, args.prompt))
+        await renderer.render(run_turn(app, args.prompt, recursion_config=cfg))
     finally:
         await renderer.finalize()
