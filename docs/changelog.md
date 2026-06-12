@@ -1,5 +1,68 @@
 # 变更记录
 
+## 2026-06-08 — RAG / doc_search（feat/rag-doc-search，6 个 commit）
+
+**新增**：本地 markdown 文档向量检索工具 `doc_search`，按需装配——配齐凭证 + 跑过
+build 才出现在工具列表里，否则 LLM 看不到，避免调到一个会报错的工具。
+
+**架构分层**：
+- **`src/agent_lg/rag/`** 内核（settings / splitter / store / indexer / build CLI）
+  - `RagSettings`：embedding 凭证独立于 `LLMSettings`（embedding 常走另一家 API），pydantic-settings 读 `.env`，必填 `RAG_EMBEDDING_BASE_URL` / `RAG_EMBEDDING_API_KEY`，可覆盖 `RAG_CHROMA_PATH` / `RAG_EMBEDDING_MODEL` / `RAG_CHUNK_SIZE` 等
+  - `split_markdown`：`MarkdownHeaderTextSplitter` 按 header 一次切，超长 chunk 走 `RecursiveCharacterTextSplitter` 二次切（代码块边界优先）
+  - `open_store`：Chroma + `OpenAIEmbeddings` 工厂，`fresh=True` 时 `clear_system_cache()` 释放 chromadb rust bindings 全局连接池后再 `rmtree`——否则新建同路径库会拿到"只读"状态的旧连接
+  - `build_index`：三元组哈希 `chunk_id = sha256(source_uri + chunk_idx + content)`，Chroma `ids` 做事实来源做 diff（added / deleted / unchanged），单文件失败 warn 跳过不阻断
+- **`src/agent_lg/tools/doc_search.py`**：同步 `def`，返回 markdown 字符串带 `[N]` 编号 + source_uri 引用，方便 LLM 直接拼答
+- **`src/agent_lg/tools/registry.py::RagSource`**：两道门探测——`RagSettings()` 能实例化 + `chroma_path.exists()`，任一不满足返回 `[]`，**不污染工具列表**
+
+**两条 build 路径**：
+- 外部 CLI：`uv run python -m agent_lg.rag.build --source <dir>... [--rebuild]`
+- REPL 内 slash：`/rag-build <source>... [--rebuild]`，`asyncio.to_thread(build_index, ...)` 不堵事件循环；失败用 `console.print_exception()` 直接打 traceback，不吞——proxy / 凭证类问题靠它排查
+
+**关键修法**（commit `8138bd2`，端到端测试时遇到的两个真问题）：
+1. **LiteLLM proxy 兼容**：`OpenAIEmbeddings` 加 `model_kwargs={"encoding_format": "float"}` + `check_embedding_ctx_length=False`。OpenAI SDK 默认请求 `encoding_format=base64`，LiteLLM proxy 后端不识别这种响应格式，所有 `embed_documents` 一律 `PROXY_READ_ERROR for openai provider`；改成 float 输出 + 关掉 token-level 二次切片，请求体最干净。
+2. **`RagSource._enabled()` 删冗余 env 检查**：之前另起 `os.environ.get("RAG_EMBEDDING_API_KEY")` 一道门，把 `.env` 里写了 key 但没 `export` 的合法用户挡在外面。`RagSettings` 通过 pydantic-settings 自己读 `.env`，那是事实来源；env 检查只能监到 shell export 一种路径，是窄化的。删它，由 `RagSettings()` 实例化代为兜底凭证检查。
+
+**涉及 commits**（feat/rag-doc-search 分支，时间序）：
+1. `586de14` 内核——RagSettings + splitter + store + indexer（9 文件，628 行；含单测覆盖 chunk_id 稳定性、diff 集合、单文件失败不阻断、`embed_with_section` 开关）
+2. `2a58e47` build CLI + 集成测试（真 Chroma + fake embedding 走 hash 投影，验 build → search 正常路径、增量更新、rebuild 清空）
+3. `f9dd1f6` `doc_search` 工具 + `RagSource` 装配（含单测：no chroma、no env、settings init 失败，三种 disabled 路径都返回 `[]`）
+4. `674d2a0` 依赖声明（langchain-chroma + langchain-text-splitters）+ `.env.example` RAG 段
+5. `8138bd2` LiteLLM proxy 兼容 + RagSource 凭证走 .env（端到端发现的问题修复）
+6. `0830f9d` `/rag-build` slash 命令在 REPL 内重建索引（不走图）
+
+**手测验收**：`/rag-build mydocs/specs` 在 REPL 内首次 `+1885 新增`，二次 `=1885 未变`（增量正确）；REPL 启动 banner `loaded 7 tools from 2 sources` 含 `doc_search`；`doc_search("RagSource 探测什么")` 返回相关 chunk，markdown 带 `[1] [2]` 编号。
+
+**设计文档**：`mydocs/specs/2026-06-08-rag-doc-search-design.md` / `mydocs/plans/2026-06-08-rag-doc-search-plan.md`（本地不追踪）
+
+---
+
+## 2026-06-05 — ToolRegistry + wrap_tools（feat/tool-registry-and-wrap，6 个 commit）
+
+**两层抽象**：
+- **B 层（来源管理）`ToolRegistry`**：聚合多个 `ToolSource.load()`，单 source 失败 → warning 跳过，**不影响其他 source**。内置工具是 fallback 安全网（"agent 部分能用 > 启动崩"）。**不单例**——CLI 在 `main()` 里显式构造，配合"工具集合按 workspace 切"的扩展点。
+- **A 层（运行时纪律）`wrap_tools`**：每个工具入口 `current_token().raise_if_cancelled()` + `asyncio.wait_for(tool, timeout)` 包一层。给同步实现的工具（`read_file` / `write_file` / `glob_search` / `task_write`）留**最后的取消窗口**——这类工具没有 `await` 边界，asyncio `CancelledError` 注入对它们无效。Timeout 触发 → `ToolError("Tool 'X' timed out after Ts")`；`CancelledError` 不拦截（上层 `run_turn` cancel 补偿依赖它原样传播）。
+
+**关键模块**：
+- `src/agent_lg/tools/registry.py`：`ToolSource` Protocol（`name: str` + `async load() -> list[BaseTool]`），`ToolRegistry`（`register` / `list_tools` / `__len__`），`BuiltinSource`（包 `BUILTIN_TOOLS` 静态 list）
+- `src/agent_lg/tools/wrap.py`：`wrap_tool(tool, *, timeout)` 用 `StructuredTool.from_function(coroutine=_runner)` 重建工具，schema/name/description 透传给 LLM；`wrap_tools(tools, *, timeout)` 批量
+- `src/agent_lg/tools/assembly.py`：`assemble_tools(timeout) -> tuple[list[BaseTool], ToolRegistry]`，oneshot + repl 共享装配，banner 输出留给各 CLI（visibility 偏好不同）
+- `src/agent_lg/config/settings.py`：新增 `tool_timeout_default_sec=30` + `tool_timeout_max_sec=300`（预埋未来 LLM 申请长 timeout 的硬上限；当前所有工具 schema 不暴露 timeout 字段，LLM 不感知）
+
+**修复 wrapper 嵌套引发的 render bug**（commit `aedf46b`）：
+`wrap_tool` 用 `StructuredTool.from_function(coroutine=_runner)` 重建工具后，`ToolNode` 在 graph 里跑会先 emit 外层 wrapper 的 `on_tool_end`（output 是 `_runner` 函数 return 的 raw `str`），再 emit 内层 ToolMessage 那次。dispatcher 对每次 `on_tool_end` 都走 `_render_tool`，首次拿到裸 str 时 `msg.content` 抛 `'str' object has no attribute 'content'`——之前没 wrap 时 `ToolNode` 直接 emit ToolMessage，只一次，藏住了。修法：dispatcher 在 `on_tool_end` 检查 `isinstance(output, ToolMessage)`，非 ToolMessage 跳过——治本不治标，对未来任何套娃 wrapper 都健壮。
+
+**涉及 commits**（feat/tool-registry-and-wrap 分支，时间序）：
+1. `de9bb71` ToolRegistry 骨架 + ToolSource Protocol + BuiltinSource（76 + 64 行，单元 11 case）
+2. `ab71378` wrap_tools 兜底 token 检查 + timeout（61 + 92 行，含 13 case 含同步工具 timeout / cancel 路径）
+3. `8b4eecd` oneshot + repl 装配走 ToolRegistry + wrap_tools（启动 banner "loaded N tools from M sources"）
+4. `36c6172` 抽 `assemble_tools` 共享装配 + `ToolRegistry.__len__`（review 反馈：消除 oneshot/repl 装配重复 + 不让 CLI 戳 `_sources` 私有属性）
+5. `0aaa1b0` 同步工具 cancel 后 500ms 内退出的活体验证（`read_file` 是同步 `Path.read_text()`，没有 await 边界，必须有活的证据证明 wrap 入口的 token 检查能让它提前退出——这是整次设计的命题作文）
+6. `aedf46b` `on_tool_end` 跳过非 ToolMessage 输出，修 wrap_tools 嵌套触发的 AttributeError
+
+**设计文档**：`mydocs/specs/2026-06-05-tool-registry-and-wrap-design.md` / `mydocs/plans/2026-06-05-tool-registry-and-wrap.md`（本地不追踪）
+
+---
+
 ## 2026-06-04 — Transcript JSONL 归档（feat/archive-jsonl）
 
 新增 `src/agent_lg/archive/` 模块：把 `state["transcript"]` 持久化到本地

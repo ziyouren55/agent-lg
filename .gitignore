@@ -28,6 +28,7 @@ output/
 workspace/
 .cache/
 .agent-lg/
+.chroma
 
 # Testing
 .pytest_cache/

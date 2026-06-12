@@ -36,6 +36,13 @@
 - [x] **消息流分层 + Part 化**（2026-06-01，feat/transcript-layering 分支，15 commits）：`state["messages"]` 拆成 transcript（list[Part]，append-only 事实流）+ protocol view（`derive_for_llm` 单向投影）。删除 `state.messages` / `_messages.py` / hotfix B 的 `normalize_for_anthropic`——所有"协议层归一"内置在 derive 里。同步迁移：call_llm / tools 节点 / reflect / runtime / REPL Ctrl+C 取消 / GraphRecursionError 补偿全部走 transcript 写。详见 changelog 2026-06-01 条目
 - [x] **Compact 上下文压缩**（2026-06-01，feat/compact-context 分支）：transcript 超阈值自动压缩 + `/compact` 手动命令。只追加两条 Part（summary + anchor），`filter_compacted` 投影前过滤，checkpoint 序列化不退化。详见 changelog 2026-06-01 条目
 
+## Phase 2A.1 —— 工具来源管理 + RAG（已完成，归档至 changelog）
+
+> Phase 2A 之后、Phase 2B（subagent）之前的工具层基础设施。把"工具集合"做成可挂载的来源（ToolRegistry / ToolSource），并落地第一个非内置来源（RagSource）。原为 roadmap Phase 4 的 ToolRegistry/MCP 提前到这里，因为 RAG 接入不挂在 ToolRegistry 上就只能在 CLI 装配里硬塞，会污染入口层。
+
+- [x] **ToolRegistry + wrap_tools**（2026-06-05，feat/tool-registry-and-wrap 分支，6 commits）：B 层 `ToolRegistry` 聚合多个 `ToolSource.load()` + 单 source 失败 warn 跳过；A 层 `wrap_tool` 入口加 `current_token().raise_if_cancelled()` + `asyncio.wait_for(timeout)`，给同步工具留最后取消窗口。oneshot + repl 装配走共享 `assemble_tools`。详见 changelog 2026-06-05 条目
+- [x] **RAG / doc_search**（2026-06-08，feat/rag-doc-search 分支，6 commits）：`agent_lg.rag.{settings,splitter,store,indexer,build}` 内核 + `tools/doc_search.py` + `RagSource` 按需装配（凭证齐 + 索引存在才出现）。两条 build 路径：外部 CLI `python -m agent_lg.rag.build` / REPL 内 `/rag-build` slash。LiteLLM proxy 兼容修法：`encoding_format=float` + 关 token-level 二次切片。详见 changelog 2026-06-08 条目
+
 ## Backlog
 
 - [ ] **reflect 节点输入隔离（trace_events 通道）**：当前 reflect 节点把整个主 history 喂给 LLM 走 `with_structured_output`，LLM 偶尔会模仿 history 里的 `task_write` / `read_file` 等真实 tool_call 输出非 ReflectionVerdict 的 tool_call，触发 `OutputParserException` / `parsed=None` 兜底（A1/A2 治标已落地，详见 `mydocs/problems/2026-05-31-reflection-node-fragility.md` 第四节）。根本修法是把 reflect 输入从主 history 切成专用 `trace_events` 结构化摘要通道，让 reflect LLM 看不到主 agent 的 tool_call 形式。**触发条件出现再做**：(1) Layer 2 fallback 频率显著上升（手测/日志验证）；(2) 真要做 critic / judge 类特性需要独立观察通道；(3) Phase 2B subagent 需要跨 agent 共享执行 trace。前置依赖：Logger 选型落地后给 fallback 路径加 warning 让频率可观测

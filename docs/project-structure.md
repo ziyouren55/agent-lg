@@ -29,21 +29,37 @@
 
 ## 源码布局（`src/agent_lg/`）
 
-当前仅有 `__init__.py`（占位）。规划中的子包（**有真实内容时再创建**）：
+当前 13 个子包，按"通用核心 → 工具/集成 → 入口/壳层"分层。**核心层（`graphs/` / `prompts/` / `tools/` / `transcript/`）禁止引入领域专用字段或硬编码**——见 `docs/todo.md` 末尾的"基础型 Agent 红线"章节。
 
-| 子包       | 职责 |
-|-----------|------|
-| `llm/`     | LLM 客户端工厂、prompt 模板。`providers.py` 是 provider 注册表（每个 key 对应一组 `{ChatXxx 类, 是否需要 base_url, client_protocol}` 元数据），`factory.py` 按注册表分发 + 提供 `resolve_client_protocol` helper |
-| `state/`   | TypedDict 状态 schema + reducer |
-| `graphs/`  | 各推理模式的图工厂 |
-| `nodes/`   | 节点函数（按职责分组，不按图分组） |
-| `tools/`   | ToolRegistry、ToolSpec、内置工具、MCP bridge |
-| `context/` | ContextBuilder —— 显式管理上下文与 token 预算 |
-| `memory/`  | working / episodic / semantic 记忆 |
-| `errors/`  | 类型化异常 + 分类器 |
-| `events/`  | 事件类型（可能是 LangGraph stream events 的包装） |
-| `config/`  | 配置加载 |
-| `utils/`   | logger、路径处理、async helper |
+| 子包                  | 职责                                                                                                          |
+|----------------------|---------------------------------------------------------------------------------------------------------------|
+| `archive/`           | Transcript JSONL 旁路归档（每 thread 一文件 + sessions.json 索引）。`writer.py` 内部 `_last_id` 水位差量追加，**只读旁路视图**，失败仅 warn 不影响 agent 流 |
+| `cli/`               | 命令行壳层。`main.py` argparse 入口；`oneshot.py` 单轮模式；`repl.py` 交互模式；`render.py` `Renderer` Protocol + dispatcher；`slash.py` 斜杠命令注册表（`/exit` / `/clear` / `/help` / `/debug` / `/compact` / `/rag-build`）；`input_source.py` + `stdin_source.py` 输入抽象 |
+| `compaction/`        | 上下文压缩。`policy.py::should_compact` 触发判定 + `pick_split_point`；`runner.py::compact_transcript` 跑摘要 LLM；`prompt.py` 摘要模板；`estimate.py::estimate_chars` 字符预算 |
+| `config/`            | `settings.py` —— pydantic-settings 单一入口，读 `.env`。涵盖 LLM / 工具 timeout / compact / archive / reflect 全部配置字段 |
+| `context/`           | 上下文裁剪。`prune.py::prune_for_llm` 纯函数 + `state.prune_events`，触发于接近 recursion limit |
+| `errors/`            | 类型化异常。`types.py` 定义 `AgentError` / `ToolError` / `ConfigError` 等                                       |
+| `graphs/`            | LangGraph 图工厂 + 状态。`state.py::ReactState`（`transcript: list[Part]` + reflection / prune events）；`react.py::build_react_graph` ReAct 拓扑；`reflection/` 子包（`node.py` / `policy.py` / `schema.py`） |
+| `llm/`               | LLM 客户端层。`providers.py` 注册表（每 key 对应 `{chat_class_path, needs_base_url, client_protocol}`）；`factory.py::create_chat_model` 按注册表分发；`client.py::LLMClient` 协议层抽象；`transport.py` HTTPX/AsyncOpenAI 共享 transport；`compat/anthropic.py` Anthropic-specific 协议适配 |
+| `prompts/`           | 系统 prompt 模板。`react.py` ReAct 主 prompt（当前偏 code agent，但文件可替换） |
+| `rag/`               | RAG 内核（**不耦合工具层**）。`settings.py::RagSettings`（embedding 凭证独立于 LLMSettings）；`splitter.py::split_markdown`（header 切 + 超长二次切）；`store.py::open_store`（Chroma + OpenAIEmbeddings 工厂）；`indexer.py::build_index`（chunk_id 哈希 + Chroma ids 做 diff）；`build.py` argparse 入口 `python -m agent_lg.rag.build` |
+| `runtime/`           | 前端无关的运行时。`turn.py::run_turn` 单轮调度（CLI oneshot + REPL 共用）；`cancellation.py::CancellationToken` ContextVar 注入 + sentinel 兜底；`checkpoint.py` checkpoint 序列化 helper |
+| `tools/`             | 工具层。`registry.py` `ToolSource` Protocol + `ToolRegistry` + `BuiltinSource` + `RagSource`；`wrap.py::wrap_tools` 入口 token 检查 + timeout；`assembly.py::assemble_tools` 共享装配；`doc_search.py` / `filesystem.py`（read_file/write_file/glob_search）/ `shell.py`（run_shell）/ `task_write.py` / `web_search.py` 内置工具 |
+| `transcript/`        | 消息流分层（事实层）。`parts.py` 6 种 Part 类型（`UserText` / `AssistantText` / `ToolCall` / `ToolResult` / `StepStart` / `StepFinish` / `Compaction`）；`transcript.py::derive_for_llm`（含 `ensure_protocol_legal` 孤儿 tool_calls 修补）+ `derive_for_reflect` + `parts_to_messages`；`emit.py::messages_to_parts` 反向（cancel 兜底）；`_internal.py` 私有 helper |
+| `utils/`             | 通用工具。`event_log.py` 调试用事件日志 helper                                                                |
+
+### 子包间依赖方向
+
+```
+cli/ → runtime/ → graphs/ → {transcript/, llm/, tools/, compaction/, context/}
+                      ↑
+                  prompts/, errors/, config/
+                      ↓
+                  archive/ （旁路，只 listen，不影响主流）
+                  rag/ （独立内核，tools/ 通过 RagSource 按需挂载）
+```
+
+**红线**：`graphs/` 不能 import 具体工具（工具通过 `tools` 参数注入）；`tools/` 不能 import `graphs/` 或 `cli/`；`rag/` 内核不依赖 `tools/`，被 `tools/registry.py::RagSource` 反向消费。
 
 ## 约定
 
