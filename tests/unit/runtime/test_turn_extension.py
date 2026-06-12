@@ -6,6 +6,7 @@ _ExtendingApp 是 fake graph: astream_events 第 N 次调用前抛 GraphRecursio
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 import pytest
@@ -57,7 +58,7 @@ class _ExtendingApp:
         version: str = "v2",
     ):
         self.call_count += 1
-        self.received_configs.append(dict(config) if config else {})
+        self.received_configs.append(copy.deepcopy(config) if config else {})
         self.received_inputs.append(inputs)
         should_raise = self.call_count in self._raise_on_calls
         events = list(self._final_events)
@@ -271,3 +272,28 @@ async def test_run_turn_falls_back_to_settings_when_no_config(monkeypatch) -> No
     [ev async for ev in run_turn(app, "hi", thread_id="t1")]
 
     assert app.received_configs[0]["recursion_limit"] == 33
+
+
+async def test_extension_preserves_thread_id_in_config(monkeypatch) -> None:
+    """续杯时 config 只更新 recursion_limit, 不替换整个 dict, configurable.thread_id 保留。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    from agent_lg.config.settings import get_settings
+    get_settings.cache_clear()
+
+    cfg = RuntimeRecursionConfig(
+        soft_limit=10, extension_grants=2, extension_size=20, hard_ceiling=100
+    )
+    app = _ExtendingApp(raise_on_calls=[1], snapshot_step=10)
+
+    [
+        ev async for ev in run_turn(
+            app, "hi", thread_id="t-preserve", recursion_config=cfg
+        )
+    ]
+
+    # First call: soft_limit
+    assert app.received_configs[0]["recursion_limit"] == 10
+    assert app.received_configs[0]["configurable"]["thread_id"] == "t-preserve"
+    # Second call (after extension): extension_size, thread_id still there
+    assert app.received_configs[1]["recursion_limit"] == 20
+    assert app.received_configs[1]["configurable"]["thread_id"] == "t-preserve"

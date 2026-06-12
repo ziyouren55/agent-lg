@@ -312,9 +312,7 @@ async def run_turn(
                 # 续杯: 不写 transcript, 只 yield synthetic
                 cfg.grants_used += 1
                 input_arg = None
-                config = {"recursion_limit": cfg.extension_size}
-                if thread_id is not None:
-                    config["configurable"] = {"thread_id": thread_id}
+                config["recursion_limit"] = cfg.extension_size
                 granted = {
                     "event": "on_extension_granted",
                     "data": {
