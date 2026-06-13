@@ -9,7 +9,6 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-import pytest
 from langgraph.errors import GraphRecursionError
 
 from agent_lg.runtime import run_turn
@@ -297,3 +296,25 @@ async def test_extension_preserves_thread_id_in_config(monkeypatch) -> None:
     # Second call (after extension): extension_size, thread_id still there
     assert app.received_configs[1]["recursion_limit"] == 20
     assert app.received_configs[1]["configurable"]["thread_id"] == "t-preserve"
+
+
+async def test_extension_skipped_when_no_thread_id(monkeypatch) -> None:
+    """oneshot 模式 (thread_id=None): 撞 GraphRecursionError 不能 resume, 直接红面板退。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    from agent_lg.config.settings import get_settings
+    get_settings.cache_clear()
+
+    app = _ExtendingApp(raise_on_calls=[1])  # 第 1 段就撞 (oneshot 无 retry 机会)
+    cfg = RuntimeRecursionConfig(
+        soft_limit=5, extension_grants=3, extension_size=5, hard_ceiling=100
+    )
+    events = [
+        ev async for ev in run_turn(app, "hi", recursion_config=cfg)  # 不传 thread_id
+    ]
+    granted = [ev for ev in events if ev.get("event") == "on_extension_granted"]
+    rl = [ev for ev in events if ev.get("event") == "on_recursion_limit"]
+    assert len(granted) == 0, "oneshot 不应有续杯"
+    assert len(rl) == 1
+    assert rl[0]["data"]["reason"] == "grants_exhausted"
+    # update_state 不能调: 没有 thread_id 也就没有 checkpoint
+    assert app.update_state_calls == []

@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 from io import StringIO
-from typing import Any
 from uuid import uuid4
 
-import pytest
 from rich.console import Console
 
 from agent_lg.cli.slash import dispatch

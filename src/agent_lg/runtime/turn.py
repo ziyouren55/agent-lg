@@ -273,6 +273,19 @@ async def run_turn(
                     yield ev
                 break  # 正常跑完
             except GraphRecursionError:
+                # oneshot 模式无 checkpointer:resume 物理上不可能,直接红面板退。
+                # spec §2.5: oneshot 跑完就退,不参与续杯。
+                if thread_id is None:
+                    synthetic = await _emit_recursion_compensation(
+                        app, config, archive_writer,
+                        thread_id=None,
+                        reason="grants_exhausted",
+                        step=0,
+                        soft_limit=cfg.soft_limit,
+                    )
+                    _sink.write(synthetic)
+                    yield synthetic
+                    break
                 # 取当前 step (checkpoint metadata)
                 current_step = 0
                 if thread_id is not None:
