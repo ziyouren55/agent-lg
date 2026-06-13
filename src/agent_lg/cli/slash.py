@@ -157,7 +157,7 @@ async def _cmd_recursion(repl: "Repl", args: list[str]) -> bool:
 
     if sub == "show":
         repl.console.print(
-            "[bold]recursion config[/bold] (REPL 进程态):\n"
+            "[bold]recursion config[/bold]（REPL 进程态）：\n"
             f"  soft_limit:        {cfg.soft_limit}\n"
             f"  extension_grants:  {cfg.extension_grants}\n"
             f"  extension_size:    {cfg.extension_size}\n"
@@ -169,29 +169,27 @@ async def _cmd_recursion(repl: "Repl", args: list[str]) -> bool:
     if sub == "set":
         if len(args) < 3:
             repl.console.print(
-                "[red]/recursion set 用法:/recursion set <field> <int>[/red]"
+                "[red]/recursion set 用法：/recursion set <field> <int>[/red]"
             )
             return False
         field, raw_value = args[1], args[2]
         valid_fields = {"soft_limit", "extension_grants", "extension_size", "hard_ceiling"}
         if field not in valid_fields:
             repl.console.print(
-                f"[red]未知字段:{field}[/red] (可选:{sorted(valid_fields)})"
+                f"[red]未知字段：{field}[/red]（可选：{sorted(valid_fields)}）"
             )
             return False
         try:
             value = int(raw_value)
         except ValueError:
-            repl.console.print(f"[red]值必须是整数:{raw_value}[/red]")
+            repl.console.print(f"[red]值必须是整数：{raw_value}[/red]")
             return False
         new_cfg = replace(cfg, **{field: value})
         try:
             new_cfg.validate()
         except ConfigError as exc:
-            repl.console.print(f"[red]ConfigError:{exc}[/red]")
+            repl.console.print(f"[red]ConfigError：{exc}[/red]")
             return False
-        # 保留 grants_used(set 不重置)
-        new_cfg.grants_used = cfg.grants_used
         repl.recursion_config = new_cfg
         repl.console.print(f"[green]已更新 {field} = {value}[/green]")
         return False
@@ -199,21 +197,21 @@ async def _cmd_recursion(repl: "Repl", args: list[str]) -> bool:
     if sub == "preset":
         if len(args) < 2:
             repl.console.print(
-                f"[red]/recursion preset 需要名字[/red] (可选:{sorted(PRESETS)})"
+                f"[red]/recursion preset 需要名字[/red]（可选：{sorted(PRESETS)}）"
             )
             return False
         name = args[1]
         if name not in PRESETS:
             repl.console.print(
-                f"[red]未知 preset:{name}[/red] (可选:{sorted(PRESETS)})"
+                f"[red]未知 preset：{name}[/red]（可选：{sorted(PRESETS)}）"
             )
             return False
         repl.recursion_config = RuntimeRecursionConfig(**PRESETS[name])
-        repl.console.print(f"[green]已切换到 preset:{name}[/green]")
+        repl.console.print(f"[green]已切换到 preset：{name}[/green]")
         return False
 
     repl.console.print(
-        f"[red]未知子命令:{sub}[/red] (可选:show | set | preset)"
+        f"[red]未知子命令：{sub}[/red]（可选：show | set | preset）"
     )
     return False
 

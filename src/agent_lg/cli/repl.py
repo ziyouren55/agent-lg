@@ -66,12 +66,11 @@ class Repl:
         self.settings = settings
         self.thread_id = uuid4().hex
         # spec §4.1: REPL 运行时态, /clear 不重置, REPL 重启回 .env
-        from agent_lg.runtime.recursion import RuntimeRecursionConfig
+        from agent_lg.runtime.recursion import PRESETS, RuntimeRecursionConfig
         if settings is not None:
             self.recursion_config = RuntimeRecursionConfig.from_settings(settings)
         else:
             # 测试场景兜底:settings=None 时给 default preset
-            from agent_lg.runtime.recursion import PRESETS
             self.recursion_config = RuntimeRecursionConfig(**PRESETS["default"])
         self._last_interrupt_at = 0.0
         # 启动时建 sink，整个 session 共享（一次启动一个日志文件）

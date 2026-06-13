@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent_lg.cli import oneshot as oneshot_mod
+from agent_lg.errors import ConfigError
 
 
 def _make_fake_settings() -> SimpleNamespace:
@@ -24,7 +25,6 @@ def _make_fake_settings() -> SimpleNamespace:
         react_extension_size=50,
         react_hard_ceiling=500,
     )
-from agent_lg.errors import ConfigError
 
 
 class _FakeRenderer:
