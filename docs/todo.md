@@ -43,6 +43,10 @@
 - [x] **ToolRegistry + wrap_tools**（2026-06-05，feat/tool-registry-and-wrap 分支，6 commits）：B 层 `ToolRegistry` 聚合多个 `ToolSource.load()` + 单 source 失败 warn 跳过；A 层 `wrap_tool` 入口加 `current_token().raise_if_cancelled()` + `asyncio.wait_for(timeout)`，给同步工具留最后取消窗口。oneshot + repl 装配走共享 `assemble_tools`。详见 changelog 2026-06-05 条目
 - [x] **RAG / doc_search**（2026-06-08，feat/rag-doc-search 分支，6 commits）：`agent_lg.rag.{settings,splitter,store,indexer,build}` 内核 + `tools/doc_search.py` + `RagSource` 按需装配（凭证齐 + 索引存在才出现）。两条 build 路径：外部 CLI `python -m agent_lg.rag.build` / REPL 内 `/rag-build` slash。LiteLLM proxy 兼容修法：`encoding_format=float` + 关 token-level 二次切片。详见 changelog 2026-06-08 条目
 
+## Phase 2A.2 —— 递归续杯 + /recursion slash（已完成，归档至 changelog）
+
+- [x] **递归续杯 + /recursion slash**（2026-06-12，feat/recursion-extension 分支）：4 字段策略 `soft_limit/extension_grants/extension_size/hard_ceiling` + `RuntimeRecursionConfig` REPL 进程态 + `/recursion` slash + `while True` 续杯循环 + 黄/红双面板。详见 changelog 2026-06-12 条目
+
 ## Backlog
 
 - [ ] **reflect 节点输入隔离（trace_events 通道）**：当前 reflect 节点把整个主 history 喂给 LLM 走 `with_structured_output`，LLM 偶尔会模仿 history 里的 `task_write` / `read_file` 等真实 tool_call 输出非 ReflectionVerdict 的 tool_call，触发 `OutputParserException` / `parsed=None` 兜底（A1/A2 治标已落地，详见 `mydocs/problems/2026-05-31-reflection-node-fragility.md` 第四节）。根本修法是把 reflect 输入从主 history 切成专用 `trace_events` 结构化摘要通道，让 reflect LLM 看不到主 agent 的 tool_call 形式。**触发条件出现再做**：(1) Layer 2 fallback 频率显著上升（手测/日志验证）；(2) 真要做 critic / judge 类特性需要独立观察通道；(3) Phase 2B subagent 需要跨 agent 共享执行 trace。前置依赖：Logger 选型落地后给 fallback 路径加 warning 让频率可观测

@@ -1,5 +1,26 @@
 # 变更记录
 
+## 2026-06-12 — 递归续杯 + /recursion slash（feat/recursion-extension 分支）
+
+把 ReAct 主循环从单字段 `react_recursion_limit` 改为四字段策略：`soft_limit + extension_grants + extension_size + hard_ceiling`；撞 soft_limit 自动续杯（黄面板，transcript 零写入），grants 用尽或 step+extension_size 超 hard_ceiling 红面板硬退（reason=grants_exhausted | hard_ceiling），走原补偿 Parts 路径。新增 `/recursion show|set|preset` slash，REPL 运行时态（`/clear` 不重置, REPL 重启回 `.env`）。Ctrl+C 优先级 > 续杯。
+
+**涉及文件**：
+- 新建 `src/agent_lg/runtime/recursion.py`（`RuntimeRecursionConfig` + `PRESETS`）
+- `src/agent_lg/config/settings.py`：删 `react_recursion_limit`，加 `react_soft_limit / extension_grants / extension_size / hard_ceiling` 4 字段
+- `src/agent_lg/runtime/turn.py`：`run_turn` 加 `recursion_config` 形参 + `while True` 续杯主循环
+- `src/agent_lg/cli/render.py`：加黄面板 `_render_extension_granted`，红面板 title 区分 reason
+- `src/agent_lg/cli/repl.py`：`Repl.recursion_config` 进程态
+- `src/agent_lg/cli/oneshot.py`：从 settings 构 RuntimeRecursionConfig 透传
+- `src/agent_lg/cli/slash.py`：新增 `/recursion` 命令
+- `tests/`：`test_recursion.py` / `test_turn_extension.py` / `test_slash_recursion.py` / `test_recursion_e2e.py`
+- `.env.example` / `docs/changelog.md`
+
+**迁移指引**：老 `.env` 里 `REACT_RECURSION_LIMIT=N` 改成 `REACT_SOFT_LIMIT=N`（行为更宽容，默认会续 3 次×50 step，共 200 step；要回到老行为设 `REACT_EXTENSION_GRANTS=0`）。
+
+**spec**：`mydocs/specs/2026-06-12-recursion-extension-design.md`
+
+---
+
 ## 2026-06-08 — RAG / doc_search（feat/rag-doc-search，6 个 commit）
 
 **新增**：本地 markdown 文档向量检索工具 `doc_search`，按需装配——配齐凭证 + 跑过
