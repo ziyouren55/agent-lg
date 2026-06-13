@@ -6,8 +6,11 @@ _ExtendingApp 是 fake graph: astream_events 第 N 次调用前抛 GraphRecursio
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from typing import Any
+
+import pytest
 
 from langgraph.errors import GraphRecursionError
 
@@ -318,3 +321,69 @@ async def test_extension_skipped_when_no_thread_id(monkeypatch) -> None:
     assert rl[0]["data"]["reason"] == "grants_exhausted"
     # update_state 不能调: 没有 thread_id 也就没有 checkpoint
     assert app.update_state_calls == []
+
+
+async def test_cancel_during_extension(monkeypatch) -> None:
+    """spec §9.2: 第一次 raise GraphRecursionError 进入续杯,
+    第二次 astream_events 入口 raise CancelledError, while 不能吞它。
+
+    保证 Ctrl+C 优先级 > 续杯: CancelledError 不被 except GraphRecursionError 截。
+    """
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    from agent_lg.config.settings import get_settings
+    get_settings.cache_clear()
+
+    class _CancelOnSecondCall:
+        """第 1 次调用 raise GraphRecursionError, 第 2 次 raise CancelledError。"""
+
+        def __init__(self) -> None:
+            self.call_count = 0
+            self.update_state_calls: list[tuple[Any, Any]] = []
+
+        def astream_events(
+            self,
+            inputs: Any,
+            *,
+            config: dict[str, Any] | None = None,
+            version: str = "v2",
+        ):
+            self.call_count += 1
+            n = self.call_count
+
+            async def gen():
+                if False:
+                    yield  # type: ignore[unreachable]
+                if n == 1:
+                    raise GraphRecursionError("limit reached")
+                # 第二次:模拟 astream_events 入口处被 cancel
+                raise asyncio.CancelledError()
+
+            return gen()
+
+        async def aget_state(self, config: Any) -> Any:
+            class _Snap:
+                values = {"transcript": [UserText(content="hi")]}
+                metadata = {"step": 10}
+
+            return _Snap()
+
+        async def aupdate_state(self, config: Any, values: Any) -> None:
+            self.update_state_calls.append((config, values))
+
+    cfg = RuntimeRecursionConfig(
+        soft_limit=10, extension_grants=2, extension_size=10, hard_ceiling=100
+    )
+    app = _CancelOnSecondCall()
+
+    granted_events: list[dict] = []
+    with pytest.raises(asyncio.CancelledError):
+        async for ev in run_turn(
+            app, "hi", thread_id="t-cancel", recursion_config=cfg
+        ):
+            if ev.get("event") == "on_extension_granted":
+                granted_events.append(ev)
+
+    # 续杯黄面板已发出, 说明第一次 GraphRecursionError 被正常处理
+    assert len(granted_events) == 1
+    # 第二次调用确实发生了(CancelledError 是从 astream_events 抛的)
+    assert app.call_count == 2
