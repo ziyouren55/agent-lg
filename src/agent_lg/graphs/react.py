@@ -63,13 +63,21 @@ from agent_lg.transcript import (
 
 
 def _route_compact(
-    state: ReactState, *, enabled: bool, trigger_chars: int
+    state: ReactState, *, enabled: bool, threshold_tokens: int
 ) -> str:
-    """transcript 字数超阈值 → compact 节点，否则直接 call_llm。"""
+    """token-based 触发判定 → compact 节点,否则直接 call_llm。
+
+    last_input_tokens > 0 时优先用真实 token; 缺失走 chars/4 降级
+    (实现细节在 should_compact)。state 不带 last_input_tokens key 时
+    .get 默认 0,等同首轮降级路径。
+    """
     if not enabled:
         return "call_llm"
-    transcript = state.get("transcript", [])
-    if should_compact(transcript, trigger_chars=trigger_chars):
+    if should_compact(
+        last_input_tokens=state.get("last_input_tokens", 0),
+        transcript=state.get("transcript", []),
+        threshold_tokens=threshold_tokens,
+    ):
         return "compact"
     return "call_llm"
 
@@ -242,8 +250,15 @@ def _make_call_llm(
         new_parts.extend(parts_from_ai_message(reply))
         if not reply.tool_calls:
             new_parts.append(TurnEnd(reason="normal"))
+        # 提取真实 input_tokens (跨 provider 统一在 LangChain AIMessage 上)。
+        # provider 不返 usage / 异常 / 字段缺失 → 降到 0,由 should_compact 走 chars/4。
+        usage = reply.usage_metadata or {}
+        raw = usage.get("input_tokens")
+        last_input_tokens = int(raw) if isinstance(raw, int) and raw > 0 else 0
+
         result: dict[str, Any] = {
             "transcript": new_parts,
+            "last_input_tokens": last_input_tokens,
         }
         if stats.changed:
             result["prune_events"] = [stats]
@@ -356,7 +371,7 @@ def build_react_graph(
         lambda s: _route_compact(
             s,
             enabled=settings.compact_enabled,
-            trigger_chars=settings.compact_trigger_chars,
+            threshold_tokens=settings.compact_threshold_tokens(),
         ),
         {"compact": "compact", "call_llm": "call_llm"},
     )
@@ -373,7 +388,7 @@ def build_react_graph(
         lambda s: _route_compact(
             s,
             enabled=settings.compact_enabled,
-            trigger_chars=settings.compact_trigger_chars,
+            threshold_tokens=settings.compact_threshold_tokens(),
         ),
         {"compact": "compact", "call_llm": "call_llm"},
     )

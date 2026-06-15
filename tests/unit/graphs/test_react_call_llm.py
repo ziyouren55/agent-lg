@@ -334,3 +334,47 @@ async def test_call_llm_mixed_text_and_tool_calls_reply() -> None:
     assert isinstance(parts[3], ToolCall)
     assert parts[3].tool_call_id == "c2"
     assert not any(isinstance(p, TurnEnd) for p in parts)
+
+
+@pytest.mark.asyncio
+async def test_call_llm_writes_last_input_tokens_from_usage_metadata() -> None:
+    """LLM 回 usage_metadata 里的 input_tokens 写到 state。"""
+    reply = AIMessage(
+        content="ok",
+        usage_metadata={
+            "input_tokens": 1234,
+            "output_tokens": 56,
+            "total_tokens": 1290,
+        },
+    )
+    client = _FakeClient(reply=reply)
+    node = _make_call_llm(client, "sys", [])
+    result = await node(_base_state())
+    assert result["last_input_tokens"] == 1234
+
+
+@pytest.mark.asyncio
+async def test_call_llm_writes_zero_when_usage_metadata_missing() -> None:
+    """usage_metadata=None → last_input_tokens=0 (降级路径前置条件)。"""
+    reply = AIMessage(content="ok")
+    client = _FakeClient(reply=reply)
+    node = _make_call_llm(client, "sys", [])
+    result = await node(_base_state())
+    assert result["last_input_tokens"] == 0
+
+
+@pytest.mark.asyncio
+async def test_call_llm_writes_zero_when_input_tokens_invalid() -> None:
+    """usage_metadata.input_tokens 不是正整数 → 0 (防御异常 provider 输出)。
+
+    用 model_construct 绕开 pydantic 校验直接塞 None,模拟 provider 端
+    返回畸形 usage 的情形（直接 AIMessage(...) 会被 pydantic 拒掉）。
+    """
+    reply = AIMessage.model_construct(
+        content="ok",
+        usage_metadata={"input_tokens": None, "output_tokens": 0, "total_tokens": 0},  # type: ignore[typeddict-item]
+    )
+    client = _FakeClient(reply=reply)
+    node = _make_call_llm(client, "sys", [])
+    result = await node(_base_state())
+    assert result["last_input_tokens"] == 0
