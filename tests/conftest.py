@@ -10,15 +10,17 @@ from collections.abc import Generator
 
 import pytest
 
-from agent_lg.config.settings import get_settings
+from agent_lg.config.settings import _emit_unknown_model_warning_once, get_settings
 
 
 @pytest.fixture(autouse=True)
 def _clean_settings_cache() -> Generator[None, None, None]:
-    """每个测试前后清 get_settings 缓存，避免跨测试污染。"""
+    """每个测试前后清 get_settings 与 warning 缓存，避免跨测试污染。"""
     get_settings.cache_clear()
+    _emit_unknown_model_warning_once.cache_clear()
     yield
     get_settings.cache_clear()
+    _emit_unknown_model_warning_once.cache_clear()
 
 
 @pytest.fixture(autouse=True)
