@@ -34,7 +34,7 @@ async def test_compact_node_returns_append_parts_and_event() -> None:
     fake = FakeMessagesListChatModel(responses=[AIMessage(content="## 目标\n继续")])
     settings = _make_settings(
         compact_enabled=True,
-        compact_trigger_chars=200,
+        compact_buffer_tokens=20_000,
         compact_preserve_recent_chars=100,
         compact_summary_max_chars=4000,
     )
@@ -67,7 +67,7 @@ async def test_compact_node_failure_returns_event_only() -> None:
             raise RuntimeError("LLM down")
 
     settings = _make_settings(
-        compact_trigger_chars=200,
+        compact_buffer_tokens=20_000,
         compact_preserve_recent_chars=100,
     )
     client = DefaultLLMClient(BoomLLM(), provider=resolve_client_protocol(settings))  # type: ignore[arg-type]

@@ -94,7 +94,7 @@ def _make_test_settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     return Settings(  # type: ignore[call-arg]
         compact_enabled=True,
-        compact_trigger_chars=2_000,
+        compact_buffer_tokens=20_000,
         compact_preserve_recent_chars=800,
         compact_summary_max_chars=4_000,
     )

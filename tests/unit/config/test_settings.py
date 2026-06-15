@@ -106,43 +106,6 @@ def test_settings_recursion_limit_overridable_via_env(
     assert s.react_soft_limit == 200
 
 
-def test_compact_defaults(
-    clean_llm_env: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _set_anthropic_direct(monkeypatch)
-    s = Settings(_env_file=None)  # type: ignore[call-arg]
-
-    assert s.compact_enabled is True
-    assert s.compact_trigger_chars == 60_000
-    assert s.compact_preserve_recent_chars == 32_000
-    assert s.compact_summary_max_chars == 4_000
-
-
-def test_compact_preserve_must_be_less_than_trigger(
-    clean_llm_env: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _set_anthropic_direct(monkeypatch)
-    with pytest.raises(ValidationError):
-        Settings(  # type: ignore[call-arg]
-            _env_file=None,
-            compact_trigger_chars=10_000,
-            compact_preserve_recent_chars=10_000,
-        )
-
-
-def test_compact_trigger_chars_overridable_via_env(
-    clean_llm_env: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _set_anthropic_direct(monkeypatch)
-    monkeypatch.setenv("COMPACT_TRIGGER_CHARS", "100000")
-    s = Settings(_env_file=None)  # type: ignore[call-arg]
-
-    assert s.compact_trigger_chars == 100_000
-
-
 def test_compact_enabled_overridable_via_env(
     clean_llm_env: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -152,16 +115,6 @@ def test_compact_enabled_overridable_via_env(
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
     assert s.compact_enabled is False
-
-
-def test_compact_trigger_below_preserve_default_via_env_raises(
-    clean_llm_env: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _set_anthropic_direct(monkeypatch)
-    monkeypatch.setenv("COMPACT_TRIGGER_CHARS", "10000")
-    with pytest.raises(ValidationError):
-        Settings(_env_file=None)  # type: ignore[call-arg]
 
 
 def test_llm_api_provider_default_is_litellm(
@@ -310,3 +263,82 @@ def test_model_context_window_must_be_positive(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("MODEL_CONTEXT_WINDOW", "0")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_compact_defaults_after_refactor(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """删 compact_trigger_chars 后,默认仍然 enabled,buffer=20K,preserve/summary 不变。"""
+    _set_anthropic_direct(monkeypatch)
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert s.compact_enabled is True
+    assert s.compact_buffer_tokens == 20_000
+    assert s.compact_preserve_recent_chars == 32_000
+    assert s.compact_summary_max_chars == 4_000
+    assert not hasattr(s, "compact_trigger_chars")  # 字段已删
+
+
+def test_compact_buffer_tokens_overridable_via_env(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_anthropic_direct(monkeypatch)
+    monkeypatch.setenv("COMPACT_BUFFER_TOKENS", "13000")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+
+    assert s.compact_buffer_tokens == 13_000
+
+
+def test_compact_buffer_tokens_zero_allowed(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """gt=-1 即 >= 0,允许 0 (退化为 effective_window 全用作触发线)。"""
+    _set_anthropic_direct(monkeypatch)
+    monkeypatch.setenv("COMPACT_BUFFER_TOKENS", "0")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.compact_buffer_tokens == 0
+
+
+def test_compact_buffer_tokens_negative_rejected(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_anthropic_direct(monkeypatch)
+    monkeypatch.setenv("COMPACT_BUFFER_TOKENS", "-1")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_compact_threshold_tokens_default(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """默认 model_id 命中 model_specs (gpt-4o-mini → 128K) → threshold = 108_000。"""
+    _set_anthropic_direct(monkeypatch)
+    monkeypatch.setenv("LLM_MODEL_ID", "gpt-4o-mini")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.compact_threshold_tokens() == 108_000
+
+
+def test_compact_threshold_tokens_with_window_override(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set_anthropic_direct(monkeypatch)
+    monkeypatch.setenv("MODEL_CONTEXT_WINDOW", "200000")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.compact_threshold_tokens() == 180_000
+
+
+def test_compact_threshold_tokens_negative_for_small_window(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """16K 窗口 - 20K buffer = -4_000 (合理,小窗口本应频繁触发)。"""
+    _set_anthropic_direct(monkeypatch)
+    monkeypatch.setenv("MODEL_CONTEXT_WINDOW", "16000")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.compact_threshold_tokens() == -4_000

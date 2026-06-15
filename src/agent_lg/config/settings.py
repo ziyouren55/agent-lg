@@ -64,7 +64,13 @@ class Settings(BaseSettings):
     log_max_files: int = Field(default=20, alias="LOG_MAX_FILES")
 
     compact_enabled: bool = Field(default=True, alias="COMPACT_ENABLED")
-    compact_trigger_chars: int = Field(default=60_000, alias="COMPACT_TRIGGER_CHARS")
+    compact_buffer_tokens: int = Field(
+        default=20_000, alias="COMPACT_BUFFER_TOKENS", gt=-1,
+        description=(
+            "压缩触发线 = effective_context_window() - compact_buffer_tokens。"
+            "对齐 OpenCode COMPACTION_BUFFER=20_000。允许 0,禁止负数。"
+        ),
+    )
     compact_preserve_recent_chars: int = Field(
         default=32_000, alias="COMPACT_PRESERVE_RECENT_CHARS"
     )
@@ -96,15 +102,6 @@ class Settings(BaseSettings):
             "未设则查 model_specs registry, 再 fallback 128K + warning。"
         ),
     )
-
-    @model_validator(mode="after")
-    def _check_compact_thresholds(self) -> Settings:
-        if self.compact_preserve_recent_chars >= self.compact_trigger_chars:
-            raise ValueError(
-                "compact_preserve_recent_chars 必须严格小于 compact_trigger_chars，"
-                "否则压缩后仍超阈值会反复触发"
-            )
-        return self
 
     @model_validator(mode="after")
     def _check_api_provider_model_provider_consistency(self) -> Settings:
@@ -158,6 +155,14 @@ class Settings(BaseSettings):
             return spec.context_window
         _emit_unknown_model_warning_once(self.llm_model_id)
         return _DEFAULT_CONTEXT_WINDOW
+
+    def compact_threshold_tokens(self) -> int:
+        """触发线(tokens) = 上下文窗口 - buffer。
+
+        16K 窗口 + 20K buffer → -4K (每次都触发,合理:小窗口本就该频繁压缩)。
+        128K 窗口 + 20K → 108K。200K + 20K → 180K。
+        """
+        return self.effective_context_window() - self.compact_buffer_tokens
 
 
 _DEFAULT_CONTEXT_WINDOW = 128_000
