@@ -295,7 +295,7 @@ def test_compact_buffer_tokens_zero_allowed(
     clean_llm_env: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """gt=-1 即 >= 0,允许 0 (退化为 effective_window 全用作触发线)。"""
+    """允许 0 (退化为 effective_window 全用作触发线)。"""
     _set_anthropic_direct(monkeypatch)
     monkeypatch.setenv("COMPACT_BUFFER_TOKENS", "0")
     s = Settings(_env_file=None)  # type: ignore[call-arg]

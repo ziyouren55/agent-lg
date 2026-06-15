@@ -65,7 +65,7 @@ class Settings(BaseSettings):
 
     compact_enabled: bool = Field(default=True, alias="COMPACT_ENABLED")
     compact_buffer_tokens: int = Field(
-        default=20_000, alias="COMPACT_BUFFER_TOKENS", gt=-1,
+        default=20_000, alias="COMPACT_BUFFER_TOKENS", ge=0,
         description=(
             "压缩触发线 = effective_context_window() - compact_buffer_tokens。"
             "对齐 OpenCode COMPACTION_BUFFER=20_000。允许 0,禁止负数。"
