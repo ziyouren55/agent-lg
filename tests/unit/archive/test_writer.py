@@ -19,7 +19,7 @@ from agent_lg.archive.index import IndexStore
 from agent_lg.archive.writer import ArchiveWriter, NullWriter
 from agent_lg.transcript import (
     AssistantText,
-    StepFinish,
+    TurnEnd,
     StepStart,
     ToolCall,
     ToolResult,
@@ -55,7 +55,7 @@ def test_append_diff_writes_all_parts_first_time(tmp_path: Path) -> None:
     parts = [
         UserText(content="q"),
         AssistantText(content="a"),
-        StepFinish(reason="normal"),
+        TurnEnd(reason="normal"),
     ]
     w.append_diff(parts)
 
@@ -102,14 +102,14 @@ def test_append_diff_only_writes_new_parts(tmp_path: Path) -> None:
 
 
 def test_append_diff_handles_step_markers(tmp_path: Path) -> None:
-    """StepStart / StepFinish 也算 Part，照样归档。"""
+    """StepStart / TurnEnd 也算 Part，照样归档。"""
     w = ArchiveWriter(thread_id="t1", archive_dir=tmp_path)
     w.ensure_session(initial_user_input="q")
     parts = [
         UserText(content="q"),
         StepStart(),
         AssistantText(content="a"),
-        StepFinish(reason="normal"),
+        TurnEnd(reason="normal"),
     ]
     w.append_diff(parts)
 

@@ -27,10 +27,10 @@ from .parts import (
     Cancelled,
     Compaction,
     Part,
-    StepFinish,
     StepStart,
     ToolCall,
     ToolResult,
+    TurnEnd,
     UserText,
 )
 
@@ -63,9 +63,9 @@ class Transcript:
         """造一个 LangGraph reducer 能消费的状态增量字典。
 
         用法:
-            return Transcript.delta(Cancelled(...), StepFinish(...))
+            return Transcript.delta(Cancelled(...), TurnEnd(...))
         等价于:
-            return {"transcript": [Cancelled(...), StepFinish(...)]}
+            return {"transcript": [Cancelled(...), TurnEnd(...)]}
         """
         return {"transcript": list(parts)}
 
@@ -137,7 +137,7 @@ class Transcript:
 
         分组规则:
           - 扫到 AssistantText 时往后看,连续的 ToolCall 都属于同一个 AIMessage
-          - 遇到 UserText / ToolResult / StepFinish 关闭分组
+          - 遇到 UserText / ToolResult / TurnEnd 关闭分组
           - StepStart 透明（出现在中间不打断分组）
           - 仅 ToolCall（前面无 AssistantText）合成 AIMessage(content="", tool_calls=...)
         """
@@ -160,7 +160,7 @@ class Transcript:
                 ))
                 i += 1
                 continue
-            if isinstance(part, (StepStart, StepFinish)):
+            if isinstance(part, (StepStart, TurnEnd)):
                 i += 1
                 continue
             if isinstance(part, AssistantText):

@@ -51,11 +51,11 @@ from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
 from agent_lg.transcript import (
     AssistantText,
     Part,
-    StepFinish,
     StepStart,
     ToolCall,
     ToolResult,
     Transcript,
+    TurnEnd,
     UserText,
     part_from_tool_message,
     parts_from_ai_message,
@@ -78,7 +78,7 @@ def route_after_agent(state: ReactState) -> str:
     """三选一路由：tools / reflect / END。
 
     判断顺序：
-    1. transcript 末尾（跳过 StepStart/StepFinish）是 ToolCall → tools
+    1. transcript 末尾（跳过 StepStart/TurnEnd）是 ToolCall → tools
     2. policy.should_reflect 命中规则 → reflect
     3. 否则 → END
 
@@ -92,7 +92,7 @@ def route_after_agent(state: ReactState) -> str:
     """
     transcript = state["transcript"]
     for part in reversed(transcript):
-        if isinstance(part, (StepStart, StepFinish)):
+        if isinstance(part, (StepStart, TurnEnd)):
             continue
         if isinstance(part, ToolCall):
             return "tools"
@@ -153,16 +153,16 @@ CallLLMNode = Callable[[ReactState], Awaitable[dict[str, Any]]]
 def _transcript_tail_is_final_answer(transcript: list[Part]) -> bool:
     """transcript 末尾是否是"无后续 ToolCall 的 AssistantText"形态。
 
-    定义：从尾部倒着扫，跳过 StepStart/StepFinish；若第一个非跳过 Part 是
+    定义：从尾部倒着扫，跳过 StepStart/TurnEnd；若第一个非跳过 Part 是
     AssistantText，且该 AssistantText 与上一个分组边界（UserText / ToolResult /
     列表起点）之间没有 ToolCall，则视为 final answer 形态。
 
-    存在 ToolCall（无论在 AssistantText 之前还是之后没有 StepFinish 关闭分组）
+    存在 ToolCall（无论在 AssistantText 之前还是之后没有 TurnEnd 关闭分组）
     都说明这条 step 还没"完结成纯文本回答"，路由层会让它走 tools；不属于 bug。
     """
-    # 从尾部跳过 StepStart / StepFinish
+    # 从尾部跳过 StepStart / TurnEnd
     i = len(transcript) - 1
-    while i >= 0 and isinstance(transcript[i], (StepStart, StepFinish)):
+    while i >= 0 and isinstance(transcript[i], (StepStart, TurnEnd)):
         i -= 1
     if i < 0:
         return False
@@ -177,10 +177,10 @@ def _transcript_tail_is_final_answer(transcript: list[Part]) -> bool:
             return True
         if isinstance(p, ToolCall):
             # ToolCall 在 AssistantText 之前 → 这是 mixed reply（thinking + tool_calls）
-            # 但当前 step 还在执行（无 StepFinish 已被跳过），不算 final
+            # 但当前 step 还在执行（无 TurnEnd 已被跳过），不算 final
             return False
         j -= 1
-    # 走到列表头都没碰到边界 → AssistantText 之前只有 StepStart/StepFinish
+    # 走到列表头都没碰到边界 → AssistantText 之前只有 StepStart/TurnEnd
     return True
 
 
@@ -238,10 +238,10 @@ def _make_call_llm(
             tools=tools,
         )
         # 把 reply 拆成 AssistantText? + ToolCall*；
-        # 没 tool_calls 表示这一 step 完结，再补一条 StepFinish。
+        # 没 tool_calls 表示这一 step 完结，再补一条 TurnEnd。
         new_parts.extend(parts_from_ai_message(reply))
         if not reply.tool_calls:
-            new_parts.append(StepFinish(reason="normal"))
+            new_parts.append(TurnEnd(reason="normal"))
         result: dict[str, Any] = {
             "transcript": new_parts,
         }

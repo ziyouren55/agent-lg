@@ -15,7 +15,7 @@
 (那样 checkpoint 还完全空,compensation 写回的全是补偿 Part,跨轮断言
 没有"前文"可言)。改为:推到第一个 call_llm 节点 chain_end 后再 close,
 此时 UserText 已经进了 checkpoint,补偿 append 上去,反序列化能拿到
-[UserText, ..., Cancelled, StepFinish] 的真实跨轮形状。
+[UserText, ..., Cancelled, TurnEnd] 的真实跨轮形状。
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ from agent_lg.runtime.turn import run_turn
 from agent_lg.transcript import (
     Cancelled,
     INTERRUPTED_MARKER,
-    StepFinish,
+    TurnEnd,
     ToolCall,
     ToolResult,
     Transcript,
@@ -67,7 +67,7 @@ def _make_app(
 async def _drain_until_call_llm_done(gen: Any) -> None:
     """推到第一个 call_llm 节点 chain_end 事件后退出。
 
-    此时 UserText 已经在 checkpoint 里,但 LLM 输出的 AssistantText / StepFinish
+    此时 UserText 已经在 checkpoint 里,但 LLM 输出的 AssistantText / TurnEnd
     还没 commit——一个稳定的"中途取消"切面。
     """
     async for ev in gen:
@@ -82,7 +82,7 @@ async def _drain_until_call_llm_done(gen: Any) -> None:
 async def test_generator_close_triggers_compensation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """gen.aclose() 模拟 ^C → 补偿 Cancelled + StepFinish 写进 checkpoint。"""
+    """gen.aclose() 模拟 ^C → 补偿 Cancelled + TurnEnd 写进 checkpoint。"""
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     monkeypatch.setenv("AGENT_LG_ARCHIVE_ENABLED", "true")
     monkeypatch.setenv("AGENT_LG_ARCHIVE_DIR", str(tmp_path))
@@ -101,16 +101,16 @@ async def test_generator_close_triggers_compensation(
     types = [type(p).__name__ for p in transcript]
     assert "UserText" in types, f"transcript 缺 UserText: {types}"
     assert "Cancelled" in types, f"transcript 缺 Cancelled: {types}"
-    assert "StepFinish" in types, f"transcript 缺 StepFinish: {types}"
+    assert "TurnEnd" in types, f"transcript 缺 TurnEnd: {types}"
 
     cancelled = next(p for p in transcript if isinstance(p, Cancelled))
     assert cancelled.reason == "user_interrupt"
 
-    # 末尾的 StepFinish 必须是补偿写进去的 reason='cancelled'
+    # 末尾的 TurnEnd 必须是补偿写进去的 reason='cancelled'
     sf_cancelled = [
-        p for p in transcript if isinstance(p, StepFinish) and p.reason == "cancelled"
+        p for p in transcript if isinstance(p, TurnEnd) and p.reason == "cancelled"
     ]
-    assert sf_cancelled, f"缺 reason=cancelled 的 StepFinish: {types}"
+    assert sf_cancelled, f"缺 reason=cancelled 的 TurnEnd: {types}"
 
 
 @pytest.mark.asyncio
@@ -135,8 +135,8 @@ async def test_compensation_synced_to_archive(
     types = [type(p).__name__ for p in parts]
     assert "Cancelled" in types, f"archive 缺 Cancelled: {types}"
     assert any(
-        isinstance(p, StepFinish) and p.reason == "cancelled" for p in parts
-    ), f"archive 缺 reason=cancelled 的 StepFinish: {types}"
+        isinstance(p, TurnEnd) and p.reason == "cancelled" for p in parts
+    ), f"archive 缺 reason=cancelled 的 TurnEnd: {types}"
 
 
 @pytest.mark.asyncio

@@ -18,7 +18,7 @@ from typing import Any, Awaitable, Callable
 from agent_lg.graphs.reflection import policy
 from agent_lg.graphs.reflection.schema import ReflectionEvent, ReflectionVerdict
 from agent_lg.llm.client import LLMClient
-from agent_lg.transcript import AssistantText, StepFinish, Transcript
+from agent_lg.transcript import AssistantText, Transcript, TurnEnd
 
 ReflectNode = Callable[[dict], Awaitable[dict[str, Any]]]
 
@@ -81,12 +81,12 @@ def make_reflect_node(client: LLMClient) -> ReflectNode:
 
         if verdict.suggested_action == "force_finish":
             content = verdict.hint_message or "[reflection: 强制收尾]"
-            # transcript-only：写 AssistantText + StepFinish 表达"reflect 综合现有
+            # transcript-only：写 AssistantText + TurnEnd 表达"reflect 综合现有
             # 信息合成的 final 答案、当前 step 正常完结"。reason 用 "normal"，
             # 不是 interrupted / recursion_limit（那两类是 runtime 兜底场景）。
             update["transcript"] = [
                 AssistantText(content=content),
-                StepFinish(reason="normal"),
+                TurnEnd(reason="normal"),
             ]
         # continue：不动 transcript，下一轮 LLM 重新决策。
         # inject_hint 已在 schema 层移除——历史 LLM 输出会被 pydantic 拒，

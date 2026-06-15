@@ -32,7 +32,7 @@ def _collect_following_tool_calls(
 ) -> tuple[list[ToolCall], int]:
     """从 start 起收集连续的 ToolCall（StepStart 透明跳过）。
 
-    遇到 UserText / ToolResult / StepFinish / AssistantText 停下。
+    遇到 UserText / ToolResult / TurnEnd / AssistantText 停下。
 
     返回 (tool_calls, advance);advance 是消耗的位置数（含被跳过的 StepStart）。
     若分组里没收到任何 ToolCall,advance=0（让外层 i 不动,StepStart 留给下次

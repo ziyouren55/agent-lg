@@ -253,13 +253,13 @@ async def test_run_turn_catches_recursion_error_and_writes_state(monkeypatch) ->
     """GraphRecursionError 被接住、友好 AssistantText 写回 transcript、合成事件 yield。
 
     Step 8.3 起：state 不再有 messages 字段，update_state 只写 transcript。
-    无孤儿 transcript：compensation 仅 AssistantText + StepFinish。
+    无孤儿 transcript：compensation 仅 AssistantText + TurnEnd。
     """
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     from agent_lg.config.settings import get_settings
     get_settings.cache_clear()
 
-    from agent_lg.transcript import AssistantText, StepFinish, UserText
+    from agent_lg.transcript import AssistantText, TurnEnd, UserText
 
     app = _RecursionApp(transcript=[UserText(content="hi")])
     events = [ev async for ev in run_turn(app, "hi", thread_id="t1")]  # type: ignore[arg-type]
@@ -278,11 +278,11 @@ async def test_run_turn_catches_recursion_error_and_writes_state(monkeypatch) ->
 
     assert "transcript" in values
     parts = values["transcript"]
-    # 无孤儿：仅 AssistantText + StepFinish
+    # 无孤儿：仅 AssistantText + TurnEnd
     assert len(parts) == 2
     assert isinstance(parts[0], AssistantText)
     assert "最大推理步数" in parts[0].content
-    assert isinstance(parts[1], StepFinish)
+    assert isinstance(parts[1], TurnEnd)
     assert parts[1].reason == "recursion_limit"
 
 
@@ -294,7 +294,7 @@ async def test_run_turn_recursion_compensates_single_orphan(monkeypatch) -> None
 
     from agent_lg.transcript import (
         AssistantText,
-        StepFinish,
+        TurnEnd,
         ToolCall,
         ToolResult,
         UserText,
@@ -312,7 +312,7 @@ async def test_run_turn_recursion_compensates_single_orphan(monkeypatch) -> None
     _, values = app.update_state_called_with
     assert "transcript" in values
     parts = values["transcript"]
-    # 1 ToolResult + 1 AssistantText + 1 StepFinish
+    # 1 ToolResult + 1 AssistantText + 1 TurnEnd
     assert len(parts) == 3
     assert isinstance(parts[0], ToolResult)
     assert parts[0].tool_call_id == "call_1"
@@ -320,7 +320,7 @@ async def test_run_turn_recursion_compensates_single_orphan(monkeypatch) -> None
     assert parts[0].status == "error"
     assert parts[0].content == "[工具调用未执行：本轮被中止]"
     assert isinstance(parts[1], AssistantText)
-    assert isinstance(parts[2], StepFinish)
+    assert isinstance(parts[2], TurnEnd)
     assert parts[2].reason == "recursion_limit"
 
 
@@ -332,7 +332,7 @@ async def test_run_turn_recursion_compensates_multiple_orphans(monkeypatch) -> N
 
     from agent_lg.transcript import (
         AssistantText,
-        StepFinish,
+        TurnEnd,
         ToolCall,
         ToolResult,
         UserText,
@@ -350,14 +350,14 @@ async def test_run_turn_recursion_compensates_multiple_orphans(monkeypatch) -> N
     assert app.update_state_called_with is not None
     _, values = app.update_state_called_with
     parts = values["transcript"]
-    # 3 ToolResult + 1 AssistantText + 1 StepFinish
+    # 3 ToolResult + 1 AssistantText + 1 TurnEnd
     assert len(parts) == 5
     for i, expected_id in enumerate(["call_1", "call_2", "call_3"]):
         assert isinstance(parts[i], ToolResult)
         assert parts[i].tool_call_id == expected_id
         assert parts[i].status == "error"
     assert isinstance(parts[3], AssistantText)
-    assert isinstance(parts[4], StepFinish)
+    assert isinstance(parts[4], TurnEnd)
     assert parts[4].reason == "recursion_limit"
 
 
@@ -369,7 +369,7 @@ async def test_run_turn_recursion_compensation_skips_paired_tool_calls(monkeypat
 
     from agent_lg.transcript import (
         AssistantText,
-        StepFinish,
+        TurnEnd,
         ToolCall,
         ToolResult,
         UserText,
@@ -393,7 +393,7 @@ async def test_run_turn_recursion_compensation_skips_paired_tool_calls(monkeypat
     assert parts[0].tool_call_id == "call_2"
     assert parts[0].status == "error"
     assert isinstance(parts[1], AssistantText)
-    assert isinstance(parts[2], StepFinish)
+    assert isinstance(parts[2], TurnEnd)
 
 
 async def test_run_turn_recursion_no_thread_id_skips_state_write(monkeypatch) -> None:

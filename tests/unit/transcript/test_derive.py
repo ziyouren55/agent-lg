@@ -14,7 +14,7 @@ from agent_lg.transcript import (
     AssistantText,
     Cancelled,
     Compaction,
-    StepFinish,
+    TurnEnd,
     StepStart,
     ToolCall,
     ToolResult,
@@ -122,7 +122,7 @@ class TestPartsToMessages:
     def test_step_start_finish_not_emitted(self) -> None:
         out = Transcript.from_parts([
             StepStart(),
-            StepFinish(),
+            TurnEnd(),
         ]).to_messages()
         assert out == []
 
@@ -155,12 +155,12 @@ class TestPartsToMessages:
         assert ai.content == "thinking"
         assert len(ai.tool_calls) == 1
 
-    def test_step_finish_closes_group(self) -> None:
-        """AssistantText + ToolCall + StepFinish + ToolCall → 两个 AIMessage"""
+    def test_turn_end_closes_group(self) -> None:
+        """AssistantText + ToolCall + TurnEnd + ToolCall → 两个 AIMessage"""
         out = Transcript.from_parts([
             AssistantText(content="step1"),
             ToolCall(tool_call_id="1", tool_name="read_file", args={}),
-            StepFinish(),
+            TurnEnd(),
             ToolCall(tool_call_id="2", tool_name="write_file", args={}),
         ]).to_messages()
         assert len(out) == 2
@@ -221,7 +221,7 @@ class TestDeriveForLLM:
             AssistantText(content="let me check"),
             ToolCall(tool_call_id="1", tool_name="read_file", args={"path": "a"}),
             ToolResult(tool_call_id="1", tool_name="read_file", content="data", status="ok"),
-            StepFinish(),
+            TurnEnd(),
             AssistantText(content="done"),
         ]
         out = Transcript.from_parts(transcript).derive_for_llm()
@@ -265,7 +265,7 @@ class TestDeriveForLLM:
             UserText(content="q"),
             AssistantText(content="trying"),
             ToolCall(tool_call_id="orphan", tool_name="read_file", args={}),
-            StepFinish(reason="interrupted"),
+            TurnEnd(reason="interrupted"),
         ]
         out = Transcript.from_parts(transcript).derive_for_llm()
         # 纯投影：Human → AI(content + tool_calls=[orphan])
@@ -288,7 +288,7 @@ def test_derive_for_reflect_equals_derive_for_llm() -> None:
         AssistantText(content="let me check"),
         ToolCall(tool_call_id="1", tool_name="read_file", args={}),
         ToolResult(tool_call_id="1", tool_name="read_file", content="data", status="ok"),
-        StepFinish(),
+        TurnEnd(),
     ]
     a = Transcript.from_parts(transcript).derive_for_llm()
     b = Transcript.from_parts(transcript).derive_for_reflect()
@@ -364,7 +364,7 @@ def test_cancelled_part_translates_to_interrupted_ai_message() -> None:
     transcript = [
         UserText(content="帮我看看baidu网址"),
         Cancelled(reason="user_interrupt"),
-        StepFinish(reason="cancelled"),
+        TurnEnd(reason="cancelled"),
         UserText(content="帮我看看bing网址"),
     ]
     msgs = Transcript.from_parts(transcript).derive_for_llm()

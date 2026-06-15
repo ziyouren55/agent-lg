@@ -17,11 +17,11 @@ from agent_lg.transcript import (
     Cancelled,
     Compaction,
     Part,
-    StepFinish,
     StepStart,
     ToolCall,
     ToolResult,
     Transcript,
+    TurnEnd,
     UserText,
 )
 
@@ -36,7 +36,7 @@ _PartUnion = Annotated[
     | ToolCall
     | ToolResult
     | StepStart
-    | StepFinish
+    | TurnEnd
     | Compaction
     | Cancelled,
     Field(discriminator="type"),

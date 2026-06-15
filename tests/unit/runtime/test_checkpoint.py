@@ -16,7 +16,7 @@ from agent_lg.transcript.parts import (
     AssistantText,
     Cancelled,
     Compaction,
-    StepFinish,
+    TurnEnd,
     StepStart,
     ToolCall,
     ToolResult,
@@ -37,7 +37,7 @@ def test_all_part_types_are_in_msgpack_allowlist() -> None:
         ToolCall,
         ToolResult,
         StepStart,
-        StepFinish,
+        TurnEnd,
         Compaction,
         Cancelled,
     }

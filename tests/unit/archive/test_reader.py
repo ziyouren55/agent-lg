@@ -18,7 +18,7 @@ from agent_lg.archive.reader import list_sessions, load_session
 from agent_lg.archive.writer import ArchiveWriter
 from agent_lg.transcript import (
     AssistantText,
-    StepFinish,
+    TurnEnd,
     StepStart,
     ToolCall,
     ToolResult,
@@ -39,7 +39,7 @@ def test_load_session_round_trip_all_part_types(tmp_path: Path) -> None:
         AssistantText(content="a", metadata={"k": "v"}),
         ToolCall(tool_call_id="c1", tool_name="grep", args={"q": "x"}),
         ToolResult(tool_call_id="c1", tool_name="grep", content="r", status="ok"),
-        StepFinish(reason="normal"),
+        TurnEnd(reason="normal"),
     ]
     _populate(tmp_path, "t1", parts, user_input="q")
 

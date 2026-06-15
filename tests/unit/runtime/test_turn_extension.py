@@ -18,7 +18,7 @@ from agent_lg.runtime import run_turn
 from agent_lg.runtime.recursion import RuntimeRecursionConfig
 from agent_lg.transcript import (
     AssistantText,
-    StepFinish,
+    TurnEnd,
     ToolCall,
     ToolResult,
     UserText,
@@ -127,7 +127,7 @@ async def test_extension_grants_one_then_succeeds(monkeypatch) -> None:
 
 async def test_extension_grants_exhausted_writes_compensation(monkeypatch) -> None:
     """grants=1, 第一次 raise→续, 第二次 raise→红面板 reason=grants_exhausted。
-    断言: 1 黄 1 红, 补偿 Parts 写入(AssistantText + StepFinish)。
+    断言: 1 黄 1 红, 补偿 Parts 写入(AssistantText + TurnEnd)。
     """
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     from agent_lg.config.settings import get_settings
@@ -154,10 +154,10 @@ async def test_extension_grants_exhausted_writes_compensation(monkeypatch) -> No
     assert len(app.update_state_calls) == 1
     _, values = app.update_state_calls[0]
     parts = values["transcript"]
-    # 无孤儿: AssistantText + StepFinish
+    # 无孤儿: AssistantText + TurnEnd
     assert len(parts) == 2
     assert isinstance(parts[0], AssistantText)
-    assert isinstance(parts[1], StepFinish)
+    assert isinstance(parts[1], TurnEnd)
     assert parts[1].reason == "recursion_limit"
 
 

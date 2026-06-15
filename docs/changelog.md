@@ -1,5 +1,26 @@
 # 变更记录
 
+## 2026-06-15 — `StepFinish` → `TurnEnd` 改名（compaction 重构方向 0）
+
+把 transcript Part `StepFinish` 重命名为 `TurnEnd`，type 字面量 `"step_finish"` → `"turn_end"`。语义零变化：仍是"整轮终止信号，每个 turn 至多一次"，写入位点（react `call_llm` 末尾、reflection force_finish、recursion limit 兜底、cancel 兜底）和 reason 字段值（`normal/interrupted/recursion_limit/cancelled`）原样保留。改名缘由：历史命名按 step 边界命名，但实际承担 turn 边界职责，与 `StepStart`（每 step 一次）语义错位。`StepStart` 不动。
+
+**涉及文件**：
+- `src/agent_lg/transcript/{parts.py,__init__.py,_internal.py,emit.py,transcript.py}`：核心类型名 + literal + Part union + export
+- `src/agent_lg/graphs/{react.py,reflection/node.py}`、`src/agent_lg/runtime/{turn.py,checkpoint.py}`、`src/agent_lg/compaction/estimate.py`、`src/agent_lg/archive/reader.py`、`examples/inspect_session.py`：所有引用同步
+- 14 个测试文件：类引用、字符串断言、测试函数名、注释表述全部跟改
+
+**迁移指引**：旧归档不兼容（pydantic discriminated union 路由失败）。merge 后请清空本地归档目录：
+
+```bash
+rm -rf .agent-lg/archive/threads/*.jsonl
+```
+
+不写迁移工具、不引入归档 schema 版本号、不做双识别 reader。
+
+**spec**：`mydocs/specs/2026-06-15-rename-stepfinish-to-turnend-design.md`
+
+---
+
 ## 2026-06-12 — 递归续杯 + /recursion slash（feat/recursion-extension 分支）
 
 把 ReAct 主循环从单字段 `react_recursion_limit` 改为四字段策略：`soft_limit + extension_grants + extension_size + hard_ceiling`；撞 soft_limit 自动续杯（黄面板，transcript 零写入），grants 用尽或 step+extension_size 超 hard_ceiling 红面板硬退（reason=grants_exhausted | hard_ceiling），走原补偿 Parts 路径。新增 `/recursion show|set|preset` slash，REPL 运行时态（`/clear` 不重置, REPL 重启回 `.env`）。Ctrl+C 优先级 > 续杯。

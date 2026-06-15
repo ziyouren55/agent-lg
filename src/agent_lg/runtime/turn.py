@@ -14,7 +14,7 @@
 详见 mydocs/specs/2026-05-31-runtime-design.md § 未来扩展。
 
 2026-05-31 起：注入 recursion_limit（来自 settings）；接 GraphRecursionError
-往 transcript 追加补偿 Parts（孤儿 ToolResult + AssistantText + StepFinish）
+往 transcript 追加补偿 Parts（孤儿 ToolResult + AssistantText + TurnEnd）
 回 state（仅在有 thread_id 时）。
 设计见 mydocs/specs/2026-05-31-message-stream-layering-design.md §5.2。
 """
@@ -40,9 +40,9 @@ from agent_lg.transcript import (
     Cancelled,
     INTERRUPTED_TOOL_MARKER,
     Part,
-    StepFinish,
     ToolResult,
     Transcript,
+    TurnEnd,
 )
 from agent_lg.utils.event_log import EventLogSink, open_session
 from agent_lg.runtime.recursion import RuntimeRecursionConfig
@@ -100,12 +100,12 @@ async def _emit_cancel_compensation(
     *,
     reason: str,
 ) -> None:
-    """中断补偿:孤儿 ToolResult + Cancelled + StepFinish 三件套。
+    """中断补偿:孤儿 ToolResult + Cancelled + TurnEnd 三件套。
 
     与 GraphRecursionError 现有补偿同构(turn.py 内 except GraphRecursionError 分支),
     区别:
     - 异常终止用 Cancelled Part(独立类型),不是 AssistantText
-    - StepFinish.reason='cancelled' 而非 'recursion_limit'
+    - TurnEnd.reason='cancelled' 而非 'recursion_limit'
     - 调用方负责重新 raise(asyncio 取消传播规则)
 
     必须从 except 分支或 finally 调用——保证补偿写回 checkpoint 不再被 cancel
@@ -126,7 +126,7 @@ async def _emit_cancel_compensation(
             )
         )
     compensation_parts.append(Cancelled(reason=reason))
-    compensation_parts.append(StepFinish(reason="cancelled"))
+    compensation_parts.append(TurnEnd(reason="cancelled"))
     await app.aupdate_state(config, {"transcript": compensation_parts})
     updated: Any = await app.aget_state(config)
     archive_writer.append_diff(updated.values.get("transcript", []) or [])
@@ -142,7 +142,7 @@ async def _emit_recursion_compensation(
     step: int,
     soft_limit: int,
 ) -> dict[str, Any]:
-    """硬退补偿: 孤儿 ToolResult + AssistantText + StepFinish。
+    """硬退补偿: 孤儿 ToolResult + AssistantText + TurnEnd。
 
     spec §4.2 / §8: aget_state 失败时跳过补偿 Parts, 只 yield 合成事件。
 
@@ -165,7 +165,7 @@ async def _emit_recursion_compensation(
                     )
                 )
             compensation_parts.append(AssistantText(content=friendly_text))
-            compensation_parts.append(StepFinish(reason="recursion_limit"))
+            compensation_parts.append(TurnEnd(reason="recursion_limit"))
             await app.aupdate_state(config, {"transcript": compensation_parts})
             updated: Any = await app.aget_state(config)
             archive_writer.append_diff(updated.values.get("transcript", []) or [])
@@ -219,7 +219,7 @@ async def run_turn(
           step + extension_size <= hard_ceiling；两门均通则 yield
           on_extension_granted（黄面板）并以 input=None resume checkpoint；
         - 否则 yield on_recursion_limit（红面板，reason=grants_exhausted|hard_ceiling）
-          + 补偿 Parts 写回 state（孤儿 ToolResult + AssistantText + StepFinish）；
+          + 补偿 Parts 写回 state（孤儿 ToolResult + AssistantText + TurnEnd）；
         - 续杯过程 transcript 零写入；aget_state 失败时跳过补偿 Parts 直接红面板退。
 
     grants_used 在 run_turn 入口重置（reset_grants()），不跨轮累计。

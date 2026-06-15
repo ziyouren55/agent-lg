@@ -23,10 +23,10 @@ from agent_lg.transcript import (
     AssistantText,
     Cancelled,
     Compaction,
-    StepFinish,
     StepStart,
     ToolCall,
     ToolResult,
+    TurnEnd,
     UserText,
 )
 
@@ -80,7 +80,7 @@ def _render_part(console: Console, part) -> None:  # type: ignore[no-untyped-def
         )
     elif isinstance(part, StepStart):
         console.print("[dim]── step start ──[/dim]")
-    elif isinstance(part, StepFinish):
+    elif isinstance(part, TurnEnd):
         console.print(f"[dim]── step finish ({part.reason}) ──[/dim]")
     elif isinstance(part, Cancelled):
         console.print(

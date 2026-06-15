@@ -2,7 +2,7 @@
 
 节点读 state["messages"] 调 LLM 拿到 AIMessage 后，调 parts_from_ai_message
 把它翻成等价的 Part 序列（AssistantText? + ToolCall*），再连同 StepStart /
-StepFinish 一起 append 到 transcript。
+TurnEnd 一起 append 到 transcript。
 
 跟 derive.parts_to_messages 是反向操作，但不强制要求双向严格幂等——这里只
 负责单条 AIMessage 的拆解，分组逻辑（"连续 ToolCall 合并到同一个 AIMessage"）

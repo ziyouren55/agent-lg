@@ -16,7 +16,7 @@ from agent_lg.llm.client import DefaultLLMClient
 from agent_lg.transcript import (
     AssistantText,
     Part,
-    StepFinish,
+    TurnEnd,
     ToolCall,
     ToolResult,
     UserText,
@@ -127,11 +127,11 @@ async def test_reflect_node_appends_event() -> None:
     assert ev["triggered_by"] == "consecutive_tool_failures"
 
 
-async def test_reflect_node_force_finish_writes_assistant_text_and_step_finish() -> None:
-    """force_finish 应写 transcript = [AssistantText(content=hint), StepFinish(normal)]。
+async def test_reflect_node_force_finish_writes_assistant_text_and_turn_end() -> None:
+    """force_finish 应写 transcript = [AssistantText(content=hint), TurnEnd(normal)]。
 
     Step 8.3 起 reflect 节点不再写 legacy messages 键；transcript 是唯一表达。
-    StepFinish.reason 用 "normal"——这是"被 reflect 收尾的正常完结"，不属于
+    TurnEnd.reason 用 "normal"——这是"被 reflect 收尾的正常完结"，不属于
     interrupted / recursion_limit。
     """
     node = _make_node(ReflectionVerdict(
@@ -152,7 +152,7 @@ async def test_reflect_node_force_finish_writes_assistant_text_and_step_finish()
     at, sf = transcript_update
     assert isinstance(at, AssistantText)
     assert at.content == "基于现有信息已能给出答案"
-    assert isinstance(sf, StepFinish)
+    assert isinstance(sf, TurnEnd)
     assert sf.reason == "normal"
     # 不写 legacy messages 键
     assert "messages" not in update

@@ -9,7 +9,7 @@ from agent_lg.transcript import (
     ToolResult,
     UserText,
 )
-from agent_lg.transcript.parts import StepFinish, StepStart
+from agent_lg.transcript.parts import TurnEnd, StepStart
 
 
 def test_empty_returns_zero() -> None:
@@ -25,7 +25,7 @@ def test_assistant_text_counts_content() -> None:
 
 
 def test_step_parts_are_skipped() -> None:
-    assert estimate_chars([StepStart(), StepFinish()]) == 0
+    assert estimate_chars([StepStart(), TurnEnd()]) == 0
 
 
 def test_compaction_self_skipped() -> None:
@@ -57,6 +57,6 @@ def test_combined() -> None:
         AssistantText(content="bbbb"),
         StepStart(),
         ToolCall(tool_call_id="1", tool_name="x", args={}),
-        StepFinish(),
+        TurnEnd(),
     ])
     assert n >= 3 + 4 + 1  # name "x" 至少 1

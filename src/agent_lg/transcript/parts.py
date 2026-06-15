@@ -42,8 +42,20 @@ class StepStart(_PartBase):
     type: Literal["step_start"] = "step_start"
 
 
-class StepFinish(_PartBase):
-    type: Literal["step_finish"] = "step_finish"
+class TurnEnd(_PartBase):
+    """整轮终止信号,每个 turn 至多一次。
+
+    历史命名是 StepFinish——按 step 边界命名,但实际语义是 turn 边界:
+    LLM 一轮回话内可能有多个 step (多次工具调用 → 多次 LLM 调用),
+    StepStart 每 step 一次,而本 Part 仅在 turn 真正结束时发一次。
+    经过羽翼验证后于 2026-06-15 改名,纠正历史命名错误。
+
+    写入位点:
+    - graphs/react.py: 最后一次 LLM 文本回复后
+    - graphs/reflection/node.py: reflection 强制结束
+    - runtime/turn.py: recursion limit 兜底 / cancel 兜底
+    """
+    type: Literal["turn_end"] = "turn_end"
     reason: Literal["normal", "interrupted", "recursion_limit", "cancelled"] = "normal"
 
 
@@ -58,7 +70,7 @@ class Compaction(_PartBase):
 class Cancelled(_PartBase):
     """异常终止的结构化标记。
 
-    跟 StepFinish 不同:StepFinish 是 step 边界的"正常结束"事件,
+    跟 TurnEnd 不同:TurnEnd 是整轮的"正常结束"事件,
     Cancelled 是"被外部信号中止"的事实标记,带 reason 字段说明终止原因。
 
     derive_for_llm 把它翻译成残缺 AIMessage(INTERRUPTED_MARKER),紧贴在被中断
@@ -72,4 +84,4 @@ class Cancelled(_PartBase):
     reason: str  # 开放字符串而非 Literal:未来 timeout/network_error 等扩展无需改 schema,derive 有 fallback
 
 
-Part = UserText | AssistantText | ToolCall | ToolResult | StepStart | StepFinish | Compaction | Cancelled
+Part = UserText | AssistantText | ToolCall | ToolResult | StepStart | TurnEnd | Compaction | Cancelled

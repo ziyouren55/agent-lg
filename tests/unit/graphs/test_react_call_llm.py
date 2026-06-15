@@ -6,7 +6,7 @@
 - state["transcript"] 不被改动（只动临时拷贝）
 - 当 prune 真的剪到东西时，返回 dict 含 prune_events；没剪时不含
 - 返回 dict 写 transcript：StepStart 在头，AssistantText/ToolCall 紧跟，
-  无 tool_calls 时尾部追加 StepFinish
+  无 tool_calls 时尾部追加 TurnEnd
 
 PR2 起：节点接 LLMClient 而非 Runnable chat。本测试用 _FakeClient 直接
 mock LLMClient.call，断言传入的 system / messages / tools。
@@ -27,7 +27,7 @@ from langchain_core.messages import (
 from agent_lg.graphs.react import _make_call_llm
 from agent_lg.transcript import (
     AssistantText,
-    StepFinish,
+    TurnEnd,
     StepStart,
     ToolCall,
     ToolResult,
@@ -276,8 +276,8 @@ async def test_call_llm_transcript_starts_with_step_start() -> None:
 
 
 @pytest.mark.asyncio
-async def test_call_llm_text_reply_appends_assistant_text_and_step_finish() -> None:
-    """无 tool_calls 的 reply → [StepStart, AssistantText, StepFinish(normal)]."""
+async def test_call_llm_text_reply_appends_assistant_text_and_turn_end() -> None:
+    """无 tool_calls 的 reply → [StepStart, AssistantText, TurnEnd(normal)]."""
     client = _FakeClient(reply=AIMessage(content="answer"))
     node = _make_call_llm(client, "sys", [])
     result = await node(_base_state())
@@ -286,13 +286,13 @@ async def test_call_llm_text_reply_appends_assistant_text_and_step_finish() -> N
     assert isinstance(parts[0], StepStart)
     assert isinstance(parts[1], AssistantText)
     assert parts[1].content == "answer"
-    assert isinstance(parts[2], StepFinish)
+    assert isinstance(parts[2], TurnEnd)
     assert parts[2].reason == "normal"
 
 
 @pytest.mark.asyncio
-async def test_call_llm_tool_calls_reply_no_step_finish() -> None:
-    """有 tool_calls 的 reply → [StepStart, ToolCall*]，不写 StepFinish。"""
+async def test_call_llm_tool_calls_reply_no_turn_end() -> None:
+    """有 tool_calls 的 reply → [StepStart, ToolCall*]，不写 TurnEnd。"""
     reply = AIMessage(
         content="",
         tool_calls=[
@@ -308,12 +308,12 @@ async def test_call_llm_tool_calls_reply_no_step_finish() -> None:
     assert parts[1].tool_call_id == "c1"
     assert parts[1].tool_name == "read_file"
     assert parts[1].args == {"path": "/x"}
-    assert not any(isinstance(p, StepFinish) for p in parts)
+    assert not any(isinstance(p, TurnEnd) for p in parts)
 
 
 @pytest.mark.asyncio
 async def test_call_llm_mixed_text_and_tool_calls_reply() -> None:
-    """混合 reply → [StepStart, AssistantText, ToolCall*]，无 StepFinish。"""
+    """混合 reply → [StepStart, AssistantText, ToolCall*]，无 TurnEnd。"""
     reply = AIMessage(
         content="thinking",
         tool_calls=[
@@ -333,4 +333,4 @@ async def test_call_llm_mixed_text_and_tool_calls_reply() -> None:
     assert parts[2].tool_call_id == "c1"
     assert isinstance(parts[3], ToolCall)
     assert parts[3].tool_call_id == "c2"
-    assert not any(isinstance(p, StepFinish) for p in parts)
+    assert not any(isinstance(p, TurnEnd) for p in parts)

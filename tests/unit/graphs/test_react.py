@@ -23,7 +23,7 @@ from agent_lg.graphs.state import initial_react_state
 from agent_lg.llm.client import DefaultLLMClient
 from agent_lg.transcript import (
     AssistantText,
-    StepFinish,
+    TurnEnd,
     StepStart,
     ToolCall,
     ToolResult,
@@ -85,7 +85,7 @@ async def test_react_no_tool_call_finishes_immediately() -> None:
     result = await app.ainvoke(initial_react_state("hi"))
 
     transcript = result["transcript"]
-    # UserText("hi") + StepStart + AssistantText + StepFinish
+    # UserText("hi") + StepStart + AssistantText + TurnEnd
     assert isinstance(transcript[0], UserText)
     assert transcript[0].content == "hi"
     final = _last_assistant_text(transcript)
@@ -105,7 +105,7 @@ async def test_react_tool_call_then_finish() -> None:
     result = await app.ainvoke(initial_react_state("please call echo"))
 
     transcript = result["transcript"]
-    # UserText + StepStart + ToolCall + ToolResult + StepStart + AssistantText + StepFinish
+    # UserText + StepStart + ToolCall + ToolResult + StepStart + AssistantText + TurnEnd
     assert isinstance(transcript[0], UserText)
     tool_calls = [p for p in transcript if isinstance(p, ToolCall)]
     tool_results = [p for p in transcript if isinstance(p, ToolResult)]
@@ -313,7 +313,7 @@ async def test_route_after_agent_no_tool_calls_with_failures_routes_to_reflect()
 
 
 async def test_full_loop_force_finish_terminates() -> None:
-    """force_finish 路径：reflect 给 force_finish → 写 AssistantText + StepFinish 到
+    """force_finish 路径：reflect 给 force_finish → 写 AssistantText + TurnEnd 到
     transcript → router_after_reflect 走 END。
     """
     fake = FakeWithStructured(
@@ -342,7 +342,7 @@ async def test_full_loop_force_finish_terminates() -> None:
 
 async def test_force_finish_without_hint_still_terminates() -> None:
     """边界：reflect 给 force_finish 但 hint_message=None → 节点写占位 AssistantText
-    + StepFinish，router_after_reflect 走 END。
+    + TurnEnd，router_after_reflect 走 END。
     """
     fake = FakeWithStructured(
         responses=[
@@ -395,8 +395,8 @@ async def test_call_llm_raises_on_final_assistant_text_at_transcript_tail() -> N
         await call_llm(state)
 
 
-async def test_call_llm_raises_when_step_finish_follows_assistant_text() -> None:
-    """transcript 末尾是 AssistantText + StepFinish → 仍被识别为 final，raise。"""
+async def test_call_llm_raises_when_turn_end_follows_assistant_text() -> None:
+    """transcript 末尾是 AssistantText + TurnEnd → 仍被识别为 final，raise。"""
     fake = FakeChatModelWithTools(responses=[AIMessage(content="ignored")])
     client = DefaultLLMClient(fake, provider="anthropic")
     call_llm = _make_call_llm(client, "test prompt", [])
@@ -404,7 +404,7 @@ async def test_call_llm_raises_when_step_finish_follows_assistant_text() -> None
         "transcript": [
             UserText(content="x"),
             AssistantText(content="final"),
-            StepFinish(reason="normal"),
+            TurnEnd(reason="normal"),
         ],
         "reflection_count": 0,
         "reflection_events": [],
@@ -632,7 +632,7 @@ async def test_tools_node_writes_error_status_for_tool_exception() -> None:
 
 
 def test_route_after_agent_routes_to_tools_when_transcript_tail_is_tool_call() -> None:
-    """transcript 末尾是 ToolCall（跳过 StepStart/StepFinish 标记）→ tools。"""
+    """transcript 末尾是 ToolCall（跳过 StepStart/TurnEnd 标记）→ tools。"""
     from agent_lg.graphs.react import route_after_agent
 
     state = {
@@ -642,7 +642,7 @@ def test_route_after_agent_routes_to_tools_when_transcript_tail_is_tool_call() -
             AssistantText(content="thinking"),
             ToolCall(tool_call_id="c1", tool_name="echo", args={"text": "hi"}),
             # 模拟 step 结束标记不影响路由（仍视为待执行的 ToolCall）
-            StepFinish(reason="normal"),
+            TurnEnd(reason="normal"),
         ],
         "reflection_count": 0,
         "reflection_events": [],

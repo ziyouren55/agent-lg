@@ -1,6 +1,6 @@
 from agent_lg.transcript import (
     AssistantText,
-    StepFinish,
+    TurnEnd,
     StepStart,
     ToolCall,
     ToolResult,
@@ -26,7 +26,7 @@ class TestFindOrphanToolCalls:
             UserText(content="hi"),
             AssistantText(content="hello"),
             StepStart(),
-            StepFinish(),
+            TurnEnd(),
         ]
         assert Transcript.from_parts(transcript).orphan_tool_calls() == []
 
@@ -74,14 +74,14 @@ class TestFindOrphanToolCalls:
             AssistantText(content="step 1 thinking"),
             tc_paired,
             _tr("paired"),
-            StepFinish(),
+            TurnEnd(),
             StepStart(),
             AssistantText(content="step 2 thinking"),
             tc_orphan_1,
             tc_paired_2,
             _tr("paired2"),
             tc_orphan_2,
-            StepFinish(reason="recursion_limit"),
+            TurnEnd(reason="recursion_limit"),
         ]
         assert Transcript.from_parts(transcript).orphan_tool_calls() == [tc_orphan_1, tc_orphan_2]
 

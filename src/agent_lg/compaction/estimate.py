@@ -8,7 +8,7 @@ from agent_lg.transcript.parts import (
     Cancelled,
     Compaction,
     Part,
-    StepFinish,
+    TurnEnd,
     StepStart,
     ToolCall,
     ToolResult,
@@ -19,7 +19,7 @@ from agent_lg.transcript.parts import (
 def estimate_chars(transcript: list[Part]) -> int:
     """累加 transcript 里"喂给模型会变成 token 的可见文本"。
 
-    StepStart/StepFinish/Compaction/Cancelled 自身不计；其他 Part 计 content + name + args。
+    StepStart/TurnEnd/Compaction/Cancelled 自身不计；其他 Part 计 content + name + args。
     """
     total = 0
     for part in transcript:
@@ -30,7 +30,7 @@ def estimate_chars(transcript: list[Part]) -> int:
             total += len(json.dumps(part.args, ensure_ascii=False))
         elif isinstance(part, ToolResult):
             total += len(part.content)
-        elif isinstance(part, (StepStart, StepFinish, Compaction, Cancelled)):
+        elif isinstance(part, (StepStart, TurnEnd, Compaction, Cancelled)):
             pass
         else:
             raise TypeError(f"estimate_chars: unhandled Part type {type(part).__name__}")

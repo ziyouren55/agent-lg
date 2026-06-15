@@ -17,7 +17,7 @@ from agent_lg.transcript import (
     AssistantText,
     Cancelled,
     Compaction,
-    StepFinish,
+    TurnEnd,
     StepStart,
     ToolCall,
     ToolResult,
@@ -146,9 +146,9 @@ class TestToMessages:
             UserText(content="q"),
             StepStart(),
             AssistantText(content="a"),
-            StepFinish(reason="normal"),
+            TurnEnd(reason="normal"),
         ]).to_messages()
-        # StepStart/StepFinish 不出消息
+        # StepStart/TurnEnd 不出消息
         assert len(out) == 2
 
     def test_tool_result_to_tool_message(self) -> None:

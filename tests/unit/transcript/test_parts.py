@@ -7,7 +7,7 @@ from agent_lg.transcript import (
     AssistantText,
     Cancelled,
     Part,
-    StepFinish,
+    TurnEnd,
     StepStart,
     ToolCall,
     ToolResult,
@@ -141,32 +141,32 @@ class TestStepStart:
         assert isinstance(a.timestamp, datetime)
 
 
-class TestStepFinish:
+class TestTurnEnd:
     def test_instantiate_default_reason(self):
-        part = StepFinish()
+        part = TurnEnd()
         assert part.reason == "normal"
-        assert part.type == "step_finish"
+        assert part.type == "turn_end"
 
     def test_instantiate_explicit_reason(self):
-        part = StepFinish(reason="recursion_limit")
+        part = TurnEnd(reason="recursion_limit")
         assert part.reason == "recursion_limit"
 
     def test_reason_interrupted(self):
-        part = StepFinish(reason="interrupted")
+        part = TurnEnd(reason="interrupted")
         assert part.reason == "interrupted"
 
     def test_invalid_reason_rejected(self):
         with pytest.raises(ValidationError):
-            StepFinish(reason="exploded")
+            TurnEnd(reason="exploded")
 
     def test_frozen(self):
-        part = StepFinish()
+        part = TurnEnd()
         with pytest.raises(ValidationError):
             part.reason = "interrupted"
 
     def test_id_unique_and_timestamp(self):
-        a = StepFinish()
-        b = StepFinish()
+        a = TurnEnd()
+        b = TurnEnd()
         assert a.id != b.id
         assert isinstance(a.timestamp, datetime)
 
@@ -179,7 +179,7 @@ class TestPartUnion:
             ToolCall(tool_call_id="tc1", tool_name="x", args={}),
             ToolResult(tool_call_id="tc1", tool_name="x", content=""),
             StepStart(),
-            StepFinish(),
+            TurnEnd(),
             Compaction(tail_start_id="x"),
             Cancelled(reason="user_interrupt"),
         ]
@@ -190,7 +190,7 @@ class TestPartUnion:
             "tool_call",
             "tool_result",
             "step_start",
-            "step_finish",
+            "turn_end",
             "compaction",
             "cancelled",
         }
@@ -253,6 +253,6 @@ def test_cancelled_part_round_trip_json():
     assert p2.id == p.id
 
 
-def test_step_finish_reason_supports_cancelled():
-    sf = StepFinish(reason="cancelled")
+def test_turn_end_reason_supports_cancelled():
+    sf = TurnEnd(reason="cancelled")
     assert sf.reason == "cancelled"
