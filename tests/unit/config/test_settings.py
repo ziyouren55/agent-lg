@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from pydantic import ValidationError
 
-from agent_lg.config.settings import Settings, get_settings
+from agent_lg.config.settings import Settings, _emit_unknown_model_warning_once, get_settings
 from agent_lg.errors.types import ConfigError
 
 
@@ -239,3 +241,72 @@ def test_anthropic_direct_model_provider_must_match_registry(
         Settings(_env_file=None)  # type: ignore[call-arg]
     assert "anthropic" in str(exc.value)
     assert "openai" in str(exc.value)
+
+
+# ---------------------------------------------------------------------------
+# effective_context_window tests
+# ---------------------------------------------------------------------------
+
+
+def _make_settings(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> Settings:
+    """构造 Settings 实例（绕过 lru_cache 单例和 .env 文件, 用于参数化测试）。"""
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_API_PROVIDER", "openai")
+    for k, v in overrides.items():
+        monkeypatch.setenv(k, str(v))
+    return Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_effective_context_window_registry_hit(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _make_settings(monkeypatch, LLM_MODEL_ID="gpt-4o-mini")
+    assert s.effective_context_window() == 128_000
+
+
+def test_effective_context_window_anthropic_dated(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _make_settings(monkeypatch, LLM_MODEL_ID="claude-sonnet-4-20250514")
+    assert s.effective_context_window() == 200_000
+
+
+def test_effective_context_window_unknown_falls_back_to_128k(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _emit_unknown_model_warning_once.cache_clear()
+    s = _make_settings(monkeypatch, LLM_MODEL_ID="totally-unknown-model-xyz")
+    with caplog.at_level(logging.WARNING, logger="agent_lg.config.settings"):
+        assert s.effective_context_window() == 128_000
+    assert any(
+        "totally-unknown-model-xyz" in rec.message for rec in caplog.records
+    )
+
+
+def test_effective_context_window_env_override_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = _make_settings(
+        monkeypatch,
+        LLM_MODEL_ID="gpt-4o-mini",
+        MODEL_CONTEXT_WINDOW="500000",
+    )
+    assert s.effective_context_window() == 500_000
+
+
+def test_effective_context_window_warning_emitted_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _emit_unknown_model_warning_once.cache_clear()
+    s = _make_settings(monkeypatch, LLM_MODEL_ID="another-unknown-model")
+    with caplog.at_level(logging.WARNING, logger="agent_lg.config.settings"):
+        s.effective_context_window()
+        s.effective_context_window()
+        s.effective_context_window()
+    matched = [
+        rec for rec in caplog.records
+        if "another-unknown-model" in rec.message
+    ]
+    assert len(matched) == 1
+
+
+def test_model_context_window_must_be_positive(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_API_PROVIDER", "openai")
+    monkeypatch.setenv("MODEL_CONTEXT_WINDOW", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from functools import lru_cache
 from typing import Literal
 
@@ -88,6 +89,14 @@ class Settings(BaseSettings):
         default="logs/http", alias="LLM_HTTP_CAPTURE_DIR"
     )
 
+    model_context_window: int | None = Field(
+        default=None, alias="MODEL_CONTEXT_WINDOW", gt=0,
+        description=(
+            "覆写 effective_context_window() 查询。"
+            "未设则查 model_specs registry, 再 fallback 128K + warning。"
+        ),
+    )
+
     @model_validator(mode="after")
     def _check_compact_thresholds(self) -> Settings:
         if self.compact_preserve_recent_chars >= self.compact_trigger_chars:
@@ -127,6 +136,42 @@ class Settings(BaseSettings):
             )
 
         return self
+
+    def effective_context_window(self) -> int:
+        """返回本会话假设的上下文窗口 (tokens)。
+
+        优先级:
+            1. .env / MODEL_CONTEXT_WINDOW 显式设置
+            2. model_specs registry 前缀匹配命中
+            3. 兜底 _DEFAULT_CONTEXT_WINDOW (128K) + 一次性 warning
+
+        warning 进程级去重 (_emit_unknown_model_warning_once 是 lru_cache),
+        切 model 后会再警告一次 (符合直觉)。
+        """
+        if self.model_context_window is not None:
+            return self.model_context_window
+        # 延迟导入避免 settings ↔ llm 包循环依赖
+        from agent_lg.llm.model_specs import get_model_spec  # noqa: PLC0415
+
+        spec = get_model_spec(self.llm_model_id)
+        if spec is not None:
+            return spec.context_window
+        _emit_unknown_model_warning_once(self.llm_model_id)
+        return _DEFAULT_CONTEXT_WINDOW
+
+
+_DEFAULT_CONTEXT_WINDOW = 128_000
+
+
+@lru_cache(maxsize=None)
+def _emit_unknown_model_warning_once(model_id: str) -> None:
+    """同一 model_id 进程内只警告一次。lru_cache 参数 = model_id 自然去重。"""
+    logging.getLogger(__name__).warning(
+        "model %r 未在 model_specs 注册表中, 用 fallback context_window=%d。"
+        "可在 .env 设 MODEL_CONTEXT_WINDOW=N 覆写。",
+        model_id,
+        _DEFAULT_CONTEXT_WINDOW,
+    )
 
 
 @lru_cache(maxsize=1)
