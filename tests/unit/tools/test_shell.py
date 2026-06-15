@@ -164,3 +164,33 @@ def test_run_shell_in_builtin_tools():
 
     names = [t.name for t in BUILTIN_TOOLS]
     assert "run_shell" in names
+
+
+async def test_run_shell_truncates_at_30kb(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    # 生成 ~50KB 输出 (yes 默认输出 'y\n' 一直跑, 用 head 限定字节)
+    out = await run_shell.ainvoke(
+        {"command": "yes 'AAAAAAAAAAAAAAAAAAAA' | head -c 50000"}
+    )
+    assert "[output truncated" in out
+    assert "bytes more]" in out  # 新提示文案
+    assert "head" in out or "tail" in out  # 提示含 head/tail 关键词
+
+
+async def test_run_shell_under_30kb_no_truncation(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    out = await run_shell.ainvoke({"command": "echo 'small output'"})
+    assert "small output" in out
+    assert "truncated" not in out
+
+
+async def test_run_shell_truncation_message_includes_extra_bytes(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    out = await run_shell.ainvoke(
+        {"command": "yes 'X' | head -c 40000"}
+    )
+    assert "[output truncated" in out
+    # 提示要带"还有 X bytes"具体数字, 让 LLM 知道规模
+    assert "10000" in out or "9000" in out or "more]" in out

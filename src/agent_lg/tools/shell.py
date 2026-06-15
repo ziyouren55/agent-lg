@@ -1,4 +1,4 @@
-"""run_shell 工具：经 /bin/sh -c 跑命令，30s 默认超时 + 200KB 截断 + SIGTERM→KILL 清理。
+"""run_shell 工具：经 /bin/sh -c 跑命令，30s 默认超时 + 30KB 截断 + SIGTERM→KILL 清理。
 
 设计原则（详见 mydocs/specs/2026-05-29-run-shell-tool-design.md）：
 - cwd 锁在 Path.cwd()，跨目录靠 `cd x && cmd`
@@ -19,7 +19,7 @@ from langchain_core.tools import tool
 
 from agent_lg.errors import ToolError
 
-_MAX_BYTES = 200_000
+_MAX_BYTES = 30_000  # 收紧到 30KB; LLM 可消化量级
 _GRACE_SEC = 5.0
 _TIMEOUT_MIN = 1
 _TIMEOUT_MAX = 600
@@ -38,7 +38,7 @@ async def run_shell(command: str, timeout_seconds: int = 30) -> str:
 
     Returns:
         "exit code: N\\n<合流后的 stdout+stderr>"
-        输出超 200KB 截断，尾部加 "[output truncated, ...]"。
+        输出超 30KB 截断，尾部加 "[output truncated, ...]"。
         超时尾部加 "[timeout: process killed]"。
 
     限制：
@@ -113,12 +113,18 @@ def _format_output(
     exit_code: int, stdout_b: bytes, *, timed_out: bool = False
 ) -> str:
     truncated = False
+    extra_bytes = 0
     if len(stdout_b) > _MAX_BYTES:
+        extra_bytes = len(stdout_b) - _MAX_BYTES
         stdout_b = stdout_b[:_MAX_BYTES]
         truncated = True
     text = stdout_b.decode("utf-8", errors="replace")
     if truncated:
-        text += f"\n[output truncated, showing first {_MAX_BYTES} bytes]"
+        text += (
+            f"\n[output truncated, {extra_bytes} bytes more]\n"
+            f"提示: 请重跑命令并加 | head -100 / | tail -100, "
+            f"或缩窄过滤范围 (例如 grep | sed)"
+        )
     if timed_out:
         text += "\n[timeout: process killed]"
     return f"exit code: {exit_code}\n{text}"
