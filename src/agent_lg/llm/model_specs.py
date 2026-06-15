@@ -40,3 +40,8 @@ def get_model_spec(model_id: str) -> ModelSpec | None:
         return None
     longest = max(candidates, key=len)
     return _SPECS[longest]
+
+
+# Import-time 自检: 防止手滑导致 key 和 model_id 不一致, 让 caller 拿到错误 model_id。
+assert all(k == v.model_id for k, v in _SPECS.items()), \
+    "_SPECS key 必须与 ModelSpec.model_id 一致"

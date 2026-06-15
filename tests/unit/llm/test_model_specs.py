@@ -33,10 +33,11 @@ def test_unknown_model_returns_none() -> None:
 
 
 def test_longest_prefix_wins() -> None:
-    spec = get_model_spec("gpt-4o-2024-11-20")
+    # gpt-4o-mini-2024-07-18 同时命中 "gpt-4o-mini" 和 "gpt-4o" 两个候选,
+    # 应取较长的 "gpt-4o-mini"
+    spec = get_model_spec("gpt-4o-mini-2024-07-18")
     assert spec is not None
-    # gpt-4o 命中 (8 chars) 比 gpt-4 (5 chars) 更长
-    assert spec.model_id == "gpt-4o"
+    assert spec.model_id == "gpt-4o-mini"
 
 
 def test_gpt_41_distinguished_from_gpt_4() -> None:
