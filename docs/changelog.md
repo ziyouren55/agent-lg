@@ -1,5 +1,30 @@
 # 变更记录
 
+## 2026-06-15 — model_specs 注册表 + 工具输出限制收紧（compaction 重构方向 1+2）
+
+落地 `mydocs/specs/2026-06-15-model-specs-and-tool-output-limits-design.md`，两条改动并到一个分支 `feat/model-specs-and-tool-limits`。
+
+**方向 1：model_specs 注册表 + `effective_context_window`**
+
+新建 `src/agent_lg/llm/model_specs.py`：`ModelSpec(model_id, context_window)` dataclass + `_SPECS` 注册表（gpt-4o-mini/gpt-4o=128K、gpt-4.1*=1M、claude-3-5-*=200K、claude-{sonnet,opus,haiku}-4=200K）+ `get_model_spec()` 最长前缀匹配。`Settings` 新增 `model_context_window: int|None`（`MODEL_CONTEXT_WINDOW`，pydantic `gt=0`）和 `effective_context_window()` 方法，优先级：`.env > registry > 128K + warning`，warning 用 `lru_cache(maxsize=None)` 进程级单次。`tests/conftest.py` autouse fixture 同步清空 `_emit_unknown_model_warning_once.cache`，避免跨测试 caplog 漏检。**本期没有调用方**——为方向 3（real-token 触发判定）预留 API。
+
+**方向 2：工具输出限制收紧 + 显式分页**
+
+- `read_file(path, offset=0, limit=1000)`：行级分页 + 40KB 字节硬上限。文件未读完追加 `[showing lines A-B of N total. Pass offset=K to continue]`；单行超限时返回 "line N too large to read" **不带** continue 提示（防 LLM 死循环）。删掉原 200KB 直接报错分支。
+- `glob_search(pattern, base=".", max_results=100)`：默认 100 / 硬上限 1000，超出抛 `ToolError`。截断提示用 peek-next-iter 方式判断，**不会**在 match 数恰好 == max_results 时虚假报截断。文案统一英文：`Narrow the pattern or re-run with max_results={2N} (hard limit 1000)`。
+- `run_shell`：stdout 上限 200KB → 30KB，截断提示英文 `[output truncated, X bytes more]\nHint: re-run the command piping through | head -100 or | tail -100, or narrow the filter (e.g. grep | sed)`。stderr 走 `subprocess.STDOUT` 合并，单一截断路径。
+
+**涉及文件**：
+- 新建：`src/agent_lg/llm/model_specs.py`、`tests/unit/llm/test_model_specs.py`
+- 修改：`src/agent_lg/config/settings.py`、`tests/conftest.py`、`tests/unit/config/test_settings.py`
+- 修改：`src/agent_lg/tools/{filesystem,shell}.py`、`tests/unit/tools/test_{filesystem,shell}.py`
+
+**非目标**：不动 `compact_trigger_chars` / `compact_preserve_recent_chars`（方向 3）；不引入 input_tokens 触发；不动 `web_search` / `task_write` / `doc_search`。
+
+**spec**：`mydocs/specs/2026-06-15-model-specs-and-tool-output-limits-design.md`
+
+---
+
 ## 2026-06-15 — `StepFinish` → `TurnEnd` 改名（compaction 重构方向 0）
 
 把 transcript Part `StepFinish` 重命名为 `TurnEnd`，type 字面量 `"step_finish"` → `"turn_end"`。语义零变化：仍是"整轮终止信号，每个 turn 至多一次"，写入位点（react `call_llm` 末尾、reflection force_finish、recursion limit 兜底、cancel 兜底）和 reason 字段值（`normal/interrupted/recursion_limit/cancelled`）原样保留。改名缘由：历史命名按 step 边界命名，但实际承担 turn 边界职责，与 `StepStart`（每 step 一次）语义错位。`StepStart` 不动。
