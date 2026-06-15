@@ -91,14 +91,22 @@ def read_file(
 
     body = "".join(collected)
     if truncated_by_bytes:
+        if not collected:
+            # 当前行单独就超 _MAX_READ_BYTES，续读 offset 不变也读不出来 → 不给 continue 提示
+            return (
+                f"[line {end_line} too large to read in a single call "
+                f"(line size > {_MAX_READ_BYTES} bytes). "
+                f"Use a binary-safe tool or split the file.]"
+            )
         body += (
-            f"\n[truncated at {bytes_used} bytes, "
-            f"_MAX_READ_BYTES={_MAX_READ_BYTES}. "
+            f"\n[truncated at {bytes_used} bytes "
+            f"(limit: {_MAX_READ_BYTES} bytes). "
             f"Pass offset={end_line} to continue]"
         )
     elif end_line < total_lines:
+        display_end = end_line - 1
         body += (
-            f"\n[showing lines {offset}-{end_line} of {total_lines} total. "
+            f"\n[showing lines {offset}-{display_end} of {total_lines} total. "
             f"Pass offset={end_line} to continue]"
         )
     return body

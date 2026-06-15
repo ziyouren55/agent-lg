@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from agent_lg.errors import ToolError
@@ -52,13 +54,15 @@ def test_read_file_rejects_non_regular_file(tmp_path, monkeypatch):
 
 
 def test_read_file_rejects_oversize(tmp_path, monkeypatch):
-    """旧 200KB 硬抛错已改为截断 + 提示，见 Task 3 行为变更。"""
+    """旧 200KB 硬抛错已改为截断 + 提示；单行 200KB → 走 line too large 分支。"""
     monkeypatch.chdir(tmp_path)
     big = tmp_path / "big.txt"
     big.write_bytes(b"x" * 200_001)
 
     out = read_file.invoke({"path": "big.txt"})
-    assert "[truncated at" in out  # 不再抛 ToolError
+    assert "too large to read" in out  # 不再抛 ToolError
+    # 不能有 continue 提示，否则 LLM 死循环
+    assert "Pass offset=" not in out
 
 
 def test_read_file_rejects_non_utf8(tmp_path, monkeypatch):
@@ -237,7 +241,7 @@ def test_read_file_offset_limit_paginates(tmp_path, monkeypatch) -> None:
     assert "row0" in out
     assert "row999" in out
     assert "row1000" not in out
-    assert "[showing lines 0-1000" in out
+    assert "[showing lines 0-999" in out  # 闭区间右端
     assert "Pass offset=1000 to continue" in out
 
 
@@ -269,7 +273,10 @@ def test_read_file_truncates_at_byte_limit(tmp_path, monkeypatch) -> None:
     p.write_text("\n".join([line] * 100) + "\n", encoding="utf-8")
     out = read_file.invoke({"path": "wide.txt", "limit": 1000})
     assert "[truncated at" in out
-    assert "bytes" in out
+    assert "(limit:" in out  # 新提示文案，无内部常量名
+    m = re.search(r"Pass offset=(\d+)", out)
+    assert m is not None
+    assert int(m.group(1)) > 0
 
 
 def test_read_file_invalid_offset_raises(tmp_path, monkeypatch) -> None:
@@ -287,9 +294,11 @@ def test_read_file_invalid_limit_raises(tmp_path, monkeypatch) -> None:
 
 
 def test_read_file_huge_no_longer_raises(tmp_path, monkeypatch) -> None:
-    """200KB 不再硬抛错, 改成截断 + 提示。"""
+    """単行 > 40KB 不再硬抛错, 但也不能给死循环 continue 提示。"""
     monkeypatch.chdir(tmp_path)
     p = tmp_path / "big.txt"
     p.write_text("x" * 250_000, encoding="utf-8")  # 单行 250KB
     out = read_file.invoke({"path": "big.txt"})
-    assert "[truncated at" in out  # 不再抛 ToolError
+    assert "too large to read" in out
+    # 不能有 continue 提示，否则 LLM 死循环
+    assert "Pass offset=" not in out
