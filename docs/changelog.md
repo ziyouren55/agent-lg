@@ -1,5 +1,26 @@
 # 变更记录
 
+## 2026-06-16 — 方向 3:压缩触发判定改用真实 input_tokens (spec mydocs/specs/2026-06-15-real-token-compaction-trigger-design.md)
+
+**修改文件**:
+- `src/agent_lg/compaction/policy.py`:`should_compact` 改为 `(*, last_input_tokens, transcript, threshold_tokens) -> bool`,token 优先 + chars/4 降级,边界从 `>` 改 `>=`
+- `src/agent_lg/graphs/state.py`:`ReactState` 加 `last_input_tokens: Annotated[int, lambda _old, new: new]` 覆盖式 reducer;`initial_react_state` 默认 0
+- `src/agent_lg/config/settings.py`:**删** `compact_trigger_chars` 字段 + `_check_compact_thresholds` validator;**加** `compact_buffer_tokens=20_000`(对齐 OpenCode) + `compact_threshold_tokens()` 方法
+- `src/agent_lg/graphs/react.py`:`_make_call_llm` 从 `reply.usage_metadata.input_tokens` 提取并写回;`_route_compact` 签名 `trigger_chars=` → `threshold_tokens=`;两处 `add_conditional_edges` 用 `settings.compact_threshold_tokens()`
+- `.env.example`:加 `COMPACT_BUFFER_TOKENS=20000` 注释段
+
+**用户迁移**:
+- `.env` 里的 `COMPACT_TRIGGER_CHARS=...` 现在被静默忽略(`Settings.model_config` 是 `extra="ignore"`),启动不会报错但参数失效
+- 想调触发线: 设 `COMPACT_BUFFER_TOKENS`(默认 20_000) 或 `MODEL_CONTEXT_WINDOW` 覆写
+- 触发线公式: `effective_context_window() - COMPACT_BUFFER_TOKENS`(tokens)
+- 16K 小窗口模型 + 默认 20K buffer → 阈值为负 → 每轮触发(合理:小窗口本应频繁压缩)
+
+**降级路径**: 首轮 LLM 调用前 / provider 不返 `usage_metadata` / 字段非法 → `last_input_tokens=0` → 用 `estimate_chars(transcript) // 4` 估算。方向 2 已收紧工具输出到 30K,降级误差可控。
+
+**已知遗留**: 单 turn 内多轮 ToolResult 累积时,tools 出口 `_route_compact` 看到的 `last_input_tokens` 是上一次 call_llm 的旧值,会有"累积超线但本轮不触发"的小窗口期(下一次 call_llm 入口立刻触发)。方向 4 `tail_budget_tokens` 严格硬上限会从 tail 端兜底。
+
+---
+
 ## 2026-06-15 — model_specs 注册表 + 工具输出限制收紧（compaction 重构方向 1+2）
 
 落地 `mydocs/specs/2026-06-15-model-specs-and-tool-output-limits-design.md`，两条改动并到一个分支 `feat/model-specs-and-tool-limits`。

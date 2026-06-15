@@ -44,9 +44,15 @@ def _long_transcript(n_pairs: int, content_chars: int = 200) -> list:
 
 
 def _make_app(monkeypatch, responses: list[AIMessage], thread_id: str):
-    """公共构建逻辑：注入小阈值 env vars，清缓存，构建图，返回 (app, config)。"""
+    """公共构建逻辑：注入小窗口 + 小 buffer 让 chars/4 降级路径触发,清缓存,构建图。
+
+    threshold_tokens = MODEL_CONTEXT_WINDOW - COMPACT_BUFFER_TOKENS = 2010 - 10 = 2000。
+    种入的 transcript ~8K chars,首轮 last_input_tokens=0 走 chars/4 → 8000//4=2000 >=
+    2000 → 触发 (与旧 COMPACT_TRIGGER_CHARS=2000 等价)。
+    """
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
-    monkeypatch.setenv("COMPACT_TRIGGER_CHARS", "2000")
+    monkeypatch.setenv("MODEL_CONTEXT_WINDOW", "2010")
+    monkeypatch.setenv("COMPACT_BUFFER_TOKENS", "10")
     monkeypatch.setenv("COMPACT_PRESERVE_RECENT_CHARS", "800")
     monkeypatch.setenv("COMPACT_SUMMARY_MAX_CHARS", "4000")
     monkeypatch.setenv("COMPACT_ENABLED", "true")

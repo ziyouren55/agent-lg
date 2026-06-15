@@ -1,7 +1,9 @@
 """E2E：三轮对话 + 极短上下文窗口，验证压缩机制全程无 400 错误。
 
 场景：
-  - COMPACT_TRIGGER_CHARS=800, COMPACT_PRESERVE_RECENT_CHARS=300
+  - MODEL_CONTEXT_WINDOW=810 + COMPACT_BUFFER_TOKENS=10 → threshold=800 tokens
+    (首轮 last_input_tokens=0 走 chars/4 降级,~3200 chars 即可触发);
+    COMPACT_PRESERVE_RECENT_CHARS=300
   - 每轮让 agent 读一个真实文件（足够大，保证每轮工具调用后 transcript 涨超阈值）
   - 验证：
       1. 每轮都有实质性 LLM 回答（非空、非乱码）
@@ -42,7 +44,8 @@ async def test_three_turns_with_aggressive_compaction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """三轮读文件 + 极短上下文，全程不 400，压缩至少成功一次。"""
-    monkeypatch.setenv("COMPACT_TRIGGER_CHARS", "800")
+    monkeypatch.setenv("MODEL_CONTEXT_WINDOW", "810")
+    monkeypatch.setenv("COMPACT_BUFFER_TOKENS", "10")
     monkeypatch.setenv("COMPACT_PRESERVE_RECENT_CHARS", "300")
     monkeypatch.setenv("LOG_ENABLED", "false")
 

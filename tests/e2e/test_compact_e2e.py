@@ -1,8 +1,10 @@
 """E2E：压缩后第二轮仍能正常读文件。
 
 场景：
-  - compact_trigger_chars=1000, compact_preserve_recent_chars=500
-  - 第一轮：让 agent 读 tests/e2e/_repl_driver.py（3 KB），回答后 transcript 超 1000 字
+  - MODEL_CONTEXT_WINDOW=1010 + COMPACT_BUFFER_TOKENS=10 → threshold=1000 tokens
+    (首轮 last_input_tokens=0 走 chars/4 降级,~4000 chars 即可触发);
+    compact_preserve_recent_chars=500
+  - 第一轮：让 agent 读 tests/e2e/_repl_driver.py（3 KB），回答后 transcript 超阈值
   - 第二轮：让 agent 读 tests/e2e/test_repl_sigint.py，验证：
       1. compact 节点确实触发过（compact_events 非空且 success=True）
       2. 第二轮 agent 能正确调用 read_file 并给出实质性回答（非空、非乱码）
@@ -29,8 +31,9 @@ FILE2 = str(HERE / "test_repl_sigint.py")
 @pytest.mark.asyncio
 async def test_compact_fires_and_second_turn_works(monkeypatch: pytest.MonkeyPatch) -> None:
     """两轮对话：第一轮读大文件触发压缩，第二轮读另一个文件验证上下文完整。"""
-    # 设置紧凑阈值：1000 字触发，保留最近 500 字
-    monkeypatch.setenv("COMPACT_TRIGGER_CHARS", "1000")
+    # 设置紧凑阈值：MODEL_CONTEXT_WINDOW=1010 + COMPACT_BUFFER_TOKENS=10 → threshold=1000
+    monkeypatch.setenv("MODEL_CONTEXT_WINDOW", "1010")
+    monkeypatch.setenv("COMPACT_BUFFER_TOKENS", "10")
     monkeypatch.setenv("COMPACT_PRESERVE_RECENT_CHARS", "500")
     monkeypatch.setenv("LOG_ENABLED", "false")
 
