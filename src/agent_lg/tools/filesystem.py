@@ -18,7 +18,8 @@ from agent_lg.errors import ToolError
 _MAX_BYTES = 200_000                # write_file 仍用这个
 _MAX_READ_BYTES = 40_000            # read_file 单次返回字节硬上限
 _MAX_READ_LINES_DEFAULT = 1000      # read_file 默认 limit
-_MAX_GLOB_RESULTS = 1000            # glob_search 当前值, 下个 task 改
+_MAX_GLOB_RESULTS_DEFAULT = 100     # glob_search 默认 max_results
+_MAX_GLOB_RESULTS_HARD = 1000       # glob_search 允许传入的硬上限
 
 
 @tool
@@ -136,31 +137,37 @@ def write_file(path: str, content: str) -> str:
 
 
 @tool
-def glob_search(pattern: str) -> str:
-    """按 glob pattern 在工作目录下查找文件，返回相对路径列表。
+def glob_search(
+    pattern: str,
+    max_results: int = _MAX_GLOB_RESULTS_DEFAULT,
+) -> str:
+    """按 glob pattern 在工作目录下查找文件, 返回相对路径列表。
 
     支持 *、**、?、[abc] 等 glob 元字符。pattern 默认不命中以 . 开头的
-    路径段（dotfile）；要找 .env 之类需在 pattern 里显式写出（如 ".env"
-    或 "**/.config/*"）。
+    路径段 (dotfile); 要找 .env 之类需在 pattern 里显式写出 (如 ".env"
+    或 "**/.config/*")。
 
     Args:
         pattern: 相对 cwd 的 glob pattern。不能含 ".." 或以 "/" 开头。
+        max_results: 返回条数上限, 默认 100, 硬上限 1000。
 
     Returns:
-        换行连接的相对路径列表（POSIX 分隔）；空命中返回 "no matches"；
-        超过 1000 条截断并在末尾标注。
+        换行连接的相对路径列表 (POSIX 分隔); 空命中返回 "no matches";
+        超过 max_results 截断并附"如何加大"提示。
     """
+    if not (1 <= max_results <= _MAX_GLOB_RESULTS_HARD):
+        raise ToolError(
+            f"max_results must be in [1, {_MAX_GLOB_RESULTS_HARD}], got {max_results}"
+        )
     if pattern.startswith("/") or ".." in Path(pattern).parts:
         raise ToolError(f"pattern must be cwd-relative, got: {pattern!r}")
+
     cwd = Path.cwd().resolve()
     # pathlib 的 glob 不区分 dotfile：`*` 会命中 .env，`**` 会下降进 .git/ 这类
     # 目录。本工具契约是默认全段跳过 dot-prefixed 路径段，只有当 pattern 字面里
     # 写出了 dot 段时才放行（见 spec §"工具契约 → glob_search"）。
     allow_dotfiles = any(seg.startswith(".") for seg in Path(pattern).parts)
-    # 注：这个 OR 启发式偏粗放——理论上 pattern `.config/*` 会令 allow_dotfiles
-    # 整体 True，但 cwd.glob(".config/*") 本身只展开 .config/ 子树，不会越界匹配
-    # 到 .git/ 等其他 dotfile 目录，故实践中安全。后人想"收紧"前请先在 spec
-    # §"工具契约 → glob_search" 里把语义重新定义。
+
     results: list[str] = []
     truncated = False
     for p in cwd.glob(pattern):
@@ -175,11 +182,17 @@ def glob_search(pattern: str) -> str:
         if not allow_dotfiles and any(seg.startswith(".") for seg in rel.parts):
             continue
         results.append(rel.as_posix())
-        if len(results) >= _MAX_GLOB_RESULTS:
+        if len(results) >= max_results:
             truncated = True
             break
+
     if not results:
         return "no matches"
     if truncated:
-        results.append(f"... (truncated, showing first {_MAX_GLOB_RESULTS} matches)")
+        suggested = min(max_results * 2, _MAX_GLOB_RESULTS_HARD)
+        results.append(
+            f"... [truncated, showing first {max_results} matches. "
+            f"缩窄 pattern 或重传 max_results={suggested} "
+            f"(硬上限 {_MAX_GLOB_RESULTS_HARD})]"
+        )
     return "\n".join(results)

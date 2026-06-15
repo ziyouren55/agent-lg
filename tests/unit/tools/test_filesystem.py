@@ -11,7 +11,12 @@ import re
 import pytest
 
 from agent_lg.errors import ToolError
-from agent_lg.tools.filesystem import _MAX_GLOB_RESULTS, glob_search, read_file, write_file
+from agent_lg.tools.filesystem import (
+    _MAX_GLOB_RESULTS_DEFAULT,
+    glob_search,
+    read_file,
+    write_file,
+)
 
 
 def test_read_file_returns_text(tmp_path, monkeypatch):
@@ -203,14 +208,14 @@ def test_glob_search_returns_no_matches_on_empty(tmp_path, monkeypatch):
 
 def test_glob_search_truncates_at_limit(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    for i in range(_MAX_GLOB_RESULTS + 1):
+    for i in range(_MAX_GLOB_RESULTS_DEFAULT + 1):
         (tmp_path / f"f{i:04d}.dat").write_text("", encoding="utf-8")
 
     result = glob_search.invoke({"pattern": "*.dat"})
 
     lines = result.splitlines()
-    assert len(lines) == _MAX_GLOB_RESULTS + 1
-    assert lines[-1].startswith("... (truncated, showing first ")
+    assert len(lines) == _MAX_GLOB_RESULTS_DEFAULT + 1
+    assert lines[-1].startswith("... [truncated, showing first ")
     assert all(line.endswith(".dat") for line in lines[:-1])
 
 
@@ -302,3 +307,47 @@ def test_read_file_huge_no_longer_raises(tmp_path, monkeypatch) -> None:
     assert "too large to read" in out
     # 不能有 continue 提示，否则 LLM 死循环
     assert "Pass offset=" not in out
+
+
+def test_glob_search_default_max_results_100(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    for i in range(150):
+        (tmp_path / f"f{i}.txt").write_text("x", encoding="utf-8")
+    out = glob_search.invoke({"pattern": "*.txt"})
+    lines = out.split("\n")
+    # 100 个匹配 + 1 行截断提示
+    assert len([ln for ln in lines if ln.endswith(".txt")]) == 100
+    assert "truncated" in out
+    assert "max_results=" in out  # 提示如何放大
+
+
+def test_glob_search_explicit_max_results(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    for i in range(50):
+        (tmp_path / f"f{i}.txt").write_text("x", encoding="utf-8")
+    out = glob_search.invoke({"pattern": "*.txt", "max_results": 30})
+    lines = [ln for ln in out.split("\n") if ln.endswith(".txt")]
+    assert len(lines) == 30
+    assert "truncated" in out
+
+
+def test_glob_search_max_results_above_hard_limit_raises(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ToolError, match="max_results"):
+        glob_search.invoke({"pattern": "*.txt", "max_results": 5000})
+
+
+def test_glob_search_max_results_zero_raises(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ToolError, match="max_results"):
+        glob_search.invoke({"pattern": "*.txt", "max_results": 0})
+
+
+def test_glob_search_under_limit_no_truncation(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    for i in range(5):
+        (tmp_path / f"f{i}.txt").write_text("x", encoding="utf-8")
+    out = glob_search.invoke({"pattern": "*.txt"})
+    assert "truncated" not in out
