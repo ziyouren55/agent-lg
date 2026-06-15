@@ -2,7 +2,7 @@
 
 设计原则：
 - 路径必须落在当前工作目录之内（Path.cwd()），用 ../ 跳出会被拒
-- 200KB 上限避免把整个二进制塞进 prompt
+- read_file 支持 offset/limit 行级分页，单次返回字节上限 40KB（截断 + 续读提示）
 - UTF-8 文本，二进制直接拒
 - 所有失败抛 ToolError，由 ToolNode 包成 ToolMessage
 """
@@ -15,18 +15,39 @@ from langchain_core.tools import tool
 
 from agent_lg.errors import ToolError
 
-_MAX_BYTES = 200_000
-_MAX_GLOB_RESULTS = 1000
+_MAX_BYTES = 200_000                # write_file 仍用这个
+_MAX_READ_BYTES = 40_000            # read_file 单次返回字节硬上限
+_MAX_READ_LINES_DEFAULT = 1000      # read_file 默认 limit
+_MAX_GLOB_RESULTS = 1000            # glob_search 当前值, 下个 task 改
 
 
 @tool
-def read_file(path: str) -> str:
-    """读取文本文件并返回内容。
+def read_file(
+    path: str,
+    offset: int = 0,
+    limit: int = _MAX_READ_LINES_DEFAULT,
+) -> str:
+    """读取文本文件, 按行分页。
 
     Args:
-        path: 文件路径，相对路径会基于当前工作目录解析。
-              路径必须落在工作目录之内，不能用 ../ 跳出。
+        path: 文件路径, 相对路径基于当前工作目录解析。
+              路径必须落在工作目录之内, 不能用 ../ 跳出。
+        offset: 0-based 起始行号, 默认 0 (从首行开始)。
+        limit: 返回行数上限, 默认 1000。
+
+    Returns:
+        - 正常: 拼接的行内容
+        - 字节超 40KB: 截到上限并尾追 "[truncated at N bytes...]" 提示
+        - 末尾未读完: 尾追 "[showing lines A-B of N total. Pass offset=B to continue]"
+        - offset 越界: 返回 "file has only N lines" 提示
+
+    无 size 硬上限——大文件改成截断 + 续读提示, 由 LLM 自主分页。
     """
+    if offset < 0:
+        raise ToolError(f"offset must be >= 0, got {offset}")
+    if limit <= 0:
+        raise ToolError(f"limit must be > 0, got {limit}")
+
     p = Path(path).resolve()
     cwd = Path.cwd().resolve()
     if not p.is_relative_to(cwd):
@@ -35,15 +56,52 @@ def read_file(path: str) -> str:
         raise ToolError(f"file not found: {path}")
     if not p.is_file():
         raise ToolError(f"not a regular file: {path}")
-    size = p.stat().st_size
-    if size > _MAX_BYTES:
-        raise ToolError(
-            f"file too large: {path} ({size} bytes, max {_MAX_BYTES})"
-        )
+
+    collected: list[str] = []
+    bytes_used = 0
+    end_line = offset
+    total_lines = 0
+    truncated_by_bytes = False
+
     try:
-        return p.read_text(encoding="utf-8")
+        with p.open("r", encoding="utf-8") as f:
+            for lineno, line in enumerate(f):
+                total_lines = lineno + 1
+                if lineno < offset:
+                    continue
+                if lineno >= offset + limit:
+                    # 已读够 limit 行, 但要把 total_lines 数完
+                    continue
+                line_bytes = len(line.encode("utf-8"))
+                if bytes_used + line_bytes > _MAX_READ_BYTES:
+                    truncated_by_bytes = True
+                    break
+                collected.append(line)
+                bytes_used += line_bytes
+                end_line = lineno + 1
+            # 如果是 break 出来的, 还要扫完拿 total_lines
+            if truncated_by_bytes:
+                for line in f:
+                    total_lines += 1
     except UnicodeDecodeError as exc:
         raise ToolError(f"file is not utf-8 text: {path}") from exc
+
+    if not collected and offset >= total_lines:
+        return f"file has only {total_lines} lines (offset={offset})"
+
+    body = "".join(collected)
+    if truncated_by_bytes:
+        body += (
+            f"\n[truncated at {bytes_used} bytes, "
+            f"_MAX_READ_BYTES={_MAX_READ_BYTES}. "
+            f"Pass offset={end_line} to continue]"
+        )
+    elif end_line < total_lines:
+        body += (
+            f"\n[showing lines {offset}-{end_line} of {total_lines} total. "
+            f"Pass offset={end_line} to continue]"
+        )
+    return body
 
 
 @tool

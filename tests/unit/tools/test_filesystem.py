@@ -52,14 +52,13 @@ def test_read_file_rejects_non_regular_file(tmp_path, monkeypatch):
 
 
 def test_read_file_rejects_oversize(tmp_path, monkeypatch):
+    """旧 200KB 硬抛错已改为截断 + 提示，见 Task 3 行为变更。"""
     monkeypatch.chdir(tmp_path)
     big = tmp_path / "big.txt"
     big.write_bytes(b"x" * 200_001)
 
-    with pytest.raises(ToolError) as exc:
-        read_file.invoke({"path": "big.txt"})
-
-    assert "file too large" in str(exc.value)
+    out = read_file.invoke({"path": "big.txt"})
+    assert "[truncated at" in out  # 不再抛 ToolError
 
 
 def test_read_file_rejects_non_utf8(tmp_path, monkeypatch):
@@ -219,3 +218,78 @@ def test_glob_search_rejects_absolute_or_dotdot_pattern(tmp_path, monkeypatch, b
         glob_search.invoke({"pattern": bad})
 
     assert "must be cwd-relative" in str(exc.value)
+
+
+def test_read_file_default_returns_full_small_file(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    p = tmp_path / "small.txt"
+    p.write_text("line1\nline2\nline3\n", encoding="utf-8")
+    out = read_file.invoke({"path": "small.txt"})
+    assert "line1" in out and "line2" in out and "line3" in out
+    assert "[showing lines" not in out  # 没截断
+
+
+def test_read_file_offset_limit_paginates(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    p = tmp_path / "many.txt"
+    p.write_text("\n".join(f"row{i}" for i in range(5000)) + "\n", "utf-8")
+    out = read_file.invoke({"path": "many.txt", "offset": 0, "limit": 1000})
+    assert "row0" in out
+    assert "row999" in out
+    assert "row1000" not in out
+    assert "[showing lines 0-1000" in out
+    assert "Pass offset=1000 to continue" in out
+
+
+def test_read_file_offset_continues_correctly(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    p = tmp_path / "many.txt"
+    p.write_text("\n".join(f"row{i}" for i in range(5000)) + "\n", "utf-8")
+    out = read_file.invoke({"path": "many.txt", "offset": 1000, "limit": 1000})
+    assert "row1000" in out
+    assert "row1999" in out
+    # 行末校验避免 row999 被 row1999 包含
+    assert "row999\n" not in out
+
+
+def test_read_file_offset_beyond_eof(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    p = tmp_path / "small.txt"
+    p.write_text("a\nb\nc\n", encoding="utf-8")
+    out = read_file.invoke({"path": "small.txt", "offset": 100})
+    assert "file has only" in out
+    assert "3 lines" in out
+
+
+def test_read_file_truncates_at_byte_limit(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    p = tmp_path / "wide.txt"
+    # 每行 1KB × 100 行 = ~100KB, 超 _MAX_READ_BYTES (40KB)
+    line = "x" * 1024
+    p.write_text("\n".join([line] * 100) + "\n", encoding="utf-8")
+    out = read_file.invoke({"path": "wide.txt", "limit": 1000})
+    assert "[truncated at" in out
+    assert "bytes" in out
+
+
+def test_read_file_invalid_offset_raises(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "f.txt").write_text("a\n", encoding="utf-8")
+    with pytest.raises(ToolError, match="offset"):
+        read_file.invoke({"path": "f.txt", "offset": -1})
+
+
+def test_read_file_invalid_limit_raises(tmp_path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "f.txt").write_text("a\n", encoding="utf-8")
+    with pytest.raises(ToolError, match="limit"):
+        read_file.invoke({"path": "f.txt", "limit": 0})
+
+
+def test_read_file_huge_no_longer_raises(tmp_path, monkeypatch) -> None:
+    """200KB 不再硬抛错, 改成截断 + 提示。"""
+    monkeypatch.chdir(tmp_path)
+    p = tmp_path / "big.txt"
+    p.write_text("x" * 250_000, encoding="utf-8")  # 单行 250KB
+    out = read_file.invoke({"path": "big.txt"})
+    assert "[truncated at" in out  # 不再抛 ToolError
