@@ -78,3 +78,31 @@ def test_compact_events_uses_operator_add_reducer() -> None:
     assert get_origin(field) is not None  # 是 Annotated
     args = get_args(field)
     assert operator.add in args
+
+
+def test_react_state_has_last_input_tokens_field() -> None:
+    from agent_lg.graphs.state import ReactState
+    annotations = ReactState.__annotations__
+    assert "last_input_tokens" in annotations
+
+
+def test_last_input_tokens_uses_overwrite_reducer() -> None:
+    """last_input_tokens 用覆盖式 reducer (lambda _old, new: new),不是 operator.add。"""
+    from typing import get_args, get_origin, get_type_hints
+    from agent_lg.graphs.state import ReactState
+
+    hints = get_type_hints(ReactState, include_extras=True)
+    field = hints["last_input_tokens"]
+    assert get_origin(field) is not None  # Annotated
+    args = get_args(field)
+    # 第二个参数应是可调用的 reducer; 实际跑一遍验证语义是覆盖
+    reducer = args[1]
+    assert callable(reducer)
+    assert reducer(100, 200) == 200  # 覆盖,不是相加
+
+
+async def test_initial_react_state_includes_last_input_tokens_zero() -> None:
+    from agent_lg.graphs.state import initial_react_state
+
+    s = initial_react_state("hello")
+    assert s["last_input_tokens"] == 0

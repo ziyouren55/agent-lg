@@ -23,8 +23,12 @@ from agent_lg.transcript import Part, UserText
 class ReactState(TypedDict):
     """ReAct 图的工作状态。
 
-    transcript / reflection_events / prune_events 走 operator.add append-only
-    累加。reflection_count 默认覆盖语义。
+    transcript / reflection_events / prune_events / compact_events 走 operator.add
+    append-only 累加。reflection_count / last_input_tokens 默认覆盖语义。
+
+    last_input_tokens: 上一次 call_llm 的 usage_metadata.input_tokens,
+    用于 should_compact 的 token-based 触发判定。reducer 覆盖式
+    (lambda _old, new: new) —— 状态里始终保留最近一次值,不累加。
     """
 
     transcript: Annotated[list[Part], operator.add]
@@ -32,6 +36,7 @@ class ReactState(TypedDict):
     reflection_events: Annotated[list[ReflectionEvent], operator.add]
     prune_events: Annotated[list[PruneStats], operator.add]
     compact_events: Annotated[list[dict[str, Any]], operator.add]
+    last_input_tokens: Annotated[int, lambda _old, new: new]
 
 
 def initial_react_state(user_input: str) -> ReactState:
@@ -46,4 +51,5 @@ def initial_react_state(user_input: str) -> ReactState:
         "reflection_events": [],
         "prune_events": [],
         "compact_events": [],
+        "last_input_tokens": 0,
     }
