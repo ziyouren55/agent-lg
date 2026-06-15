@@ -351,3 +351,45 @@ def test_glob_search_under_limit_no_truncation(tmp_path, monkeypatch) -> None:
         (tmp_path / f"f{i}.txt").write_text("x", encoding="utf-8")
     out = glob_search.invoke({"pattern": "*.txt"})
     assert "truncated" not in out
+
+
+def test_glob_search_exact_boundary_no_truncation(tmp_path, monkeypatch) -> None:
+    """命中数恰好等于 max_results 时不应给"truncated"提示。"""
+    monkeypatch.chdir(tmp_path)
+    for i in range(5):
+        (tmp_path / f"f{i}.txt").write_text("x", encoding="utf-8")
+    out = glob_search.invoke({"pattern": "*.txt", "max_results": 5})
+    lines = [ln for ln in out.split("\n") if ln.endswith(".txt")]
+    assert len(lines) == 5
+    assert "truncated" not in out.lower()
+
+
+def test_glob_search_truncation_hint_is_english(tmp_path, monkeypatch) -> None:
+    """截断提示统一英文, 不混中文。"""
+    monkeypatch.chdir(tmp_path)
+    for i in range(10):
+        (tmp_path / f"f{i}.txt").write_text("x", encoding="utf-8")
+    out = glob_search.invoke({"pattern": "*.txt", "max_results": 5})
+    assert "truncated" in out
+    # 不应混用中文
+    assert "缩窄" not in out
+    assert "重传" not in out
+    assert "硬上限" not in out
+    # 应给英文提示
+    assert "Narrow the pattern" in out
+
+
+def test_glob_search_at_hard_limit_no_reraise_hint(tmp_path, monkeypatch) -> None:
+    """已经传 max_results=hard_limit 时, 不应再给 'rerun with max_results=...' 提示。"""
+    monkeypatch.chdir(tmp_path)
+    # 制造截断: 1001 个文件, max_results=1000 (硬上限)
+    from agent_lg.tools.filesystem import _MAX_GLOB_RESULTS_HARD
+    for i in range(_MAX_GLOB_RESULTS_HARD + 1):
+        (tmp_path / f"f{i:05d}.txt").write_text("x", encoding="utf-8")
+    out = glob_search.invoke(
+        {"pattern": "*.txt", "max_results": _MAX_GLOB_RESULTS_HARD}
+    )
+    assert "truncated" in out
+    # 不该再叫用户 "re-run with max_results=..."
+    assert "re-run with max_results" not in out
+    assert "already at hard limit" in out

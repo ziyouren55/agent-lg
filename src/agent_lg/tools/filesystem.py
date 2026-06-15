@@ -170,7 +170,8 @@ def glob_search(
 
     results: list[str] = []
     truncated = False
-    for p in cwd.glob(pattern):
+    matches_iter = cwd.glob(pattern)
+    for p in matches_iter:
         if not p.is_file():
             continue
         try:
@@ -183,16 +184,40 @@ def glob_search(
             continue
         results.append(rel.as_posix())
         if len(results) >= max_results:
-            truncated = True
+            # peek at iterator to confirm there's actually more to truncate;
+            # 命中数恰好等于 max_results 时不该报 truncated
+            for extra in matches_iter:
+                if not extra.is_file():
+                    continue
+                try:
+                    if not extra.resolve().is_relative_to(cwd):
+                        continue
+                except OSError:
+                    continue
+                extra_rel = extra.relative_to(cwd)
+                if not allow_dotfiles and any(
+                    seg.startswith(".") for seg in extra_rel.parts
+                ):
+                    continue
+                truncated = True
+                break
             break
 
     if not results:
         return "no matches"
     if truncated:
-        suggested = min(max_results * 2, _MAX_GLOB_RESULTS_HARD)
-        results.append(
-            f"... [truncated, showing first {max_results} matches. "
-            f"缩窄 pattern 或重传 max_results={suggested} "
-            f"(硬上限 {_MAX_GLOB_RESULTS_HARD})]"
-        )
+        if max_results >= _MAX_GLOB_RESULTS_HARD:
+            hint = (
+                f"... [truncated, showing first {max_results} matches. "
+                f"Narrow the pattern (already at hard limit "
+                f"{_MAX_GLOB_RESULTS_HARD}).]"
+            )
+        else:
+            suggested = min(max_results * 2, _MAX_GLOB_RESULTS_HARD)
+            hint = (
+                f"... [truncated, showing first {max_results} matches. "
+                f"Narrow the pattern or re-run with max_results={suggested} "
+                f"(hard limit {_MAX_GLOB_RESULTS_HARD}).]"
+            )
+        results.append(hint)
     return "\n".join(results)
