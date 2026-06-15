@@ -122,8 +122,8 @@ def _format_output(
     if truncated:
         text += (
             f"\n[output truncated, {extra_bytes} bytes more]\n"
-            f"提示: 请重跑命令并加 | head -100 / | tail -100, "
-            f"或缩窄过滤范围 (例如 grep | sed)"
+            f"Hint: re-run the command piping through | head -100 or | tail -100, "
+            f"or narrow the filter (e.g. grep | sed)."
         )
     if timed_out:
         text += "\n[timeout: process killed]"

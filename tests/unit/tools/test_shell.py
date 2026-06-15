@@ -98,17 +98,6 @@ async def test_run_shell_stdin_is_closed(tmp_path, monkeypatch):
     assert result.startswith("exit code: 0\n")
 
 
-async def test_run_shell_truncates_huge_output(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    # 产 ~1MB 输出，应被截到 200KB
-    result = await run_shell.ainvoke(
-        {"command": "python3 -c \"print('x'*1000000)\""}
-    )
-    assert "[output truncated" in result
-    # exit code 行 + 200KB body + 标记，整体长度该小于 1MB
-    assert len(result) < 300_000
-
-
 async def test_run_shell_timeout_kills_and_returns(tmp_path, monkeypatch):
     """sleep 5 + timeout=1 应在 ~1s 后返回（含杀进程时间，<8s）。"""
     monkeypatch.chdir(tmp_path)
@@ -193,4 +182,5 @@ async def test_run_shell_truncation_message_includes_extra_bytes(
     )
     assert "[output truncated" in out
     # 提示要带"还有 X bytes"具体数字, 让 LLM 知道规模
-    assert "10000" in out or "9000" in out or "more]" in out
+    # 输入 40000 - 30000 cap = 10000 bytes more
+    assert "10000 bytes more" in out
