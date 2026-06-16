@@ -2,7 +2,12 @@
 from __future__ import annotations
 
 from agent_lg.compaction.estimate import estimate_chars
-from agent_lg.transcript.parts import Part
+from agent_lg.transcript.parts import (
+    Part,
+    StepStart,
+    TurnEnd,
+    UserText,
+)
 
 
 def should_compact(
@@ -27,17 +32,161 @@ def should_compact(
     return estimate_chars(transcript) // 4 >= threshold_tokens
 
 
-def pick_split_point(transcript: list[Part], *, preserve_chars: int) -> int:
-    """从右往左累加字数，找让"保留尾部字数 >= preserve_chars"的最左 tail 起点。
+def pick_split_point(
+    transcript: list[Part],
+    *,
+    tail_budget_tokens: int,
+    tail_candidate_turns: int = 2,
+) -> int:
+    """从右往左按 turn 边界倒序累加,撞 budget 时下沉到 turn 内 step 切。
 
-    返回 idx：transcript[idx:] 是保留尾部，transcript[:idx] 是要压缩的头部。
-    transcript 总字数不到 preserve_chars 时返回 0（什么都不压）。
+    返回 split_idx (物理 transcript 索引):
+      - 0          → view 整张在 budget 内 (生产不可达; runner 走 head_empty)
+      - len(parts) → 末 turn 第 1 个 step 都撑不下 (runner 走 tail_too_large)
+      - 其他       → 物理 head = transcript[:split_idx], tail = transcript[split_idx:]
+
+    算法:
+    1. filter_compacted 得 view (剥离老 summary 之前的所有 + 老锚点 prelude)
+    2. view 为空 → return len(transcript) (degenerate noop)
+    3. view 总 tokens ≤ budget → return 0
+    4. 划 turn (view 上, UserText 起 / TurnEnd 收;末尾若没 TurnEnd 则合并末候选)
+    5. 倒序加最末 N 个候选 turn:
+        - 整 turn 塞得下 → 加;塞不下 → 下沉到该 turn 内 step 切
+    6. step 内倒序加,塞不下停;一个都没加进 → return len(transcript)
+    7. 映射 tail[0].id → 物理索引,return 之
     """
+    # 局部 import 避免 compaction <-> transcript 包级循环
+    from agent_lg.transcript.transcript import Transcript
+
     if not transcript:
         return 0
+
+    view = Transcript.from_parts(transcript).filter_compacted().parts
+    if not view:
+        return len(transcript)
+
+    turns = _split_into_turns(view)
+    if not turns:
+        return len(transcript)
+
+    # 仅当总 turn 数不超过候选窗口, 才允许"view 整张塞得下 → return 0"短路。
+    # 否则即便 view 字数在 budget 内, 也要尊重 tail_candidate_turns 的硬上限,
+    # 把更早的老 turn 留给压缩 (避免 head 永远空)。
+    if len(turns) <= tail_candidate_turns:
+        if estimate_chars(view) // 4 <= tail_budget_tokens:
+            return 0
+
+    candidates = turns[-tail_candidate_turns:]
+    tail_view: list[Part] = []
     total = 0
-    for i in range(len(transcript) - 1, -1, -1):
-        total += estimate_chars([transcript[i]])
-        if total >= preserve_chars:
+
+    # 倒序加 turn (粗粒度)
+    overflow_turn: list[Part] | None = None
+    for turn in reversed(candidates):
+        turn_tokens = estimate_chars(turn) // 4
+        if total + turn_tokens > tail_budget_tokens:
+            overflow_turn = turn
+            break
+        total += turn_tokens
+        tail_view = list(turn) + tail_view
+
+    # 撞 budget → 在 overflow_turn 内 step 切 (细粒度)
+    if overflow_turn is not None:
+        added = _step_split_into_tail(
+            overflow_turn, total, tail_budget_tokens, tail_view
+        )
+        if added == 0 and not tail_view:
+            # 一个 step 都加不进, 又没有完整 turn → tail_too_large
+            return len(transcript)
+
+    if not tail_view:
+        # 极端: 所有候选 turn 都撑不下且无下沉成功
+        return len(transcript)
+
+    # 映射 tail_view[0].id → 物理索引
+    first_id = tail_view[0].id
+    for i, part in enumerate(transcript):
+        if part.id == first_id:
             return i
-    return 0
+    raise RuntimeError(
+        f"pick_split_point: tail head id {first_id!r} not in physical transcript"
+    )
+
+
+def _split_into_turns(view: list[Part]) -> list[list[Part]]:
+    """按 UserText 起 / TurnEnd 收切 turn。
+
+    末尾若没 TurnEnd (tools 出口触发场景),把"半 turn"和倒数第 1 个完整 turn
+    合并视为最末候选;若只有半 turn (前面没完整 turn) 则单独算一个 turn。
+    """
+    turns: list[list[Part]] = []
+    current: list[Part] = []
+    has_turn_end = False
+    for part in view:
+        if isinstance(part, UserText):
+            if current:
+                turns.append(current)
+            current = [part]
+            has_turn_end = False
+        else:
+            current.append(part)
+            if isinstance(part, TurnEnd):
+                has_turn_end = True
+                turns.append(current)
+                current = []
+
+    # 末尾遗留 (无 TurnEnd 的半 turn): 合并到上一个 turn
+    if current:
+        if turns:
+            turns[-1].extend(current)
+        else:
+            turns.append(current)
+
+    return turns
+
+
+def _step_split_into_tail(
+    turn: list[Part],
+    total: int,
+    budget: int,
+    tail_view: list[Part],
+) -> int:
+    """把 turn 拆成 step (StepStart 起, 下个 StepStart 或 turn 末 收),
+    倒序加进 tail_view 直到撞 budget。返回实际加了多少 step。
+    """
+    steps = _split_into_steps(turn)
+    added = 0
+    for step in reversed(steps):
+        step_tokens = estimate_chars(step) // 4
+        if total + step_tokens > budget:
+            break
+        total += step_tokens
+        tail_view[:0] = step
+        added += 1
+    return added
+
+
+def _split_into_steps(turn: list[Part]) -> list[list[Part]]:
+    """把一个 turn 切成若干 step。
+
+    step 起点 = StepStart;turn 内第 1 个 StepStart 之前的部分 (UserText) 单独算
+    一个"前缀段",和第 1 个 step 合并 (因为压缩切点不能切在 UserText 之后、
+    StepStart 之前的间隙——那样 tail 会缺 UserText 锚)。
+    """
+    steps: list[list[Part]] = []
+    current: list[Part] = []
+    for part in turn:
+        if isinstance(part, StepStart):
+            if current:
+                steps.append(current)
+            current = [part]
+        else:
+            current.append(part)
+    if current:
+        steps.append(current)
+
+    # 若第 1 段不是以 StepStart 起 (说明前面有 UserText 等),把它和第 2 段合并
+    if steps and not isinstance(steps[0][0], StepStart) and len(steps) >= 2:
+        steps[1] = steps[0] + steps[1]
+        steps.pop(0)
+    return steps
