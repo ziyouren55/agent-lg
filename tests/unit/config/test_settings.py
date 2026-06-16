@@ -349,7 +349,11 @@ def test_compact_threshold_tokens_negative_for_small_window(
 # ---------------------------------------------------------------------------
 
 
-def _make_settings_kw(monkeypatch: pytest.MonkeyPatch, **overrides: object) -> Settings:
+def _make_settings_kw(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+    **overrides: object,
+) -> Settings:
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
     monkeypatch.setenv("LLM_MODEL_PROVIDER", "")
@@ -358,41 +362,54 @@ def _make_settings_kw(monkeypatch: pytest.MonkeyPatch, **overrides: object) -> S
     return Settings(_env_file=None, **overrides)  # type: ignore[call-arg]
 
 
-def test_tail_budget_tokens_default_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    s = _make_settings_kw(monkeypatch)
+def test_tail_budget_tokens_default_is_none(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _make_settings_kw(clean_llm_env, monkeypatch)
     assert s.tail_budget_tokens is None
 
 
-def test_tail_candidate_turns_default_2(monkeypatch: pytest.MonkeyPatch) -> None:
-    s = _make_settings_kw(monkeypatch)
+def test_tail_candidate_turns_default_2(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _make_settings_kw(clean_llm_env, monkeypatch)
     assert s.tail_candidate_turns == 2
 
 
-def test_compact_failure_streak_max_default_3(monkeypatch: pytest.MonkeyPatch) -> None:
-    s = _make_settings_kw(monkeypatch)
+def test_compact_failure_streak_max_default_3(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = _make_settings_kw(clean_llm_env, monkeypatch)
     assert s.compact_failure_streak_max == 3
 
 
 def test_effective_tail_budget_default_min_8k_quarter_ctx(
+    clean_llm_env: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """ctx=200_000 时 ctx//4=50_000 → min(8_000, 50_000)=8_000。"""
-    s = _make_settings_kw(monkeypatch, model_context_window=200_000)
+    s = _make_settings_kw(clean_llm_env, monkeypatch, model_context_window=200_000)
     assert s.effective_tail_budget() == 8_000
 
 
 def test_effective_tail_budget_small_ctx_uses_quarter(
+    clean_llm_env: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """ctx=16_000 时 ctx//4=4_000 → min(8_000, 4_000)=4_000。"""
-    s = _make_settings_kw(monkeypatch, model_context_window=16_000)
+    s = _make_settings_kw(clean_llm_env, monkeypatch, model_context_window=16_000)
     assert s.effective_tail_budget() == 4_000
 
 
 def test_effective_tail_budget_explicit_override(
+    clean_llm_env: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     s = _make_settings_kw(
+        clean_llm_env,
         monkeypatch,
         model_context_window=200_000,
         tail_budget_tokens=12_000,
@@ -400,14 +417,18 @@ def test_effective_tail_budget_explicit_override(
     assert s.effective_tail_budget() == 12_000
 
 
-def test_tail_candidate_turns_min_1(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_tail_candidate_turns_min_1(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """ge=1 校验。"""
-    from pydantic import ValidationError
     with pytest.raises(ValidationError):
-        _make_settings_kw(monkeypatch, tail_candidate_turns=0)
+        _make_settings_kw(clean_llm_env, monkeypatch, tail_candidate_turns=0)
 
 
-def test_compact_failure_streak_max_min_1(monkeypatch: pytest.MonkeyPatch) -> None:
-    from pydantic import ValidationError
+def test_compact_failure_streak_max_min_1(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     with pytest.raises(ValidationError):
-        _make_settings_kw(monkeypatch, compact_failure_streak_max=0)
+        _make_settings_kw(clean_llm_env, monkeypatch, compact_failure_streak_max=0)
