@@ -13,14 +13,39 @@ from agent_lg.transcript.parts import AssistantText, Compaction, Part
 
 
 class CompactStats(BaseModel):
-    """单次压缩的统计；写进 compact_events 走 operator.add reducer。"""
+    """单次压缩的统计；写进 compact_events 走 operator.add reducer。
+
+    方向 4 扩展观测字段 (Task 3): 给 runner / render / _route_compact 暴露
+    切点产物、压后体检与熔断器状态。Task 5 之前所有新字段均默认值, 仅 schema 扩展。
+    """
     model_config = ConfigDict(frozen=True)
 
-    success: bool
-    trigger: Literal["auto", "manual"]
-    chars_before: int
-    chars_after: int
+    # 方向 3 老字段: 原 success/trigger/chars_* 路径, Task 5 起会被新路径替换,
+    # 暂时给默认值避免新构造方式 (replaced_count=0, ...) 触发 missing-field 校验。
+    success: bool = False
+    trigger: Literal["auto", "manual"] = "auto"
+    chars_before: int = 0
+    chars_after: int = 0
     error_message: str = ""
+
+    # 方向 4 新增: token-based 调用面 (Task 5 在 compact_transcript 内填值)
+    replaced_count: int = 0
+    appended_summary_id: str | None = None
+    tokens_before: int = 0
+    tokens_after: int = 0
+
+    # 方向 4 新增观测字段
+    noop: bool = False
+    noop_reason: Literal["head_empty", "tail_too_large"] | None = None
+    kept_turns: int = 0
+    kept_steps: int = 0
+    tail_tokens: int = 0
+    tail_budget_tokens: int | None = None
+    summary_output_tokens: int | None = None
+    post_compact_view_tokens: int = 0
+    still_overflow: bool = False
+    streak_after: int = 0
+    breaker_tripped: bool = False
 
 
 async def compact_transcript(

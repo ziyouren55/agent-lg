@@ -149,3 +149,76 @@ def test_compact_stats_is_frozen() -> None:
     )
     with pytest.raises((TypeError, ValueError)):
         s.success = False  # type: ignore[misc]
+
+
+def test_compact_stats_new_fields_default():
+    """新增观测字段必须有合理默认,旧调用点不传也能构造。"""
+    from agent_lg.compaction.runner import CompactStats
+
+    s = CompactStats(
+        replaced_count=0,
+        appended_summary_id=None,
+        tokens_before=0,
+        tokens_after=0,
+    )
+    assert s.noop is False
+    assert s.noop_reason is None
+    assert s.kept_turns == 0
+    assert s.kept_steps == 0
+    assert s.tail_tokens == 0
+    assert s.tail_budget_tokens is None
+    assert s.summary_output_tokens is None
+    assert s.post_compact_view_tokens == 0
+    assert s.still_overflow is False
+    assert s.streak_after == 0
+    assert s.breaker_tripped is False
+
+
+def test_compact_stats_noop_reason_literal():
+    """noop_reason 仅接受 head_empty / tail_too_large / None。"""
+    import pytest
+    from pydantic import ValidationError
+    from agent_lg.compaction.runner import CompactStats
+
+    # 合法
+    CompactStats(
+        replaced_count=0,
+        appended_summary_id=None,
+        tokens_before=0,
+        tokens_after=0,
+        noop=True,
+        noop_reason="head_empty",
+    )
+    CompactStats(
+        replaced_count=0,
+        appended_summary_id=None,
+        tokens_before=0,
+        tokens_after=0,
+        noop=True,
+        noop_reason="tail_too_large",
+    )
+    # 非法
+    with pytest.raises(ValidationError):
+        CompactStats(
+            replaced_count=0,
+            appended_summary_id=None,
+            tokens_before=0,
+            tokens_after=0,
+            noop_reason="other",  # type: ignore[arg-type]
+        )
+
+
+def test_compact_stats_streak_and_breaker():
+    """streak_after / breaker_tripped 字段单纯接受赋值即可,不做交叉校验。"""
+    from agent_lg.compaction.runner import CompactStats
+
+    s = CompactStats(
+        replaced_count=0,
+        appended_summary_id=None,
+        tokens_before=0,
+        tokens_after=0,
+        streak_after=3,
+        breaker_tripped=True,
+    )
+    assert s.streak_after == 3
+    assert s.breaker_tripped is True
