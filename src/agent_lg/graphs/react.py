@@ -38,7 +38,6 @@ from langgraph.prebuilt import ToolNode
 
 from agent_lg.compaction import (
     compact_transcript,
-    pick_split_point,
     should_compact,
 )
 from agent_lg.config.settings import Settings, get_settings
@@ -63,15 +62,30 @@ from agent_lg.transcript import (
 
 
 def _route_compact(
-    state: ReactState, *, enabled: bool, threshold_tokens: int
+    state: ReactState,
+    *,
+    enabled: bool,
+    threshold_tokens: int,
+    failure_streak_max: int,
 ) -> str:
-    """token-based 触发判定 → compact 节点,否则直接 call_llm。
+    """token-based 触发判定 + L5 熔断 → compact / call_llm。
+
+    路由短路顺序:
+    1. enabled=False → call_llm
+    2. compact_failure_streak >= failure_streak_max → call_llm (熔断)
+    3. should_compact(...) → compact
+    4. else → call_llm
+
+    熔断段是方向 4 防 LLM 反复失败把 turn 拖死的兜底; streak 在 compact
+    节点写回 state, 用户手动 /compact 才能 reset (见 spec §4.5)。
 
     last_input_tokens > 0 时优先用真实 token; 缺失走 chars/4 降级
     (实现细节在 should_compact)。state 不带 last_input_tokens key 时
     .get 默认 0,等同首轮降级路径。
     """
     if not enabled:
+        return "call_llm"
+    if state.get("compact_failure_streak", 0) >= failure_streak_max:
         return "call_llm"
     if should_compact(
         last_input_tokens=state.get("last_input_tokens", 0),
@@ -136,20 +150,20 @@ def _make_compact_node(
     """构造 compact 节点。闭包注入 client + settings。"""
     async def compact(state: ReactState) -> dict[str, Any]:
         transcript = state.get("transcript", [])
-        split_idx = pick_split_point(
-            transcript,
-            preserve_chars=settings.compact_preserve_recent_chars,
-        )
         new_parts, stats = await compact_transcript(
-            transcript,
+            transcript=transcript,
             client=client,
-            split_idx=split_idx,
-            trigger="auto",
+            tail_budget_tokens=settings.effective_tail_budget(),
+            compact_threshold_tokens=settings.compact_threshold_tokens(),
+            failure_streak_max=settings.compact_failure_streak_max,
+            prior_streak=state.get("compact_failure_streak", 0),
+            tail_candidate_turns=settings.tail_candidate_turns,
             summary_max_chars=settings.compact_summary_max_chars,
         )
         return {
             "transcript": new_parts,
             "compact_events": [stats.model_dump()],
+            "compact_failure_streak": stats.streak_after,
         }
 
     return compact
@@ -372,6 +386,7 @@ def build_react_graph(
             s,
             enabled=settings.compact_enabled,
             threshold_tokens=settings.compact_threshold_tokens(),
+            failure_streak_max=settings.compact_failure_streak_max,
         ),
         {"compact": "compact", "call_llm": "call_llm"},
     )
@@ -389,6 +404,7 @@ def build_react_graph(
             s,
             enabled=settings.compact_enabled,
             threshold_tokens=settings.compact_threshold_tokens(),
+            failure_streak_max=settings.compact_failure_streak_max,
         ),
         {"compact": "compact", "call_llm": "call_llm"},
     )
