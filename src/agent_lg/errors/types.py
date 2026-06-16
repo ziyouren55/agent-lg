@@ -17,3 +17,11 @@ class ToolError(AgentError):
     所有内置工具抛错时统一抛 ToolError。LangGraph 的 ToolNode
     会捕获并包成 ToolMessage 喂回 LLM，所以这是"礼貌防呆"层。
     """
+
+
+class CompactionError(AgentError):
+    """compact 流程内部失败的统一边界。
+
+    例如 LLM 返回空 summary、压缩输出无法落盘等结构性错误。
+    LLM 自身的网络/服务异常由 LLMClient 层抛出, 不归这里。
+    """

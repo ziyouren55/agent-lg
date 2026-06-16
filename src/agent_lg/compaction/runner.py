@@ -11,7 +11,7 @@
 
 返回 (new_parts, stats):
 - noop / still_overflow / 成功:都返回 stats; 成功还附 [summary, anchor]
-- LLM 异常:抛 RuntimeError, 不返回 stats
+- LLM 异常:抛 CompactionError(空 summary) 或上抛 LLMClient 自身异常, 不返回 stats
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict
 from agent_lg.compaction.estimate import estimate_chars
 from agent_lg.compaction.policy import pick_split_point
 from agent_lg.compaction.prompt import build_summary_system_prompt
+from agent_lg.errors import CompactionError
 from agent_lg.llm.client import LLMClient
 from agent_lg.transcript import Transcript
 from agent_lg.transcript.parts import AssistantText, Compaction, Part, TurnEnd
@@ -70,7 +71,7 @@ async def compact_transcript(
     *,
     transcript: list[Part],
     client: LLMClient,
-    tail_budget_tokens: int | None,
+    tail_budget_tokens: int,
     compact_threshold_tokens: int = 0,
     failure_streak_max: int = 3,
     prior_streak: int = 0,
@@ -104,7 +105,7 @@ async def compact_transcript(
     # 这里用"split == len(transcript) 等价于 tail_too_large"判定。
     split_physical = pick_split_point(
         transcript,
-        tail_budget_tokens=tail_budget_tokens if tail_budget_tokens is not None else 0,
+        tail_budget_tokens=tail_budget_tokens,
         tail_candidate_turns=tail_candidate_turns,
     )
 
@@ -154,8 +155,8 @@ async def compact_transcript(
     )
     summary_text = (summary_text or "").strip()
     if not summary_text:
-        # 空 summary 视为 LLM 失败 — 抛异常,不计 streak
-        raise RuntimeError("LLM returned empty summary")
+        # 空 summary 视为 LLM 结构性失败 — 抛 CompactionError, 不计 streak
+        raise CompactionError("LLM returned empty summary")
 
     summary = AssistantText(
         content=summary_text,
