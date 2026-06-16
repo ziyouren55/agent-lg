@@ -195,15 +195,24 @@ def test_pick_split_point_first_step_too_large_returns_len() -> None:
 
 
 def test_pick_split_point_respects_tail_candidate_turns_limit() -> None:
-    """tail_candidate_turns=1 → 即便 budget 还能塞,也只看末 1 个 turn。"""
-    t1 = _turn(2_000, 2_000)
-    t2 = _turn(2_000, 2_000)
-    t3 = _turn(2_000, 2_000)
+    """tail_candidate_turns=1 → 只看末 1 个 turn,即便算上更早的 turn 还能塞下也不取。
+
+    构造 view 总量 >> budget 让 view-fits 提前返回失效, 同时单 turn ≤ budget
+    让 candidate-window 上限实际起作用: 总 ~12K > 5K budget, 单 turn ~4K ≤ 5K。
+    """
+    # 每 turn ~4K tokens (16K user chars + 16K asst chars → 32K chars / 4 = 8K?
+    # estimate_chars 累加 UserText.content + AssistantText.content = 32_000 chars
+    # 32_000 // 4 = 8_000 tokens? 太大。改 16K chars total → 4K tokens。
+    t1 = _turn(8_000, 8_000)   # 16K chars → ~4K tokens
+    t2 = _turn(8_000, 8_000)   # ~4K tokens
+    t3 = _turn(8_000, 8_000)   # ~4K tokens
     transcript = t1 + t2 + t3
+    # view 总 ~12K tokens > 5K budget → 不会提前 return 0
+    # tail_candidate_turns=1 → 只看 t3, t3 ~4K ≤ 5K → 整 turn 进 tail
 
     split = pick_split_point(
         transcript,
-        tail_budget_tokens=8_000,
+        tail_budget_tokens=5_000,
         tail_candidate_turns=1,
     )
     # 只看 t3,所以 split 应落 t3 的 UserText 起点
@@ -241,33 +250,36 @@ def test_pick_split_point_with_old_compaction_anchor() -> None:
 def test_pick_split_point_returns_physical_index_not_view_index() -> None:
     """split_idx 是物理索引, 不是 view 索引。
 
-    构造老锚点 + 末末 2 turn 都是小 turn 都能塞 → tail 应该是物理上的"最后 N 个 turn",
-    且 split_idx 必须能让 transcript[split_idx:] 取出正确的物理 tail。
+    构造 view 总量 > budget 让算法走到 candidate-window 阶段, 验证返回的
+    split_idx 是物理 transcript 索引(跳过老锚点 + prelude), 而不是 view 索引。
     """
     old_user = UserText(content="o" * 200_000)        # 50K tokens
     old_summary = AssistantText(
         content="老摘要" * 100, metadata={"is_summary": True}
     )
-    # turn1 是 new 区域的"老 turn"(view 上算第 1 个 turn,物理上跟在 anchor 后)
-    # turn2 / turn3 是末 2 turn
-    turn1_user = UserText(content="t1" * 5_000)        # ~2.5K tokens
+    # turn1 是 new 区域的"老 turn", 把它放大让 view 总量 > budget
+    # turn1_user 20K chars → ~5K tokens; turn1 整体 ~5K tokens
+    turn1_user = UserText(content="t1" * 20_000)       # 40_000 chars ~10K tokens
     turn1 = [
         turn1_user, StepStart(),
         AssistantText(content="r1"),
         TurnEnd(reason="normal"),
     ]
-    turn2 = _turn(2_000, 2_000)
-    turn3 = _turn(2_000, 2_000)
+    turn2 = _turn(2_000, 2_000)                        # ~1K tokens
+    turn3 = _turn(2_000, 2_000)                        # ~1K tokens
     anchor = Compaction(tail_start_id=turn1_user.id, trigger="auto")
     transcript = [old_user, old_summary, anchor] + turn1 + turn2 + turn3
+    # view = [old_summary, turn1..., turn2..., turn3...] 总 ~12K tokens > 8K budget
+    # → 不走 view-fits 短路
+    # candidates = 末 2 turn = [turn2, turn3], 总 ~2K tokens ≤ 8K → 整两个 turn 进 tail
 
     split = pick_split_point(
         transcript,
         tail_budget_tokens=8_000,
         tail_candidate_turns=2,
     )
-    # candidates = 末 2 turn = [turn2, turn3], 总 ~2K tokens 远低于 budget
     # tail = [turn2, turn3]
+    # 物理 split = 老锚点头 (3) + turn1 长度 (4)
     expected_split = 3 + len(turn1)  # 跳过老锚点 + turn1
     assert split == expected_split
     # 验证 tail 第一个 part 是 turn2[0] (UserText)

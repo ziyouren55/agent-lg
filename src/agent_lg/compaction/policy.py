@@ -64,17 +64,12 @@ def pick_split_point(
     view = Transcript.from_parts(transcript).filter_compacted().parts
     if not view:
         return len(transcript)
+    if estimate_chars(view) // 4 <= tail_budget_tokens:
+        return 0
 
     turns = _split_into_turns(view)
     if not turns:
         return len(transcript)
-
-    # 仅当总 turn 数不超过候选窗口, 才允许"view 整张塞得下 → return 0"短路。
-    # 否则即便 view 字数在 budget 内, 也要尊重 tail_candidate_turns 的硬上限,
-    # 把更早的老 turn 留给压缩 (避免 head 永远空)。
-    if len(turns) <= tail_candidate_turns:
-        if estimate_chars(view) // 4 <= tail_budget_tokens:
-            return 0
 
     candidates = turns[-tail_candidate_turns:]
     tail_view: list[Part] = []
