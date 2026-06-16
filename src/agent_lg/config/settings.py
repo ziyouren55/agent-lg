@@ -77,6 +77,30 @@ class Settings(BaseSettings):
     compact_summary_max_chars: int = Field(
         default=4_000, alias="COMPACT_SUMMARY_MAX_CHARS"
     )
+    # —— 方向 4 新增 ——
+    tail_budget_tokens: int | None = Field(
+        default=None, alias="TAIL_BUDGET_TOKENS",
+        description=(
+            "压缩后 tail 区段 tokens 的严格硬上限。"
+            "未设则取 min(8_000, effective_context_window() // 4)。"
+            "对齐 OpenCode MAX_PRESERVE_RECENT_TOKENS。"
+        ),
+    )
+    tail_candidate_turns: int = Field(
+        default=2, alias="TAIL_CANDIDATE_TURNS", ge=1,
+        description=(
+            "压缩后 tail 区段最多保留的 turn 数。"
+            "对齐 OpenCode DEFAULT_TAIL_TURNS。"
+        ),
+    )
+    compact_failure_streak_max: int = Field(
+        default=3, alias="COMPACT_FAILURE_STREAK_MAX", ge=1,
+        description=(
+            "连续 N 次结构性压缩失败后熔断,自动压缩暂停。"
+            "对齐 Claude Code MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES。"
+            "设极大值(99)等价关闭熔断,作回退手段。"
+        ),
+    )
 
     archive_enabled: bool = Field(default=True, alias="AGENT_LG_ARCHIVE_ENABLED")
     archive_dir: str = Field(default="", alias="AGENT_LG_ARCHIVE_DIR")
@@ -163,6 +187,15 @@ class Settings(BaseSettings):
         128K 窗口 + 20K → 108K。200K + 20K → 180K。
         """
         return self.effective_context_window() - self.compact_buffer_tokens
+
+    def effective_tail_budget(self) -> int:
+        """返回实际生效的 tail_budget_tokens。
+
+        优先级: .env / TAIL_BUDGET_TOKENS 显式 → min(8_000, ctx//4)。
+        """
+        if self.tail_budget_tokens is not None:
+            return self.tail_budget_tokens
+        return min(8_000, self.effective_context_window() // 4)
 
 
 _DEFAULT_CONTEXT_WINDOW = 128_000
