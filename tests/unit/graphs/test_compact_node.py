@@ -59,7 +59,7 @@ async def test_compact_node_returns_append_parts_and_event() -> None:
 
 
 @pytest.mark.asyncio
-async def test_compact_node_failure_returns_event_only() -> None:
+async def test_compact_node_failure_propagates_error() -> None:
     """LLM 失败 → runner 抛异常,node 不再吞掉(Task 5+ 行为)。"""
     class BoomLLM:
         async def ainvoke(self, *args, **kwargs):

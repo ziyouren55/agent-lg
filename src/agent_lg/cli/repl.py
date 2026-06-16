@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import time
 from typing import Any
 from uuid import uuid4
@@ -32,7 +33,7 @@ from agent_lg.cli.render import Renderer, RendererFactory, default_renderer_fact
 from agent_lg.cli.slash import dispatch
 from agent_lg.cli.stdin_source import StdinInputSource
 from agent_lg.config.settings import Settings
-from agent_lg.errors import AgentError, CompactionError
+from agent_lg.errors import AgentError
 from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
 from agent_lg.llm.client import DefaultLLMClient
@@ -42,6 +43,8 @@ from agent_lg.tools.assembly import assemble_tools
 from agent_lg.compaction import compact_transcript
 from agent_lg.transcript import ToolResult, Transcript
 from agent_lg.utils.event_log import EventLogSink, open_session
+
+_logger = logging.getLogger(__name__)
 
 DOUBLE_INTERRUPT_WINDOW_SEC = 1.0
 
@@ -287,10 +290,14 @@ class Repl:
                 summary_max_chars=self.settings.compact_summary_max_chars,
                 trigger="manual",
             )
-        except CompactionError as e:
-            self.console.print(f"[red]压缩失败：{e}[/red]")
-            return
         except Exception as e:
+            # 两类失败合并处理:
+            #   - CompactionError: runner 自报的结构性失败 (空 summary 等)
+            #   - 其他 Exception: LLM client / network / 上游不可控错误
+            # 对用户都呈现"这次压缩没成功",所以打 panel + 跳过 aupdate_state
+            # (不脏 state) + 不传播。_logger.exception 留 traceback 给
+            # 开发者排查 (不只是 e.__str__,免得后续配置 / wiring bug 被静默吞掉)。
+            _logger.exception("compact_transcript 失败 (manual /compact)")
             self.console.print(f"[red]压缩失败：{e}[/red]")
             return
 
