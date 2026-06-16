@@ -1,5 +1,40 @@
 # 变更记录
 
+## 2026-06-16 — 方向 4:tail_budget 硬上限 + L5 熔断 (spec mydocs/specs/2026-06-16-compaction-direction-4-design.md)
+
+**修改文件**:
+- `src/agent_lg/config/settings.py`:**删** `compact_preserve_recent_chars`(方向 3 字段);**加** `tail_budget_tokens: int|None`(显式覆写,留空走 `effective_tail_budget()`)、`tail_candidate_turns: int=2`(候选窗口大小,对齐 OpenCode `DEFAULT_TAIL_TURNS`)、`compact_failure_streak_max: int=3`(L5 熔断阈值,对齐 CC `MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES`);加 `effective_tail_budget()` 方法(`min(8000, ctx//4)` 默认上限,对齐 OpenCode `MAX_PRESERVE_RECENT_TOKENS`)
+- `src/agent_lg/compaction/policy.py`:`pick_split_point` 重写 — 三态返回(0=head_empty / `len(transcript)`=tail_too_large / 物理 split idx),双层 turn→step 切分,严格硬上限 `tail_tokens <= tail_budget_tokens`
+- `src/agent_lg/compaction/runner.py`:`compact_transcript` 新签名 `(*, transcript, client, tail_budget_tokens, compact_threshold_tokens=0, failure_streak_max=3, prior_streak=0, tail_candidate_turns=2, summary_max_chars, trigger="auto"|"manual")`;`CompactStats` 加 11 个观测字段(`noop`/`noop_reason`/`kept_turns`/`kept_steps`/`tail_tokens`/`tail_budget_tokens`/`summary_output_tokens`/`post_compact_view_tokens`/`still_overflow`/`streak_after`/`breaker_tripped`),**删** `success`/`trigger`/`chars_*`/`error_message`(方向 3 旧字段);streak 规则:`head_empty` 不增(上游误判)/ `tail_too_large` 与 `still_overflow` +1 / 成功且非 still_overflow → 0 / LLM 异常抛 `CompactionError` 不写 stats
+- `src/agent_lg/errors/types.py`:加 `CompactionError(AgentError)`,从 `agent_lg.errors` 导出
+- `src/agent_lg/graphs/state.py`:`ReactState` 加 `compact_failure_streak: Annotated[int, lambda _o, n: n]`;`initial_react_state` 默认 0
+- `src/agent_lg/graphs/react.py`:`_route_compact` 加 `failure_streak_max: int` 参数,优先级 `enabled → streak >= max → should_compact → call_llm`(streak 触顶时短路 call_llm,不再 compact);`_make_compact_node` 改用新 `compact_transcript` 签名,return 带 `compact_failure_streak: stats.streak_after` 让 reducer override;`build_react_graph` 两处 `add_conditional_edges` 串 `failure_streak_max=settings.compact_failure_streak_max`
+- `src/agent_lg/cli/repl.py`:`_run_compact_now` 改用 `tail_budget_tokens=settings.effective_tail_budget()`,`prior_streak=0` reset 语义(spec §4.5,用户手动触发=reset 信号),`trigger="manual"`;失败合并 `except Exception` + `_logger.exception` 留 traceback,跳 `aupdate_state` 不脏 state
+- `src/agent_lg/cli/render.py`:`_render_compact_status` 加三新分支 — `breaker_tripped` 红 panel("⛔ Compact 熔断" + 提示用户 /compact 重置或 /reset 重开 turn)、`noop+head_empty` 黄文本(`tail_budget=N 装下整个 view`)、`noop+tail_too_large` 黄文本(`末步超 budget`);成功路径改用 `tokens_before/tokens_after`,不再读 `chars_*`
+
+**用户迁移**:
+- `.env` 里的 `COMPACT_PRESERVE_RECENT_CHARS=...` 已删,被 `extra="ignore"` 静默忽略
+- 想调 tail 预算: 设 `TAIL_BUDGET_TOKENS=N` 显式覆写 `effective_tail_budget()`(否则走 `min(8000, ctx//4)`)
+- 想调候选窗口: 设 `TAIL_CANDIDATE_TURNS=N`(默认 2,只在最后 N 个 turn 找切点;过小会 tail_too_large,过大会牺牲压缩比)
+- 想调熔断阈值: 设 `COMPACT_FAILURE_STREAK_MAX=N`(默认 3;连续 N 次结构性失败后 `_route_compact` 短路 call_llm,需要用户手动 /compact 重置)
+- 红 panel 触发条件: `stats.streak_after >= compact_failure_streak_max`,这时再触发的压缩会自己写红 panel + reset state
+
+**架构含义**:
+- `pick_split_point` 三态返回是核心解耦点 — runner / repl / route 都不再自行判定 head/tail 边界,统一从 stats 上读 `noop_reason`
+- streak 写回路径: graph 路径走 `_make_compact_node` return 字典 → reducer override;repl 路径走 `aupdate_state` 显式写 `compact_failure_streak: stats.streak_after`(用户手动 = `prior_streak=0` → 成功 reset / 失败 streak_after≤1)
+- 红 panel 渲染时机走 spec 选项 (a):`breaker_tripped` 落在 `CompactStats` 字段上,渲染层只读 event,不读 state
+
+**测试**:
+- 全量 690 passed,5 skipped(e2e 默认跳)
+- 单元覆盖:`pick_split_point` 8 个用例(三态全覆盖)、`compact_transcript` 在 head_empty/tail_too_large/still_overflow/正常 4 路径上的 streak 计算、`_route_compact` 熔断短路、`PanelRenderer._render_compact_status` 3 个新 panel、`_run_compact_now` 在 success/swallow/skip 三态
+- e2e `tests/e2e/test_compact_e2e.py` 改用 `TAIL_BUDGET_TOKENS=125`(token 等价于旧 `PRESERVE_RECENT_CHARS=500`)
+
+**已知遗留**:
+- `LLMClient.summarize` 协议返 `str` 不返 `usage`,`CompactStats.summary_output_tokens` 永远 None;若后续要做 summary 成本审计,需扩协议
+- repl 红 panel 用 `console.print` 文本,不是真正的 rich Panel(Repl 主路径文本输出风格,与 graph 内 Panel 异步渲染区分)
+
+---
+
 ## 2026-06-16 — 方向 3:压缩触发判定改用真实 input_tokens (spec mydocs/specs/2026-06-15-real-token-compaction-trigger-design.md)
 
 **修改文件**:
