@@ -106,3 +106,25 @@ async def test_initial_react_state_includes_last_input_tokens_zero() -> None:
 
     s = initial_react_state("hello")
     assert s["last_input_tokens"] == 0
+
+
+def test_initial_react_state_has_compact_failure_streak() -> None:
+    """方向 4: 初始 streak 为 0。"""
+    from agent_lg.graphs.state import initial_react_state
+
+    s = initial_react_state("hello")
+    assert s["compact_failure_streak"] == 0
+
+
+def test_react_state_compact_failure_streak_reducer_override() -> None:
+    """两次写入应取后者(LangGraph reducer 覆盖语义)。"""
+    from typing import get_args, get_type_hints
+
+    from agent_lg.graphs.state import ReactState
+
+    hints = get_type_hints(ReactState, include_extras=True)
+    args = get_args(hints["compact_failure_streak"])
+    reducer = args[1]
+    assert callable(reducer)
+    assert reducer(2, 5) == 5
+    assert reducer(0, 1) == 1

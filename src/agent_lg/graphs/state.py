@@ -37,6 +37,8 @@ class ReactState(TypedDict):
     prune_events: Annotated[list[PruneStats], operator.add]
     compact_events: Annotated[list[dict[str, Any]], operator.add]
     last_input_tokens: Annotated[int, lambda _old, new: new]
+    # 方向 4: compact 连续失败计数; runner 写, _route_compact 读熔断
+    compact_failure_streak: Annotated[int, lambda _old, new: new]
 
 
 def initial_react_state(user_input: str) -> ReactState:
@@ -52,4 +54,5 @@ def initial_react_state(user_input: str) -> ReactState:
         "prune_events": [],
         "compact_events": [],
         "last_input_tokens": 0,
+        "compact_failure_streak": 0,
     }
