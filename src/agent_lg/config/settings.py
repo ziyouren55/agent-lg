@@ -71,9 +71,6 @@ class Settings(BaseSettings):
             "对齐 OpenCode COMPACTION_BUFFER=20_000。允许 0,禁止负数。"
         ),
     )
-    compact_preserve_recent_chars: int = Field(
-        default=32_000, alias="COMPACT_PRESERVE_RECENT_CHARS"
-    )
     compact_summary_max_chars: int = Field(
         default=4_000, alias="COMPACT_SUMMARY_MAX_CHARS"
     )

@@ -275,9 +275,9 @@ def test_compact_defaults_after_refactor(
 
     assert s.compact_enabled is True
     assert s.compact_buffer_tokens == 20_000
-    assert s.compact_preserve_recent_chars == 32_000
     assert s.compact_summary_max_chars == 4_000
     assert not hasattr(s, "compact_trigger_chars")  # 字段已删
+    assert not hasattr(s, "compact_preserve_recent_chars")  # 方向 4 删除
 
 
 def test_compact_buffer_tokens_overridable_via_env(

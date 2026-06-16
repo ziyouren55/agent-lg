@@ -3,10 +3,10 @@
 场景：
   - MODEL_CONTEXT_WINDOW=1010 + COMPACT_BUFFER_TOKENS=10 → threshold=1000 tokens
     (首轮 last_input_tokens=0 走 chars/4 降级,~4000 chars 即可触发);
-    compact_preserve_recent_chars=500
+    TAIL_BUDGET_TOKENS=125 (≈500 chars) 控制压后保留量
   - 第一轮：让 agent 读 tests/e2e/_repl_driver.py（3 KB），回答后 transcript 超阈值
   - 第二轮：让 agent 读 tests/e2e/test_repl_sigint.py，验证：
-      1. compact 节点确实触发过（compact_events 非空且 success=True）
+      1. compact 节点确实触发过（compact_events 非空且至少一条 noop=False）
       2. 第二轮 agent 能正确调用 read_file 并给出实质性回答（非空、非乱码）
 
 运行：pytest --run-e2e tests/e2e/test_compact_e2e.py -v -s
@@ -34,7 +34,7 @@ async def test_compact_fires_and_second_turn_works(monkeypatch: pytest.MonkeyPat
     # 设置紧凑阈值：MODEL_CONTEXT_WINDOW=1010 + COMPACT_BUFFER_TOKENS=10 → threshold=1000
     monkeypatch.setenv("MODEL_CONTEXT_WINDOW", "1010")
     monkeypatch.setenv("COMPACT_BUFFER_TOKENS", "10")
-    monkeypatch.setenv("COMPACT_PRESERVE_RECENT_CHARS", "500")
+    monkeypatch.setenv("TAIL_BUDGET_TOKENS", "125")
     monkeypatch.setenv("LOG_ENABLED", "false")
 
     from agent_lg.config.settings import get_settings
@@ -96,7 +96,7 @@ async def test_compact_fires_and_second_turn_works(monkeypatch: pytest.MonkeyPat
         "两轮结束后 compact_events 仍为空——压缩从未触发。\n"
         f"transcript 长度={len(snapshot2.values.get('transcript', []))}"
     )
-    successful = [e for e in compact_events2 if e.get("success")]
+    successful = [e for e in compact_events2 if not e.get("noop", False)]
     assert successful, f"compact_events 里没有成功的压缩记录：{compact_events2}"
 
     # ── 断言：第二轮 agent 实际调用了 read_file ──────────────────────────────

@@ -310,18 +310,36 @@ class PanelRenderer:
         if not events:
             return []
         latest = events[-1]
-        success = latest.get("success", False)
-        chars_before = latest.get("chars_before", 0)
-        chars_after = latest.get("chars_after", 0)
 
-        if success:
-            saved = chars_before - chars_after
-            return [Text.from_markup(
-                f"[dim]✓ 上下文压缩完成（{chars_before:,} → {chars_after:,} 字，节省 {saved:,} 字）[/dim]"
+        if latest.get("breaker_tripped", False):
+            streak = latest.get("streak_after", 0)
+            return [Panel(
+                f"compact 连续失败 {streak} 次，已熔断本 turn 路由。\n"
+                f"建议: 手动 /compact 重置, 或 /reset 重开 turn。",
+                title="⛔ Compact 熔断",
+                border_style="red",
             )]
-        else:
-            err = latest.get("error_message", "未知原因")
-            return [Text.from_markup(f"[yellow]✗ 压缩失败：{err}（主推理已继续）[/yellow]")]
+
+        if latest.get("noop", False):
+            reason = latest.get("noop_reason")
+            budget = latest.get("tail_budget_tokens", 0)
+            if reason == "head_empty":
+                return [Text.from_markup(
+                    f"[yellow]⏭ 跳过压缩 (head_empty: tail_budget={budget} 装下整个 view)[/yellow]"
+                )]
+            if reason == "tail_too_large":
+                return [Text.from_markup(
+                    f"[yellow]⏭ 跳过压缩 (tail_too_large: 末步超 budget={budget})[/yellow]"
+                )]
+            return [Text.from_markup(f"[yellow]⏭ 跳过压缩 ({reason})[/yellow]")]
+
+        tokens_before = latest.get("tokens_before", 0)
+        tokens_after = latest.get("tokens_after", 0)
+        saved = tokens_before - tokens_after
+        return [Text.from_markup(
+            f"[dim]✓ 上下文压缩完成 ({tokens_before:,} → {tokens_after:,} tokens, "
+            f"节省 {saved:,})[/dim]"
+        )]
 
     def _render_reflection_panel(self, ev: dict) -> Panel:
         body_lines = [

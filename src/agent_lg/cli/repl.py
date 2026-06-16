@@ -32,14 +32,14 @@ from agent_lg.cli.render import Renderer, RendererFactory, default_renderer_fact
 from agent_lg.cli.slash import dispatch
 from agent_lg.cli.stdin_source import StdinInputSource
 from agent_lg.config.settings import Settings
-from agent_lg.errors import AgentError
+from agent_lg.errors import AgentError, CompactionError
 from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
 from agent_lg.llm.client import DefaultLLMClient
 from agent_lg.llm.factory import resolve_client_protocol
 from agent_lg.runtime import CancellationToken, run_turn
 from agent_lg.tools.assembly import assemble_tools
-from agent_lg.compaction import compact_transcript, pick_split_point
+from agent_lg.compaction import compact_transcript
 from agent_lg.transcript import ToolResult, Transcript
 from agent_lg.utils.event_log import EventLogSink, open_session
 
@@ -256,7 +256,10 @@ class Repl:
         self.app.update_state(config, {"transcript": synthetic})
 
     async def _run_compact_now(self) -> None:
-        """手动触发上下文压缩。失败只打 panel，不抛。"""
+        """手动触发上下文压缩。失败只打 panel，不抛。
+
+        spec §4.5 reset 语义: 用户手动 = prior_streak=0; 绕过 streak 熔断检查。
+        """
         if self.llm is None:
             self.console.print("[red]压缩失败：llm 未初始化[/red]")
             return
@@ -270,39 +273,47 @@ class Repl:
             self.console.print("[dim]transcript 为空，跳过压缩[/dim]")
             return
 
-        split_idx = pick_split_point(
-            transcript,
-            preserve_chars=self.settings.compact_preserve_recent_chars,
-        )
-        if split_idx <= 0:
-            self.console.print("[dim]待压缩内容不足，跳过[/dim]")
-            return
-
         self.console.print("[dim]正在压缩上下文…[/dim]")
         client = DefaultLLMClient(self.llm, provider=resolve_client_protocol(self.settings))
-        new_parts, stats = await compact_transcript(
-            transcript,
-            client=client,
-            split_idx=split_idx,
-            trigger="manual",
-            summary_max_chars=self.settings.compact_summary_max_chars,
-        )
+        try:
+            new_parts, stats = await compact_transcript(
+                transcript=transcript,
+                client=client,
+                tail_budget_tokens=self.settings.effective_tail_budget(),
+                compact_threshold_tokens=self.settings.compact_threshold_tokens(),
+                failure_streak_max=self.settings.compact_failure_streak_max,
+                prior_streak=0,
+                tail_candidate_turns=self.settings.tail_candidate_turns,
+                summary_max_chars=self.settings.compact_summary_max_chars,
+                trigger="manual",
+            )
+        except CompactionError as e:
+            self.console.print(f"[red]压缩失败：{e}[/red]")
+            return
+        except Exception as e:
+            self.console.print(f"[red]压缩失败：{e}[/red]")
+            return
 
         await self.app.aupdate_state(
             self.config,
             {
                 "transcript": new_parts,
                 "compact_events": [stats.model_dump()],
+                "compact_failure_streak": stats.streak_after,
             },
         )
 
-        if stats.success:
+        if stats.breaker_tripped:
             self.console.print(
-                f"[green]压缩完成：{stats.chars_before:,} → {stats.chars_after:,} 字[/green]"
+                f"[red]Compact 已熔断 (连续失败 {stats.streak_after} 次)[/red]"
             )
+        elif stats.noop and stats.noop_reason == "head_empty":
+            self.console.print("[yellow]待压缩内容不足 (head_empty)，已跳过[/yellow]")
+        elif stats.noop and stats.noop_reason == "tail_too_large":
+            self.console.print("[yellow]末步超 budget (tail_too_large)，已跳过[/yellow]")
         else:
             self.console.print(
-                f"[red]压缩失败：{stats.error_message}[/red]"
+                f"[green]压缩完成：{stats.tokens_before:,} → {stats.tokens_after:,} tokens[/green]"
             )
 
     def _print_banner(self) -> None:

@@ -95,7 +95,7 @@ def _make_test_settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
     return Settings(  # type: ignore[call-arg]
         compact_enabled=True,
         compact_buffer_tokens=20_000,
-        compact_preserve_recent_chars=800,
+        tail_budget_tokens=8_000,
         compact_summary_max_chars=4_000,
     )
 
@@ -131,16 +131,16 @@ def _make_repl(
 async def test_run_compact_now_appends_summary_and_anchor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """成功路径：compact_transcript 返回 [summary, anchor]，追加到 transcript，
-    compact_events 也写入一条成功记录。"""
+    """成功路径:compact_transcript 返回 [summary, anchor], 追加到 transcript,
+    compact_events 写入一条非 noop 记录, anchor.trigger == 'manual'。"""
     settings = _make_test_settings(monkeypatch)
 
-    # 足够长的 transcript，保证 pick_split_point 返回 > 0
-    def _make_big_transcript(n: int = 20) -> list:
+    # 足够长的 transcript: 用 ~60K chars (≈15K tokens) 撑爆 8K tail_budget
+    def _make_big_transcript(n: int = 80) -> list:
         out = []
         for i in range(n):
-            out.append(UserText(content=f"q{i}-" + "x" * 100))
-            out.append(AssistantText(content=f"a{i}-" + "y" * 100))
+            out.append(UserText(content=f"q{i}-" + "x" * 400))
+            out.append(AssistantText(content=f"a{i}-" + "y" * 400))
         return out
 
     initial = _make_big_transcript()
@@ -153,11 +153,11 @@ async def test_run_compact_now_appends_summary_and_anchor(
 
     await repl._run_compact_now()
 
-    # aupdate_state が呼ばれたこと
+    # aupdate_state called once
     assert len(app.update_calls) == 1
     update = app.update_calls[0]
 
-    # transcript には summary + anchor の 2 件が追加されている
+    # transcript: summary + anchor 2 件
     appended = update["transcript"]
     assert len(appended) == 2
     summary, anchor = appended
@@ -166,31 +166,40 @@ async def test_run_compact_now_appends_summary_and_anchor(
     assert isinstance(anchor, Compaction)
     assert anchor.trigger == "manual"
 
-    # compact_events が 1 件追加されている
+    # compact_events: 一条非 noop 成功记录
     events = update["compact_events"]
     assert len(events) == 1
     ev = events[0]
-    assert ev["success"] is True
-    assert ev["trigger"] == "manual"
+    assert ev["noop"] is False
+    assert ev["replaced_count"] > 0
+    assert ev["appended_summary_id"] == summary.id
+    # streak 重置为 0 (成功且未 still_overflow)
+    assert ev["streak_after"] == 0
+    assert ev["breaker_tripped"] is False
 
-    # console に成功メッセージが出力されている
+    # streak 同步写回 state
+    assert update["compact_failure_streak"] == 0
+
+    # console 成功消息
     text = out.getvalue()
-    assert "压缩完成" in text or "complete" in text.lower() or "字" in text
+    assert "压缩完成" in text or "tokens" in text
 
 
 @pytest.mark.asyncio
 async def test_run_compact_now_swallows_llm_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """LLM が例外を投げても _run_compact_now は例外を伝播しない。
-    compact_transcript が失敗記録を返すため aupdate_state は呼ばれる。"""
+    """LLM 抛异常: _run_compact_now 不传播, 打 panel, 跳过 aupdate_state。
+
+    Task 5 之后 runner 在 LLM 异常时直接抛 (不再返回 success=False stats),
+    repl 抓 CompactionError + 通用 Exception 后只打红色错误。"""
     settings = _make_test_settings(monkeypatch)
 
-    def _make_big_transcript(n: int = 20) -> list:
+    def _make_big_transcript(n: int = 80) -> list:
         out = []
         for i in range(n):
-            out.append(UserText(content=f"q{i}-" + "x" * 100))
-            out.append(AssistantText(content=f"a{i}-" + "y" * 100))
+            out.append(UserText(content=f"q{i}-" + "x" * 400))
+            out.append(AssistantText(content=f"a{i}-" + "y" * 400))
         return out
 
     initial = _make_big_transcript()
@@ -205,32 +214,23 @@ async def test_run_compact_now_swallows_llm_error(
     # should NOT raise
     await repl._run_compact_now()
 
-    # LLM failure means compact_transcript returns ([], stats(success=False))
-    # new_parts is [], so transcript update gets []
-    # compact_events gets [failure stats]
-    assert len(app.update_calls) == 1
-    update = app.update_calls[0]
-    appended = update["transcript"]
-    assert appended == []  # no new parts
+    # 异常路径: 不写 state
+    assert app.update_calls == []
 
-    events = update["compact_events"]
-    assert len(events) == 1
-    assert events[0]["success"] is False
-    assert "network error" in events[0]["error_message"]
-
-    # console に失敗メッセージが出力されている
+    # console 失败消息
     text = out.getvalue()
-    assert "失败" in text or "error" in text.lower()
+    assert "失败" in text or "error" in text.lower() or "network" in text.lower()
 
 
 @pytest.mark.asyncio
 async def test_run_compact_now_skips_when_not_enough(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """transcript が短くて pick_split_point が 0 を返すとき LLM を呼ばず skip する。"""
+    """transcript 短 → tail_budget 装得下 → noop=head_empty。
+    LLM 不应被调用; aupdate_state 仍写一次 (含 noop stats)。"""
     settings = _make_test_settings(monkeypatch)
 
-    # とても短い transcript（preserve_recent_chars=800 に対して余裕で収まる）
+    # very short transcript, comfortably under 8000 tail_budget tokens
     initial = [
         UserText(content="hi"),
         AssistantText(content="hello"),
@@ -248,10 +248,19 @@ async def test_run_compact_now_skips_when_not_enough(
 
     await repl._run_compact_now()
 
-    assert llm_called == [], "LLM should not be called when skip"
-    assert app.update_calls == [], "aupdate_state should not be called when skip"
+    assert llm_called == [], "LLM should not be called on noop"
+    # 新行为: noop 也写 stats (transcript=[] + compact_events=[stats])
+    assert len(app.update_calls) == 1
+    update = app.update_calls[0]
+    assert update["transcript"] == []
+    assert len(update["compact_events"]) == 1
+    ev = update["compact_events"][0]
+    assert ev["noop"] is True
+    assert ev["noop_reason"] == "head_empty"
+    assert update["compact_failure_streak"] == 0  # head_empty 不计 streak
+
     text = out.getvalue()
-    assert "跳过" in text or "skip" in text.lower() or "不足" in text
+    assert "head_empty" in text or "跳过" in text or "装下" in text or "不足" in text
 
 
 @pytest.mark.asyncio

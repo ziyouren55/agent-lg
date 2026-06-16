@@ -605,11 +605,10 @@ def test_renderer_dispatches_compact_ended_success() -> None:
         "data": {
             "output": {
                 "compact_events": [{
-                    "success": True,
-                    "trigger": "auto",
-                    "chars_before": 60000,
-                    "chars_after": 32500,
-                    "error_message": "",
+                    "noop": False,
+                    "tokens_before": 60000,
+                    "tokens_after": 32500,
+                    "breaker_tripped": False,
                 }]
             }
         },
@@ -621,7 +620,8 @@ def test_renderer_dispatches_compact_ended_success() -> None:
     assert "60" in str(items[0])
 
 
-def test_renderer_dispatches_compact_ended_failure() -> None:
+def test_renderer_dispatches_compact_ended_noop_head_empty() -> None:
+    """方向 4 新增: noop head_empty 走 yellow 跳过文字."""
     from rich.text import Text
     r, _ = _make_renderer_with_console(force_terminal=True)
     event = {
@@ -630,11 +630,12 @@ def test_renderer_dispatches_compact_ended_failure() -> None:
         "data": {
             "output": {
                 "compact_events": [{
-                    "success": False,
-                    "trigger": "auto",
-                    "chars_before": 60000,
-                    "chars_after": 60000,
-                    "error_message": "LLM down",
+                    "noop": True,
+                    "noop_reason": "head_empty",
+                    "tail_budget_tokens": 8000,
+                    "tokens_before": 200,
+                    "tokens_after": 200,
+                    "breaker_tripped": False,
                 }]
             }
         },
@@ -642,7 +643,63 @@ def test_renderer_dispatches_compact_ended_failure() -> None:
     items = r._dispatch(event)
     assert len(items) == 1
     assert isinstance(items[0], Text)
-    assert "失败" in str(items[0])
+    text = str(items[0])
+    assert "head_empty" in text or "装下" in text or "跳过" in text
+    assert "压缩完成" not in text
+
+
+def test_renderer_dispatches_compact_ended_noop_tail_too_large() -> None:
+    """方向 4 新增: noop tail_too_large 走 yellow 跳过文字."""
+    from rich.text import Text
+    r, _ = _make_renderer_with_console(force_terminal=True)
+    event = {
+        "event": "on_chain_end",
+        "name": "compact",
+        "data": {
+            "output": {
+                "compact_events": [{
+                    "noop": True,
+                    "noop_reason": "tail_too_large",
+                    "tail_budget_tokens": 8000,
+                    "tokens_before": 12000,
+                    "tokens_after": 12000,
+                    "breaker_tripped": False,
+                }]
+            }
+        },
+    }
+    items = r._dispatch(event)
+    assert len(items) == 1
+    assert isinstance(items[0], Text)
+    text = str(items[0])
+    assert "tail_too_large" in text or "末步" in text or "超" in text
+    assert "压缩完成" not in text
+
+
+def test_renderer_dispatches_compact_ended_breaker_tripped() -> None:
+    """方向 4 新增: breaker_tripped 出 red Panel."""
+    r, _ = _make_renderer_with_console(force_terminal=True)
+    event = {
+        "event": "on_chain_end",
+        "name": "compact",
+        "data": {
+            "output": {
+                "compact_events": [{
+                    "noop": False,
+                    "tokens_before": 60000,
+                    "tokens_after": 60000,
+                    "streak_after": 3,
+                    "breaker_tripped": True,
+                }]
+            }
+        },
+    }
+    items = r._dispatch(event)
+    assert len(items) == 1
+    assert isinstance(items[0], Panel)
+    assert items[0].border_style == "red"
+    body = str(items[0].renderable)
+    assert "熔断" in body or "连续失败" in body
 
 
 def test_renderer_skips_compact_event_without_events_list() -> None:
@@ -764,7 +821,7 @@ def test_compact_start_shows_dim_text_in_non_debug() -> None:
 
 
 def test_compact_end_success_shows_dim_text() -> None:
-    """compact 完成（成功）显示单行含字数的 dim 文字，不是 Panel。"""
+    """compact 完成（成功）显示单行含 token 数的 dim 文字，不是 Panel。"""
     from rich.text import Text
 
     r = _make_renderer()
@@ -772,33 +829,36 @@ def test_compact_end_success_shows_dim_text() -> None:
         "event": "on_chain_end",
         "name": "compact",
         "data": {"output": {"compact_events": [
-            {"success": True, "chars_before": 3000, "chars_after": 1800, "trigger": "auto"}
+            {"noop": False, "tokens_before": 3000, "tokens_after": 1800,
+             "breaker_tripped": False}
         ]}},
     }
     items = r._dispatch(event)
     assert len(items) == 1
     assert isinstance(items[0], Text)
     text = str(items[0])
-    assert "3" in text   # chars_before
-    assert "1" in text   # chars_after
+    assert "3" in text   # tokens_before
+    assert "1" in text   # tokens_after
     assert "压缩" in text
 
 
-def test_compact_end_failure_shows_warning_text() -> None:
-    """compact 失败显示警告文字。"""
+def test_compact_end_noop_shows_warning_text() -> None:
+    """compact noop 显示黄色跳过文字。"""
     r = _make_renderer()
     event = {
         "event": "on_chain_end",
         "name": "compact",
         "data": {"output": {"compact_events": [
-            {"success": False, "chars_before": 3000, "chars_after": 3000,
-             "error_message": "LLM returned empty summary", "trigger": "auto"}
+            {"noop": True, "noop_reason": "head_empty",
+             "tail_budget_tokens": 8000,
+             "tokens_before": 200, "tokens_after": 200,
+             "breaker_tripped": False}
         ]}},
     }
     items = r._dispatch(event)
     assert len(items) == 1
     text = str(items[0])
-    assert "失败" in text
+    assert "跳过" in text or "head_empty" in text or "装下" in text
 
 
 async def test_render_extension_granted_panel() -> None:
