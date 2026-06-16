@@ -36,10 +36,24 @@ def create_chat_model(
         "api_key": cfg.llm_api_key.get_secret_value(),
         "model": cfg.llm_model_id,
         "temperature": cfg.llm_temperature,
+        # langchain-openai 只在 base_url/http_client 全空时自动开 stream_usage;
+        # 我们 LiteLLM 网关一定带 base_url,http_capture 还会塞 http_async_client,
+        # 必显式开,否则流式响应不带 include_usage,usage_metadata 永远空,
+        # 触发判定的 last_input_tokens 拿不到真值,只能退回 chars/4 fallback。
+        # ChatAnthropic 同名参数默认就是 True,显式传 True 也兼容。
+        "stream_usage": True,
     }
+    # base_url 参数名按底层 chat 类区分:
+    # - ChatOpenAI: base_url=
+    # - ChatAnthropic: anthropic_api_url=
     if cfg.llm_base_url:
-        kwargs["base_url"] = cfg.llm_base_url
-    if cfg.llm_http_capture_enabled:
+        if meta.client_protocol == "anthropic":
+            kwargs["anthropic_api_url"] = cfg.llm_base_url
+        else:
+            kwargs["base_url"] = cfg.llm_base_url
+    # HTTP capture 仅对 ChatOpenAI 路径生效——它接受 http_async_client kwarg。
+    # ChatAnthropic 内部 hardcode 构造 httpx,没有注入点;若需抓包改走代理或日志层。
+    if cfg.llm_http_capture_enabled and meta.client_protocol != "anthropic":
         kwargs["http_async_client"] = make_http_client(
             capture_dir=Path(cfg.llm_http_capture_dir)
         )
