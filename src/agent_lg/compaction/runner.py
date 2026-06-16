@@ -1,4 +1,18 @@
-"""compact 主流程：head → LLM → summary AssistantText + Compaction 锚点。"""
+"""compact 主流程：head → LLM → summary AssistantText + Compaction 锚点。
+
+方向 4 (Task 5) 重写:
+- 入参用 tail_budget_tokens (取代旧 preserve_recent_chars)
+- pick_split_point 在 view 上算切点; split==0 → head_empty noop;
+  split==len(view) → tail_too_large noop
+- 调 LLM summarize head, 拼 summary AssistantText + Compaction 锚点
+- 压后再算 view tokens 与 compact_threshold_tokens 比较 → still_overflow
+- streak: 结构性失败(noop / still_overflow)+1; 成功且非 still_overflow → 0;
+  LLM 失败抛异常(streak 由 caller 维持)
+
+返回 (new_parts, stats):
+- noop / still_overflow / 成功:都返回 stats; 成功还附 [summary, anchor]
+- LLM 异常:抛 RuntimeError, 不返回 stats
+"""
 from __future__ import annotations
 
 from typing import Literal
@@ -6,35 +20,28 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from agent_lg.compaction.estimate import estimate_chars
+from agent_lg.compaction.policy import pick_split_point
 from agent_lg.compaction.prompt import build_summary_system_prompt
 from agent_lg.llm.client import LLMClient
 from agent_lg.transcript import Transcript
-from agent_lg.transcript.parts import AssistantText, Compaction, Part
+from agent_lg.transcript.parts import AssistantText, Compaction, Part, TurnEnd
 
 
 class CompactStats(BaseModel):
     """单次压缩的统计；写进 compact_events 走 operator.add reducer。
 
-    方向 4 扩展观测字段 (Task 3): 给 runner / render / _route_compact 暴露
-    切点产物、压后体检与熔断器状态。Task 5 之前所有新字段均默认值, 仅 schema 扩展。
+    方向 4 (Task 3+5) schema: 完全 token-based, 不再保留方向 3 的
+    success/trigger/chars_*/error_message 旧字段(已无读者)。
     """
     model_config = ConfigDict(frozen=True)
 
-    # 方向 3 老字段: 原 success/trigger/chars_* 路径, Task 5 起会被新路径替换,
-    # 暂时给默认值避免新构造方式 (replaced_count=0, ...) 触发 missing-field 校验。
-    success: bool = False
-    trigger: Literal["auto", "manual"] = "auto"
-    chars_before: int = 0
-    chars_after: int = 0
-    error_message: str = ""
-
-    # 方向 4 新增: token-based 调用面 (Task 5 在 compact_transcript 内填值)
+    # token-based 调用面
     replaced_count: int = 0
     appended_summary_id: str | None = None
     tokens_before: int = 0
     tokens_after: int = 0
 
-    # 方向 4 新增观测字段
+    # 观测字段
     noop: bool = False
     noop_reason: Literal["head_empty", "tail_too_large"] | None = None
     kept_turns: int = 0
@@ -48,66 +55,106 @@ class CompactStats(BaseModel):
     breaker_tripped: bool = False
 
 
+def _estimate_view_tokens(parts: list[Part]) -> int:
+    return estimate_chars(parts) // 4
+
+
+def _count_turns_and_steps(parts: list[Part]) -> tuple[int, int]:
+    """tail 段里整 turn 数 (以 TurnEnd 划界) 与 step 数 (粗略=非 TurnEnd part 计 1)。"""
+    turns = sum(1 for p in parts if isinstance(p, TurnEnd))
+    steps = sum(1 for p in parts if not isinstance(p, TurnEnd))
+    return turns, steps
+
+
 async def compact_transcript(
-    transcript: list[Part],
     *,
+    transcript: list[Part],
     client: LLMClient,
-    split_idx: int,
-    trigger: Literal["auto", "manual"],
-    summary_max_chars: int,
+    tail_budget_tokens: int | None,
+    compact_threshold_tokens: int = 0,
+    failure_streak_max: int = 3,
+    prior_streak: int = 0,
+    tail_candidate_turns: int = 2,
+    summary_max_chars: int = 4000,
+    trigger: Literal["auto", "manual"] = "auto",
 ) -> tuple[list[Part], CompactStats]:
-    """压缩 transcript[:split_idx]，返回要追加的两条 Part + 统计。
+    """方向 4 主流程。
 
-    - 失败（split=0 / LLM 抛错）：返回 ([], CompactStats(success=False, ...))
-    - 成功：返回 ([summary_assistant_text, compaction_anchor], stats)
+    1. pick_split_point 在 view 上算切点;
+    2. split==0 → head_empty noop;
+    3. split==len(view) → tail_too_large noop;
+    4. 否则 LLM summarize head 段, 返回 [summary AssistantText, Compaction 锚点];
+    5. 压后再 estimate, 与 threshold 比对得 still_overflow;
+    6. streak: 结构性失败 +1, 成功且非 still_overflow → 0, LLM 失败抛异常不写 stats。
+
+    返回:
+      - new_parts: 成功路径 [summary, anchor]; noop 路径 []
+      - stats: 始终返回(LLM 异常时抛, 不返回)
     """
-    chars_before = estimate_chars(transcript)
+    view = Transcript.from_parts(transcript).filter_compacted().parts
+    tokens_before = _estimate_view_tokens(view)
 
-    if split_idx <= 0 or split_idx > len(transcript):
+    # 切点(在 view 上): pick_split_point 内部自己 filter_compacted, 我们传物理 transcript
+    # 但要拿 view 长度做 split == len(view) 判定。
+    # pick_split_point 返回:
+    #   0           → view 全装得下 (head_empty)
+    #   len(transcript) → 末 step 都装不下 (tail_too_large)
+    #   其他        → 物理 split 索引
+    # 注意:返回 len(transcript) 而不是 len(view), 因为映射结果要落到物理索引。
+    # 这里用"split == len(transcript) 等价于 tail_too_large"判定。
+    split_physical = pick_split_point(
+        transcript,
+        tail_budget_tokens=tail_budget_tokens if tail_budget_tokens is not None else 0,
+        tail_candidate_turns=tail_candidate_turns,
+    )
+
+    # noop 分支
+    if split_physical == 0:
+        new_streak = prior_streak + 1
         return [], CompactStats(
-            success=False,
-            trigger=trigger,
-            chars_before=chars_before,
-            chars_after=chars_before,
-            error_message="nothing to compact (split_idx out of range)",
+            replaced_count=0,
+            appended_summary_id=None,
+            tokens_before=tokens_before,
+            tokens_after=tokens_before,
+            noop=True,
+            noop_reason="head_empty",
+            tail_budget_tokens=tail_budget_tokens,
+            post_compact_view_tokens=tokens_before,
+            streak_after=new_streak,
+            breaker_tripped=new_streak >= failure_streak_max,
+        )
+    if split_physical >= len(transcript):
+        new_streak = prior_streak + 1
+        return [], CompactStats(
+            replaced_count=0,
+            appended_summary_id=None,
+            tokens_before=tokens_before,
+            tokens_after=tokens_before,
+            noop=True,
+            noop_reason="tail_too_large",
+            tail_budget_tokens=tail_budget_tokens,
+            post_compact_view_tokens=tokens_before,
+            streak_after=new_streak,
+            breaker_tripped=new_streak >= failure_streak_max,
         )
 
-    head = transcript[:split_idx]
-    tail = transcript[split_idx:]
-    if not head or not tail:
-        return [], CompactStats(
-            success=False,
-            trigger=trigger,
-            chars_before=chars_before,
-            chars_after=chars_before,
-            error_message="nothing to compact (head or tail empty)",
-        )
+    # 正常压缩
+    head = transcript[:split_physical]
+    tail = transcript[split_physical:]
+    kept_turns, kept_steps = _count_turns_and_steps(tail)
+    tail_tokens = _estimate_view_tokens(tail)
 
     system_prompt = build_summary_system_prompt(max_chars=summary_max_chars)
-
-    try:
-        summary_text = await client.summarize(
-            system=system_prompt,
-            messages=Transcript.from_parts(head).to_messages(),
-            trailing_user_prompt="请按模板输出摘要。",
-        )
-    except Exception as e:  # noqa: BLE001 — runner 必须吞所有异常
-        return [], CompactStats(
-            success=False,
-            trigger=trigger,
-            chars_before=chars_before,
-            chars_after=chars_before,
-            error_message=str(e),
-        )
-
+    # LLM 失败直接抛 (spec §4.4: 不计 streak, 由 caller 在异常路径维持原值)
+    summary_text = await client.summarize(
+        system=system_prompt,
+        messages=Transcript.from_parts(head).to_messages(),
+        trailing_user_prompt="请按模板输出摘要。",
+    )
+    summary_text = (summary_text or "").strip()
     if not summary_text:
-        return [], CompactStats(
-            success=False,
-            trigger=trigger,
-            chars_before=chars_before,
-            chars_after=chars_before,
-            error_message="LLM returned empty summary",
-        )
+        # 空 summary 视为 LLM 失败 — 抛异常,不计 streak
+        raise RuntimeError("LLM returned empty summary")
 
     summary = AssistantText(
         content=summary_text,
@@ -117,12 +164,32 @@ async def compact_transcript(
         tail_start_id=tail[0].id,
         trigger=trigger,
     )
+    new_parts: list[Part] = [summary, anchor]
+    replaced_count = len(head)
 
-    chars_after = estimate_chars([summary, *tail])
-    stats = CompactStats(
-        success=True,
-        trigger=trigger,
-        chars_before=chars_before,
-        chars_after=chars_after,
+    # 压后体检: 模拟 transcript + new_parts 的最新 view
+    post_transcript = transcript + new_parts
+    post_view = Transcript.from_parts(post_transcript).filter_compacted().parts
+    post_tokens = _estimate_view_tokens(post_view)
+    still_overflow = (
+        compact_threshold_tokens > 0 and post_tokens >= compact_threshold_tokens
     )
-    return [summary, anchor], stats
+
+    new_streak = (prior_streak + 1) if still_overflow else 0
+    stats = CompactStats(
+        replaced_count=replaced_count,
+        appended_summary_id=summary.id,
+        tokens_before=tokens_before,
+        tokens_after=post_tokens,
+        noop=False,
+        kept_turns=kept_turns,
+        kept_steps=kept_steps,
+        tail_tokens=tail_tokens,
+        tail_budget_tokens=tail_budget_tokens,
+        summary_output_tokens=None,  # LLMClient.summarize 当前协议不返 token usage
+        post_compact_view_tokens=post_tokens,
+        still_overflow=still_overflow,
+        streak_after=new_streak,
+        breaker_tripped=new_streak >= failure_streak_max,
+    )
+    return new_parts, stats

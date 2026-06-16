@@ -1,4 +1,13 @@
-"""compact_transcript 主流程：mock LLMClient 测路径。"""
+"""compact_transcript 主流程：mock LLMClient 测路径。
+
+方向 4 改造后的契约 (Task 5):
+- 入参用 tail_budget_tokens 取代旧 preserve_recent_chars
+- 返回 (new_parts, stats)：成功路径 new_parts=[summary, anchor]; noop / LLM 失败 new_parts=[]
+- noop 分支区分 head_empty (split==0) / tail_too_large (split==len(view))
+- 结构性失败 (head_empty / tail_too_large / still_overflow) → streak +1
+- 成功且非 still_overflow → streak 重置为 0
+- LLM 失败 → 抛异常,不写 stats(streak 由 caller 维持)
+"""
 from __future__ import annotations
 
 import pytest
@@ -7,6 +16,10 @@ from agent_lg.compaction.runner import CompactStats, compact_transcript
 from agent_lg.transcript import (
     AssistantText,
     Compaction,
+    StepStart,
+    ToolCall,
+    ToolResult,
+    TurnEnd,
     UserText,
 )
 
@@ -23,6 +36,7 @@ class _FakeClient:
         self.summary = summary
         self.raise_exc = raise_exc
         self.last_call: dict | None = None
+        self.call_count: int = 0
 
     async def summarize(
         self,
@@ -31,6 +45,7 @@ class _FakeClient:
         messages: list,
         trailing_user_prompt: str,
     ) -> str:
+        self.call_count += 1
         self.last_call = {
             "system": system,
             "messages": messages,
@@ -42,6 +57,11 @@ class _FakeClient:
 
 
 def _make_transcript(n: int) -> list:
+    """旧 helper:n 个简单 user/assistant 对话 (没有 turn 边界)。
+
+    注意:这种平铺结构没有 TurnEnd,policy 算法把整个 view 当成"单个 turn"
+    处理,主要给"轻量"路径测试用 (split==0 / split==len 边界)。
+    """
     out = []
     for i in range(n):
         out.append(UserText(content=f"q{i}-" + "x" * 50))
@@ -49,112 +69,203 @@ def _make_transcript(n: int) -> list:
     return out
 
 
-@pytest.mark.asyncio
-async def test_happy_path_returns_summary_and_anchor() -> None:
-    client = _FakeClient(summary="## 目标\n做事\n## 关键上下文\n无")
-    transcript = _make_transcript(10)
-    new_parts, stats = await compact_transcript(
-        transcript,
-        client=client,
-        split_idx=14,
-        trigger="auto",
-        summary_max_chars=4000,
+def _make_transcript_with_n_turns(n: int) -> list:
+    """造 n 个完整 turn (UserText + StepStart + AssistantText + TurnEnd)。
+
+    每 turn ~200 chars(50 tokens)。给 happy_path / still_overflow 留足切点空间。
+    """
+    out = []
+    for i in range(n):
+        out.append(UserText(content=f"q{i}-" + "x" * 100))
+        out.append(StepStart())
+        out.append(AssistantText(content=f"a{i}-" + "y" * 100))
+        out.append(TurnEnd(reason="normal"))
+    return out
+
+
+def _make_transcript_with_one_huge_tool_result() -> list:
+    """造一个 view, 末 turn 第 1 个 step 单独就 > tail_budget → tail_too_large。
+
+    末 turn = UserText + step (StepStart + ToolCall + ToolResult巨大) + TurnEnd
+    巨大 ToolResult ~25K tokens, budget=50 tokens → 第 1 step 撑不下 → split==len。
+    """
+    head_user = UserText(content="head")
+    head_step = StepStart()
+    head_asst = AssistantText(content="head reply")
+    head_end = TurnEnd(reason="normal")
+
+    last_user = UserText(content="last")
+    last_step = StepStart()
+    last_asst = AssistantText(content="x" * 50)
+    last_call = ToolCall(tool_call_id="c1", tool_name="t", args={})
+    huge_result = ToolResult(
+        tool_call_id="c1", tool_name="t", content="r" * 100_000
     )
-    assert stats.success is True
-    assert stats.trigger == "auto"
+    last_end = TurnEnd(reason="normal")
+    return [
+        head_user, head_step, head_asst, head_end,
+        last_user, last_step, last_asst, last_call, huge_result, last_end,
+    ]
+
+
+# =========================================================================
+# 方向 4 新测试 (Task 5)
+# =========================================================================
+
+
+@pytest.mark.asyncio
+async def test_compact_transcript_head_empty_returns_noop() -> None:
+    """整个 view 都装得下 tail_budget — split=0, noop, head_empty。
+
+    构造极小 view + 极大 budget → policy 返回 0 (整张 view 都进 tail) → runner
+    走 head_empty 分支,不调 LLM。
+    """
+    t = _make_transcript_with_n_turns(3)
+    client = _FakeClient(summary="should not be called")
+
+    new_parts, stats = await compact_transcript(
+        transcript=t,
+        client=client,
+        tail_budget_tokens=10**9,  # 超大,view 全装得下 → split=0
+        failure_streak_max=3,
+        prior_streak=0,
+    )
+
+    assert new_parts == []
+    assert stats.noop is True
+    assert stats.noop_reason == "head_empty"
+    assert stats.replaced_count == 0
+    assert stats.appended_summary_id is None
+    assert stats.streak_after == 1  # 结构性失败计 streak
+    assert stats.breaker_tripped is False  # 1 < 3
+    assert client.call_count == 0  # 没调 LLM
+
+
+@pytest.mark.asyncio
+async def test_compact_transcript_split_at_view_end_is_tail_too_large() -> None:
+    """split == len(view): 单 step 比整个 budget 还大 → tail_too_large。"""
+    t = _make_transcript_with_one_huge_tool_result()
+    client = _FakeClient(summary="not called")
+
+    new_parts, stats = await compact_transcript(
+        transcript=t,
+        client=client,
+        tail_budget_tokens=50,  # 末 step ToolResult ~25K tokens 远超
+        failure_streak_max=3,
+        prior_streak=2,
+    )
+
+    assert new_parts == []
+    assert stats.noop is True
+    assert stats.noop_reason == "tail_too_large"
+    assert stats.streak_after == 3
+    assert stats.breaker_tripped is True  # 2+1=3, 触顶
+    assert client.call_count == 0
+
+
+@pytest.mark.asyncio
+async def test_compact_transcript_happy_path_resets_streak() -> None:
+    """正常找到切点 → 调 LLM → 写 summary → streak 重置 0。
+
+    Note: summary_output_tokens 当前由于 LLMClient.summarize 协议返回 str
+    (不带 token usage), runner 无法填该字段, 设计为 None。
+    Task 5 deviations 中记录此点。
+    """
+    t = _make_transcript_with_n_turns(5)  # 5 turn ~250 tokens
+    client = _FakeClient(summary="历史 5 turn 摘要")
+
+    new_parts, stats = await compact_transcript(
+        transcript=t,
+        client=client,
+        tail_budget_tokens=80,  # 末 2 turn ~100 tokens, 撑不下 → 走细切, head 非空
+        failure_streak_max=3,
+        prior_streak=2,
+    )
+
+    assert stats.noop is False
+    assert stats.replaced_count > 0
+    assert stats.appended_summary_id is not None
     assert len(new_parts) == 2
     summary, anchor = new_parts
     assert isinstance(summary, AssistantText)
-    assert summary.metadata["is_summary"] is True
-    assert "做事" in summary.content
+    assert summary.metadata.get("is_summary") is True
     assert isinstance(anchor, Compaction)
-    # tail_start_id 指向 transcript[14]
-    assert anchor.tail_start_id == transcript[14].id
-    assert anchor.trigger == "auto"
+    assert stats.appended_summary_id == summary.id
+    assert stats.kept_turns >= 1
+    assert stats.kept_steps >= 1
+    assert stats.tail_tokens > 0
+    assert stats.tail_budget_tokens == 80
+    # summary_output_tokens 在当前 summarize 协议下为 None (deviation)
+    assert stats.summary_output_tokens is None
+    assert stats.streak_after == 0  # 成功 → 重置
+    assert stats.breaker_tripped is False
+    assert client.call_count == 1
 
 
 @pytest.mark.asyncio
-async def test_chars_before_after_recorded() -> None:
-    client = _FakeClient(summary="短摘要")
-    transcript = _make_transcript(10)
-    _, stats = await compact_transcript(
-        transcript,
-        client=client,
-        split_idx=14,
-        trigger="auto",
-        summary_max_chars=4000,
-    )
-    # before > after（压缩有效果）
-    assert stats.chars_before > stats.chars_after
-    assert stats.chars_after > 0
+async def test_compact_transcript_still_overflow_increments_streak() -> None:
+    """summary + tail 仍 ≥ compact_threshold → 算结构性失败。"""
+    t = _make_transcript_with_n_turns(5)
+    # client 返回一个非常长的 summary, 让 post_compact_view_tokens 仍 >= threshold
+    client = _FakeClient(summary="x" * 10**5)
 
-
-@pytest.mark.asyncio
-async def test_split_zero_returns_empty_and_failure() -> None:
-    """split_idx=0 → 没东西可压。"""
-    client = _FakeClient(summary="never called")
-    transcript = _make_transcript(2)
     new_parts, stats = await compact_transcript(
-        transcript,
+        transcript=t,
         client=client,
-        split_idx=0,
-        trigger="auto",
-        summary_max_chars=4000,
+        tail_budget_tokens=80,
+        compact_threshold_tokens=100,  # 阈值故意低: 长 summary 必然超
+        failure_streak_max=3,
+        prior_streak=0,
     )
-    assert new_parts == []
-    assert stats.success is False
-    assert "nothing" in stats.error_message.lower() or stats.error_message
-    # client.summarize 不应被调到
-    assert client.last_call is None
+
+    assert stats.noop is False  # 实际换了 head
+    assert len(new_parts) == 2
+    assert stats.still_overflow is True
+    assert stats.streak_after == 1
 
 
 @pytest.mark.asyncio
-async def test_llm_error_returns_failure_stats() -> None:
-    """LLM 抛错时返回 success=False，不冒泡。"""
-    client = _FakeClient(raise_exc=RuntimeError("LLM down"))
-    transcript = _make_transcript(10)
-    new_parts, stats = await compact_transcript(
-        transcript,
-        client=client,
-        split_idx=14,
-        trigger="auto",
-        summary_max_chars=4000,
-    )
-    assert new_parts == []
-    assert stats.success is False
-    assert "LLM down" in stats.error_message
+async def test_compact_transcript_llm_failure_does_not_increment_streak() -> None:
+    """spec §4.4: LLM 错误/取消不视为结构性失败 — streak 不增, 异常上抛。
+
+    streak 由调用者(react._route_compact / repl._run_compact_now)在异常路径
+    维持原值, runner 抛异常表示"这次没数据可写"; 不在异常里塞 stats。
+    """
+    t = _make_transcript_with_n_turns(5)
+
+    class _Boom:
+        async def summarize(self, *args, **kwargs):
+            raise RuntimeError("LLM 5xx")
+
+    with pytest.raises(RuntimeError, match="LLM 5xx"):
+        await compact_transcript(
+            transcript=t,
+            client=_Boom(),
+            tail_budget_tokens=80,
+            failure_streak_max=3,
+            prior_streak=2,
+        )
 
 
-@pytest.mark.asyncio
-async def test_manual_trigger_propagated_to_anchor() -> None:
-    client = _FakeClient(summary="s")
-    transcript = _make_transcript(5)
-    new_parts, stats = await compact_transcript(
-        transcript,
-        client=client,
-        split_idx=6,
-        trigger="manual",
-        summary_max_chars=4000,
-    )
-    assert stats.trigger == "manual"
-    anchor = new_parts[1]
-    assert isinstance(anchor, Compaction)
-    assert anchor.trigger == "manual"
+# =========================================================================
+# CompactStats schema 测试 (Task 3 期保留)
+# =========================================================================
 
 
 def test_compact_stats_is_frozen() -> None:
-    """CompactStats 必须 frozen，避免 state reducer 后被改。"""
+    """CompactStats 必须 frozen, 避免 state reducer 后被改。"""
     s = CompactStats(
-        success=True, trigger="auto", chars_before=100, chars_after=20
+        replaced_count=0,
+        appended_summary_id=None,
+        tokens_before=0,
+        tokens_after=0,
     )
     with pytest.raises((TypeError, ValueError)):
-        s.success = False  # type: ignore[misc]
+        s.noop = True  # type: ignore[misc]
 
 
 def test_compact_stats_new_fields_default():
-    """新增观测字段必须有合理默认,旧调用点不传也能构造。"""
-    from agent_lg.compaction.runner import CompactStats
-
+    """新增观测字段必须有合理默认, 旧调用点不传也能构造。"""
     s = CompactStats(
         replaced_count=0,
         appended_summary_id=None,
@@ -176,9 +287,7 @@ def test_compact_stats_new_fields_default():
 
 def test_compact_stats_noop_reason_literal():
     """noop_reason 仅接受 head_empty / tail_too_large / None。"""
-    import pytest
     from pydantic import ValidationError
-    from agent_lg.compaction.runner import CompactStats
 
     # 合法
     CompactStats(
@@ -210,8 +319,6 @@ def test_compact_stats_noop_reason_literal():
 
 def test_compact_stats_streak_and_breaker():
     """streak_after / breaker_tripped 字段单纯接受赋值即可,不做交叉校验。"""
-    from agent_lg.compaction.runner import CompactStats
-
     s = CompactStats(
         replaced_count=0,
         appended_summary_id=None,
