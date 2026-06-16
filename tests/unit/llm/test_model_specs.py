@@ -1,8 +1,12 @@
 """model_specs registry 单元测试。"""
 from __future__ import annotations
 
+import re
+
 from agent_lg.llm.model_specs import ModelSpec, get_model_spec
 
+
+# ---------- 既有: 基础前缀 / 日期版本号匹配 ----------
 
 def test_exact_match_gpt_4o_mini() -> None:
     spec = get_model_spec("gpt-4o-mini")
@@ -33,15 +37,13 @@ def test_unknown_model_returns_none() -> None:
 
 
 def test_longest_prefix_wins() -> None:
-    # gpt-4o-mini-2024-07-18 同时命中 "gpt-4o-mini" 和 "gpt-4o" 两个候选,
-    # 应取较长的 "gpt-4o-mini"
+    """gpt-4o-mini-2024-07-18 应命中 gpt-4o-mini 而非 gpt-4o。"""
     spec = get_model_spec("gpt-4o-mini-2024-07-18")
     assert spec is not None
     assert spec.model_id == "gpt-4o-mini"
 
 
 def test_gpt_41_distinguished_from_gpt_4() -> None:
-    # gpt-4.1 和 gpt-4 都注册时, gpt-4.1-mini-x 应命中 gpt-4.1-mini (最长)
     spec = get_model_spec("gpt-4.1-mini-2025-04-14")
     assert spec is not None
     assert spec.context_window == 1_000_000
@@ -52,3 +54,99 @@ def test_returns_dataclass_with_model_id_and_context_window() -> None:
     assert isinstance(spec, ModelSpec)
     assert spec.model_id == "gpt-4o-mini"
     assert isinstance(spec.context_window, int)
+
+
+# ---------- 新增: Claude 4.x minor 版本号 ----------
+
+def test_claude_opus_4_5_matches() -> None:
+    """claude-opus-4.5 应命中 claude-opus-4 系列正则 (minor 版本号可选)。"""
+    spec = get_model_spec("claude-opus-4.5")
+    assert spec is not None
+    assert spec.context_window == 200_000
+
+
+def test_claude_opus_4_8_matches() -> None:
+    spec = get_model_spec("claude-opus-4.8")
+    assert spec is not None
+    assert spec.context_window == 200_000
+
+
+def test_claude_sonnet_4_6_matches() -> None:
+    spec = get_model_spec("claude-sonnet-4.6")
+    assert spec is not None
+    assert spec.context_window == 200_000
+
+
+def test_claude_haiku_4_5_matches() -> None:
+    spec = get_model_spec("claude-haiku-4.5")
+    assert spec is not None
+    assert spec.context_window == 200_000
+
+
+def test_claude_opus_4_with_date_suffix() -> None:
+    """claude-opus-4-20250101 / claude-opus-4.5-20260101 都应命中。"""
+    spec = get_model_spec("claude-opus-4-20250101")
+    assert spec is not None
+    assert spec.context_window == 200_000
+
+    spec = get_model_spec("claude-opus-4.5-20260101")
+    assert spec is not None
+    assert spec.context_window == 200_000
+
+
+# ---------- 新增: LiteLLM 网关命名 (anthropic--claude-X) ----------
+
+def test_litellm_anthropic_prefix_strips() -> None:
+    """anthropic--claude-sonnet-4 应命中 claude-sonnet-4 系列。"""
+    spec = get_model_spec("anthropic--claude-sonnet-4")
+    assert spec is not None
+    assert spec.context_window == 200_000
+
+
+def test_litellm_openai_prefix_strips() -> None:
+    spec = get_model_spec("openai--gpt-4o-mini")
+    assert spec is not None
+    assert spec.context_window == 128_000
+
+
+def test_litellm_reversed_naming_anthropic_claude_4_6_sonnet() -> None:
+    """anthropic--claude-4.6-sonnet (LiteLLM 反转顺序: <minor>-<size>) 应命中。"""
+    spec = get_model_spec("anthropic--claude-4.6-sonnet")
+    assert spec is not None
+    assert spec.context_window == 200_000
+
+
+def test_litellm_reversed_naming_claude_4_opus() -> None:
+    spec = get_model_spec("claude-4-opus")
+    assert spec is not None
+    assert spec.context_window == 200_000
+
+
+def test_litellm_reversed_naming_with_prefix_claude_4_8_haiku() -> None:
+    spec = get_model_spec("anthropic--claude-4.8-haiku")
+    assert spec is not None
+    assert spec.context_window == 200_000
+
+
+# ---------- 新增: 不该匹配的反例 ----------
+
+def test_random_string_does_not_match_any_pattern() -> None:
+    assert get_model_spec("foo-bar-baz") is None
+
+
+def test_partial_claude_does_not_match() -> None:
+    """裸 'claude' 不带版本号不应命中任何 pattern。"""
+    assert get_model_spec("claude") is None
+
+
+def test_claude_3_does_not_match_4_pattern() -> None:
+    """claude-opus-3 不该命中 claude-opus-4 pattern。"""
+    assert get_model_spec("claude-opus-3") is None
+
+
+# ---------- 新增: dataclass 字段 ----------
+
+def test_model_spec_has_pattern_field() -> None:
+    spec = get_model_spec("gpt-4o-mini")
+    assert spec is not None
+    assert isinstance(spec.pattern, re.Pattern)
