@@ -4,7 +4,8 @@
 - 入参用 tail_budget_tokens 取代旧 preserve_recent_chars
 - 返回 (new_parts, stats)：成功路径 new_parts=[summary, anchor]; noop / LLM 失败 new_parts=[]
 - noop 分支区分 head_empty (split==0) / tail_too_large (split==len(view))
-- 结构性失败 (head_empty / tail_too_large / still_overflow) → streak +1
+- 结构性失败 (tail_too_large / still_overflow) → streak +1
+- head_empty 是上游误判, 不计 streak (spec §4.4)
 - 成功且非 still_overflow → streak 重置为 0
 - LLM 失败 → 抛异常,不写 stats(streak 由 caller 维持)
 """
@@ -136,9 +137,34 @@ async def test_compact_transcript_head_empty_returns_noop() -> None:
     assert stats.noop_reason == "head_empty"
     assert stats.replaced_count == 0
     assert stats.appended_summary_id is None
-    assert stats.streak_after == 1  # 结构性失败计 streak
-    assert stats.breaker_tripped is False  # 1 < 3
+    assert stats.streak_after == 0  # spec §4.4: head_empty 不计 streak (上游误判)
+    assert stats.breaker_tripped is False
     assert client.call_count == 0  # 没调 LLM
+
+
+@pytest.mark.asyncio
+async def test_compact_transcript_head_empty_preserves_prior_streak() -> None:
+    """spec §4.4: head_empty 是上游误判, 不计 streak。
+
+    传 prior_streak=2,head_empty 路径下 streak_after 必须仍是 2,不是 3。
+    """
+    t = _make_transcript_with_n_turns(3)
+    client = _FakeClient(summary="not called")
+
+    new_parts, stats = await compact_transcript(
+        transcript=t,
+        client=client,
+        tail_budget_tokens=10**9,  # 触发 head_empty
+        failure_streak_max=3,
+        prior_streak=2,
+    )
+
+    assert new_parts == []
+    assert stats.noop is True
+    assert stats.noop_reason == "head_empty"
+    assert stats.streak_after == 2  # 不变
+    assert stats.breaker_tripped is False
+    assert client.call_count == 0
 
 
 @pytest.mark.asyncio

@@ -110,7 +110,8 @@ async def compact_transcript(
 
     # noop 分支
     if split_physical == 0:
-        new_streak = prior_streak + 1
+        # spec §4.4: head_empty 是上游误判, 不计 streak (streak_after 等于入参 streak)
+        new_streak = prior_streak
         return [], CompactStats(
             replaced_count=0,
             appended_summary_id=None,
