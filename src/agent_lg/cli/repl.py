@@ -28,6 +28,7 @@ from langgraph.graph.state import CompiledStateGraph
 from rich.console import Console
 from rich.panel import Panel
 
+from agent_lg.cli.context_status import ContextStatus, format_toolbar
 from agent_lg.cli.input_source import InputSource
 from agent_lg.cli.render import Renderer, RendererFactory, default_renderer_factory
 from agent_lg.cli.slash import dispatch
@@ -89,10 +90,42 @@ class Repl:
         # has_current_turn closure 间接读这个引用。
         self._current_turn_task: asyncio.Task[Any] | None = None
         self._current_token: CancellationToken | None = None
+        # bottom_toolbar 数据快照: 每个 turn 结束后从 state 读 last_input_tokens
+        # 写进来; toolbar callable 同步读这个字段 (pt bottom_toolbar 是 sync 协议).
+        # 首轮显 0 占比 (用户决策),所以默认 0 不要 None.
+        self._last_input_tokens: int = 0
 
     @property
     def config(self) -> dict[str, Any]:
         return {"configurable": {"thread_id": self.thread_id}}
+
+    def context_status(self) -> ContextStatus:
+        """REPL bottom_toolbar 数据源 — 同步读最近一轮的 token 快照。
+
+        settings=None (测试兜底) 时回退到一个全 0 的合理状态,format_toolbar
+        会显示 "0 / 0 (0%)"。toolbar 必须容忍这种边界,不能炸。
+        """
+        if self.settings is None:
+            return ContextStatus(used_tokens=0, total_tokens=0, threshold_tokens=0)
+        return ContextStatus(
+            used_tokens=self._last_input_tokens,
+            total_tokens=self.settings.effective_context_window(),
+            threshold_tokens=self.settings.compact_threshold_tokens(),
+        )
+
+    async def _refresh_context_status(self) -> None:
+        """从 graph state 读 last_input_tokens 写进缓存,turn 结束后调用一次。
+
+        失败兜底: state 没准备好 / KeyError → 保持上一次值,不抛 (toolbar
+        刷新失败不该让 REPL 崩)。
+        """
+        try:
+            state = await self.app.aget_state(self.config)
+            tokens = state.values.get("last_input_tokens", 0)
+            if isinstance(tokens, int) and tokens >= 0:
+                self._last_input_tokens = tokens
+        except Exception:  # noqa: BLE001 — UI 刷新失败容忍
+            _logger.exception("刷新 context_status 失败 (toolbar 用旧值)")
 
     async def run(self) -> None:
         self._print_banner()
@@ -162,6 +195,10 @@ class Repl:
                 finally:
                     self._current_turn_task = None
                     self._current_token = None
+                    # 无论 turn 正常完成 / 取消 / 异常,都刷新 toolbar 上下文用量。
+                    # 取消路径下 LLM 可能已写过 last_input_tokens,也可能没写;
+                    # 这里读一次 state 拿到当前最新值,toolbar 下次 redraw 就准了。
+                    await self._refresh_context_status()
         finally:
             await self.source.close()
             self._sink.close()
@@ -364,7 +401,20 @@ async def run_repl(args: argparse.Namespace) -> None:
             and not repl._current_turn_task.done()
         )
 
-    source = StdinInputSource(loop=loop, has_current_turn=has_current_turn)
+    def bottom_toolbar() -> list[tuple[str, str]]:
+        # pt 同步协议: 每次 redraw 调一次. repl 还没装好 (启动初的窄窗口) →
+        # 返空 list, pt 显示空底栏不报错. 装好后读 repl.context_status() +
+        # format_toolbar 走 commit 1 的纯函数.
+        repl = repl_holder["repl"]
+        if repl is None:
+            return []
+        return format_toolbar(repl.context_status())
+
+    source = StdinInputSource(
+        loop=loop,
+        has_current_turn=has_current_turn,
+        bottom_toolbar=bottom_toolbar,
+    )
     repl = Repl(
         app=app,
         console=console,

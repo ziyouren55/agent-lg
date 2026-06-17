@@ -30,8 +30,13 @@ class StdinInputSource:
         self,
         loop: asyncio.AbstractEventLoop,
         has_current_turn: Callable[[], bool],
+        *,
+        bottom_toolbar: Callable[[], Any] | None = None,
     ) -> None:
-        self._session: PromptSession[str] = PromptSession()
+        # bottom_toolbar 是 prompt_toolkit 的同步 callable, 每次 redraw 调一次,
+        # 返回 str / FormattedText / list[(style, text)]; None 时 pt 不渲染底栏.
+        # 取值要 SYNC: 不能 await — 调用方需在 turn 结束时把数据塞进闭包能读的位置.
+        self._session: PromptSession[str] = PromptSession(bottom_toolbar=bottom_toolbar)
         self._cancel_event = asyncio.Event()
         self._reinstall, self._cleanup = _install_sigint_guard(
             loop=loop,

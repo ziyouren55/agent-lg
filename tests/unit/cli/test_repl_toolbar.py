@@ -1,0 +1,177 @@
+"""tests for REPL bottom_toolbar wiring (context_status integration)."""
+
+from __future__ import annotations
+
+import asyncio
+from io import StringIO
+from typing import Any
+
+import pytest
+from rich.console import Console
+
+from agent_lg.cli.context_status import ContextStatus
+from agent_lg.cli.repl import Repl
+from agent_lg.config.settings import Settings
+
+
+# -- fakes -------------------------------------------------------------------
+
+
+class _StatefulApp:
+    """支持 aget_state 返指定 last_input_tokens 的 fake graph app。"""
+
+    def __init__(self, *, last_input_tokens: int = 0) -> None:
+        self._last_input_tokens = last_input_tokens
+
+    def set_tokens(self, n: int) -> None:
+        self._last_input_tokens = n
+
+    async def aget_state(self, config: Any) -> Any:
+        class _Snap:
+            def __init__(self, n: int) -> None:
+                self.values = {"last_input_tokens": n, "transcript": []}
+
+        return _Snap(self._last_input_tokens)
+
+    async def aupdate_state(self, config: Any, values: Any) -> None:
+        return None
+
+
+class _NullSource:
+    def __init__(self) -> None:
+        self.cancel_event = asyncio.Event()
+
+    async def read_line(self) -> str:
+        raise EOFError
+
+    async def close(self) -> None:
+        pass
+
+
+def _renderer_factory() -> Any:
+    class _R:
+        async def render(self, events: Any) -> None:
+            pass
+
+        async def finalize(self) -> None:
+            pass
+
+    return _R()
+
+
+def _make_settings(monkeypatch: pytest.MonkeyPatch, *, ctx: int = 200_000) -> Settings:
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    return Settings(  # type: ignore[call-arg]
+        model_context_window=ctx,
+        compact_buffer_tokens=20_000,
+    )
+
+
+def _make_repl(app: _StatefulApp, settings: Settings | None) -> Repl:
+    out = StringIO()
+    console = Console(file=out, force_terminal=False, no_color=True)
+    return Repl(
+        app=app,  # type: ignore[arg-type]
+        console=console,
+        renderer_factory=_renderer_factory,
+        source=_NullSource(),  # type: ignore[arg-type]
+        settings=settings,
+    )
+
+
+# -- tests -------------------------------------------------------------------
+
+
+def test_initial_last_input_tokens_is_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """新 Repl 的 _last_input_tokens 默认为 0 (首轮 0% 占比的契约)。"""
+    app = _StatefulApp(last_input_tokens=999)
+    repl = _make_repl(app, _make_settings(monkeypatch))
+    # 还没调 _refresh_context_status
+    assert repl._last_input_tokens == 0
+
+
+def test_context_status_uses_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _make_settings(monkeypatch, ctx=200_000)
+    repl = _make_repl(_StatefulApp(), settings)
+    repl._last_input_tokens = 12_453
+    status = repl.context_status()
+    assert status.used_tokens == 12_453
+    assert status.total_tokens == 200_000
+    assert status.threshold_tokens == 200_000 - 20_000  # 180k
+
+
+def test_context_status_no_settings_returns_zeros(monkeypatch: pytest.MonkeyPatch) -> None:
+    """settings=None 兜底: 不抛, 返全 0 ContextStatus, format_toolbar 能跑。"""
+    repl = _make_repl(_StatefulApp(), settings=None)
+    status = repl.context_status()
+    assert status == ContextStatus(used_tokens=0, total_tokens=0, threshold_tokens=0)
+
+
+@pytest.mark.asyncio
+async def test_refresh_context_status_reads_from_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_refresh_context_status 应从 app.aget_state 读 last_input_tokens 写缓存。"""
+    app = _StatefulApp(last_input_tokens=42_000)
+    repl = _make_repl(app, _make_settings(monkeypatch))
+    assert repl._last_input_tokens == 0
+    await repl._refresh_context_status()
+    assert repl._last_input_tokens == 42_000
+
+
+@pytest.mark.asyncio
+async def test_refresh_context_status_swallows_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """state 读取异常时保留旧值, 不抛 (toolbar UI 不该让 REPL 崩)。"""
+    class _BoomApp:
+        async def aget_state(self, config: Any) -> Any:
+            raise RuntimeError("checkpointer down")
+
+    repl = _make_repl(_BoomApp(), _make_settings(monkeypatch))  # type: ignore[arg-type]
+    repl._last_input_tokens = 5_000  # 假装上一次成功读到的值
+    await repl._refresh_context_status()
+    assert repl._last_input_tokens == 5_000  # 旧值保留
+
+
+@pytest.mark.asyncio
+async def test_refresh_ignores_invalid_token_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """state 中 last_input_tokens 类型不对 / 负数 → 保留旧值。"""
+    class _WeirdApp:
+        async def aget_state(self, config: Any) -> Any:
+            class _Snap:
+                values = {"last_input_tokens": -1}
+            return _Snap()
+
+    repl = _make_repl(_WeirdApp(), _make_settings(monkeypatch))  # type: ignore[arg-type]
+    repl._last_input_tokens = 8_888
+    await repl._refresh_context_status()
+    assert repl._last_input_tokens == 8_888
+
+
+def test_stdin_source_accepts_bottom_toolbar_kwarg() -> None:
+    """StdinInputSource 构造接受 bottom_toolbar callable 而不抛 TypeError。
+
+    实际 SIGINT guard 在 macOS / Linux 才装得上,这里我们只关心
+    构造签名兼容; 用 monkeypatch 屏掉 guard 部分。
+    """
+    from unittest.mock import patch
+
+    from agent_lg.cli.stdin_source import StdinInputSource
+
+    loop = asyncio.new_event_loop()
+    try:
+        with patch(
+            "agent_lg.cli.stdin_source._install_sigint_guard",
+            return_value=(lambda: None, lambda: None),
+        ):
+            source = StdinInputSource(
+                loop=loop,
+                has_current_turn=lambda: False,
+                bottom_toolbar=lambda: [("", "test")],
+            )
+            assert source._session.bottom_toolbar is not None
+    finally:
+        loop.close()
