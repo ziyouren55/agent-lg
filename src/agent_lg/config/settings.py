@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+import os
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr, ValidationError, model_validator
+from pydantic import AliasChoices, Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from agent_lg.errors.types import ConfigError
@@ -51,12 +52,19 @@ class Settings(BaseSettings):
         description="本轮 step 总数硬上限, 兜底防跑飞",
     )
     prune_keep_turns: int = Field(default=2, alias="PRUNE_KEEP_TURNS")
-    prune_tool_output_max_chars: int = Field(
-        default=2000, alias="PRUNE_TOOL_OUTPUT_MAX_CHARS"
+    tool_output_max_chars_for_llm: int = Field(
+        default=2000,
+        validation_alias=AliasChoices(
+            "TOOL_OUTPUT_MAX_CHARS_FOR_LLM",
+            "PRUNE_TOOL_OUTPUT_MAX_CHARS",
+        ),
     )
-    prune_protected_tools: list[str] = Field(
+    protected_tools_for_llm: list[str] = Field(
         default_factory=lambda: ["task_write"],
-        alias="PRUNE_PROTECTED_TOOLS",
+        validation_alias=AliasChoices(
+            "PROTECTED_TOOLS_FOR_LLM",
+            "PRUNE_PROTECTED_TOOLS",
+        ),
     )
 
     log_enabled: bool = Field(default=True, alias="LOG_ENABLED")
@@ -209,9 +217,26 @@ def _emit_unknown_model_warning_once(model_id: str) -> None:
     )
 
 
+@lru_cache(maxsize=None)
+def _emit_deprecated_alias_warning_once(env_name: str, new_name: str) -> None:
+    """同一 env_name 进程内只警告一次。lru_cache 参数自然去重。"""
+    logging.getLogger(__name__).warning(
+        "%s is deprecated, use %s. 兼容期将在下一发布周期(方向 8)结束。",
+        env_name,
+        new_name,
+    )
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     """加载并缓存 Settings。env 缺失或非法时抛 ConfigError 而非 ValidationError。"""
+    deprecated_pairs = (
+        ("PRUNE_TOOL_OUTPUT_MAX_CHARS", "TOOL_OUTPUT_MAX_CHARS_FOR_LLM"),
+        ("PRUNE_PROTECTED_TOOLS", "PROTECTED_TOOLS_FOR_LLM"),
+    )
+    for old, new in deprecated_pairs:
+        if os.environ.get(old) is not None and os.environ.get(new) is None:
+            _emit_deprecated_alias_warning_once(old, new)
     try:
         return Settings()  # type: ignore[call-arg]
     except ValidationError as exc:

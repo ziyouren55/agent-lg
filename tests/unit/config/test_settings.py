@@ -91,8 +91,8 @@ def test_settings_defaults_include_prune_and_recursion(
     assert s.react_extension_size == 50
     assert s.react_hard_ceiling == 500
     assert s.prune_keep_turns == 2
-    assert s.prune_tool_output_max_chars == 2000
-    assert s.prune_protected_tools == ["task_write"]
+    assert s.tool_output_max_chars_for_llm == 2000
+    assert s.protected_tools_for_llm == ["task_write"]
 
 
 def test_settings_recursion_limit_overridable_via_env(

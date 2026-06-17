@@ -352,8 +352,8 @@ def build_react_graph(
 
     settings = get_settings()
     prune_keep_turns = settings.prune_keep_turns
-    prune_max_chars = settings.prune_tool_output_max_chars
-    protected = frozenset(settings.prune_protected_tools)
+    prune_max_chars = settings.tool_output_max_chars_for_llm
+    protected = frozenset(settings.protected_tools_for_llm)
 
     # 一次性构造 LLMClient，喂给 call_llm / reflect / compact 三处节点。
     # 工具绑定 / SystemMessage 拼接 / 协议合法化全在 DefaultLLMClient 内部
