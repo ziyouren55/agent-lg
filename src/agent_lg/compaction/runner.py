@@ -20,6 +20,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from agent_lg.compaction.estimate import estimate_chars
+from agent_lg.compaction.extract import extract_old_summary
 from agent_lg.compaction.policy import pick_split_point
 from agent_lg.compaction.prompt import build_summary_system_prompt
 from agent_lg.errors import CompactionError
@@ -54,6 +55,13 @@ class CompactStats(BaseModel):
     still_overflow: bool = False
     streak_after: int = 0
     breaker_tripped: bool = False
+
+    # 方向 7:mode B 递归摘要
+    has_prior_summary: bool = False
+    old_summary_chars: int = 0
+    # 方向 5:transient 截断(Task 7 写入)
+    head_tool_results_truncated: int = 0
+    head_chars_saved_for_summary: int = 0
 
 
 def _estimate_view_tokens(parts: list[Part]) -> int:
@@ -146,11 +154,32 @@ async def compact_transcript(
     kept_turns, kept_steps = _count_turns_and_steps(tail)
     tail_tokens = _estimate_view_tokens(tail)
 
-    system_prompt = build_summary_system_prompt(max_chars=summary_max_chars, old_summary=None)
+    # 方向 7:抽老摘要 + filter_compacted 剥老对话原文
+    old_summary_text, head_clean = extract_old_summary(head)
+
+    # head_clean 为空 → noop=head_empty 早退(生产不可达,但防御性检查)
+    if not head_clean:
+        new_streak = prior_streak  # head_empty 不增 streak
+        return [], CompactStats(
+            replaced_count=0,
+            appended_summary_id=None,
+            tokens_before=tokens_before,
+            tokens_after=tokens_before,
+            noop=True,
+            noop_reason="head_empty",
+            tail_budget_tokens=tail_budget_tokens,
+            post_compact_view_tokens=tokens_before,
+            streak_after=new_streak,
+            breaker_tripped=new_streak >= failure_streak_max,
+            has_prior_summary=old_summary_text is not None,
+            old_summary_chars=len(old_summary_text or ""),
+        )
+
+    system_prompt = build_summary_system_prompt(max_chars=summary_max_chars, old_summary=old_summary_text)
     # LLM 失败直接抛 (spec §4.4: 不计 streak, 由 caller 在异常路径维持原值)
     summary_result = await client.summarize(
         system=system_prompt,
-        messages=Transcript.from_parts(head).to_messages(),
+        messages=Transcript.from_parts(head_clean).to_messages(),
         trailing_user_prompt="请按模板输出摘要。",
     )
     summary_text = (summary_result.text or "").strip()
@@ -193,5 +222,9 @@ async def compact_transcript(
         still_overflow=still_overflow,
         streak_after=new_streak,
         breaker_tripped=new_streak >= failure_streak_max,
+        has_prior_summary=old_summary_text is not None,
+        old_summary_chars=len(old_summary_text or ""),
+        head_tool_results_truncated=0,   # Task 7 writes real value
+        head_chars_saved_for_summary=0,  # Task 7 writes real value
     )
     return new_parts, stats
