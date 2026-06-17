@@ -686,7 +686,7 @@ def test_renderer_dispatches_compact_ended_success() -> None:
         },
     }
     items = r._dispatch(event)
-    assert len(items) == 1
+    assert len(items) == 2
     assert isinstance(items[0], Text)
     assert "压缩" in str(items[0])
     assert "60" in str(items[0])
@@ -906,7 +906,7 @@ def test_compact_end_success_shows_dim_text() -> None:
         ]}},
     }
     items = r._dispatch(event)
-    assert len(items) == 1
+    assert len(items) == 2
     assert isinstance(items[0], Text)
     text = str(items[0])
     assert "3" in text   # tokens_before

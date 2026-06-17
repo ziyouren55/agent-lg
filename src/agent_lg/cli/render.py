@@ -364,10 +364,38 @@ class PanelRenderer:
         tokens_before = latest.get("tokens_before", 0)
         tokens_after = latest.get("tokens_after", 0)
         saved = tokens_before - tokens_after
-        return [Text.from_markup(
+        line1 = Text.from_markup(
             f"[dim]✓ 上下文压缩完成 ({tokens_before:,} → {tokens_after:,} tokens, "
             f"节省 {saved:,})[/dim]"
-        )]
+        )
+
+        # 第二行:turn 段始终显示,其余 3 段按字段值条件显示
+        segments: list[str] = []
+        kept_turns = latest.get("kept_turns", 0)
+        kept_steps = latest.get("kept_steps", 0)
+        tail_tokens = latest.get("tail_tokens", 0)
+        tail_k = tail_tokens // 1000
+        if kept_steps > 0:
+            segments.append(f"保留 {kept_turns} turn + {kept_steps} step ({tail_k}K)")
+        else:
+            segments.append(f"保留 {kept_turns} turn ({tail_k}K)")
+
+        truncated_n = latest.get("head_tool_results_truncated", 0)
+        if truncated_n > 0:
+            chars_saved_k = latest.get("head_chars_saved_for_summary", 0) // 1000
+            segments.append(f"截 {truncated_n} 条工具(节省 {chars_saved_k}K)")
+
+        if latest.get("has_prior_summary", False):
+            old_chars = latest.get("old_summary_chars", 0)
+            size_str = f"{old_chars // 1000}K" if old_chars >= 1000 else str(old_chars)
+            segments.append(f"mode B (老摘要 {size_str})")
+
+        streak_after = latest.get("streak_after", 0)
+        if streak_after > 0:
+            segments.append(f"streak {streak_after}")
+
+        line2 = Text.from_markup(f"[dim]  {' | '.join(segments)}[/dim]")
+        return [line1, line2]
 
     def _render_reflection_panel(self, ev: dict) -> Panel:
         body_lines = [

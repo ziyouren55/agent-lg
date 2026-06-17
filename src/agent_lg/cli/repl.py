@@ -364,6 +364,8 @@ class Repl:
                 prior_streak=0,
                 tail_candidate_turns=self.settings.tail_candidate_turns,
                 summary_max_chars=self.settings.compact_summary_max_chars,
+                tool_output_max_chars_for_llm=self.settings.tool_output_max_chars_for_llm,
+                protected_tools_for_llm=frozenset(self.settings.protected_tools_for_llm),
                 trigger="manual",
             )
         except Exception as e:

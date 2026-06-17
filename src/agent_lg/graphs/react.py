@@ -159,6 +159,8 @@ def _make_compact_node(
             prior_streak=state.get("compact_failure_streak", 0),
             tail_candidate_turns=settings.tail_candidate_turns,
             summary_max_chars=settings.compact_summary_max_chars,
+            tool_output_max_chars_for_llm=settings.tool_output_max_chars_for_llm,
+            protected_tools_for_llm=frozenset(settings.protected_tools_for_llm),
         )
         return {
             "transcript": new_parts,

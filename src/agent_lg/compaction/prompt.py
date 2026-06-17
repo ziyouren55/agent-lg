@@ -59,12 +59,13 @@ def build_summary_system_prompt(*, max_chars: int, old_summary: str | None) -> s
     old_summary=None → 首次压缩,老摘要段为空字符串。
     old_summary="..." → mode B,注入老摘要原文 + 重写授权。
 
-    old_summary 用 str.replace 注入而非 .format(),防止其中的 {} 被解析为 format 指令。
+    用 str.replace 注入而非 .format(),防止 old_summary 中的 {} 被误解析为 format 指令。
     """
     if old_summary:
         section = _OLD_SUMMARY_SECTION.replace("{old_summary}", old_summary)
-        # 把 section 中来自 old_summary 的 {} 转义,避免 _TEMPLATE.format() 报错
-        safe_section = section.replace("{", "{{").replace("}", "}}")
     else:
-        safe_section = ""
-    return _TEMPLATE.format(old_summary_section=safe_section, max_chars=max_chars)
+        section = ""
+    # 对 _TEMPLATE 中剩余两个占位符用 str.replace 注入
+    result = _TEMPLATE.replace("{old_summary_section}", section)
+    result = result.replace("{max_chars}", str(max_chars))
+    return result

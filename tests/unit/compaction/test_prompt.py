@@ -46,8 +46,10 @@ def test_old_summary_with_quotes_not_broken() -> None:
 
 
 def test_old_summary_with_braces_not_broken() -> None:
-    """old_summary 含 {} (如代码片段) 不应 crash。"""
-    prompt = build_summary_system_prompt(
-        max_chars=500, old_summary='summary with {"key": "value"} braces'
-    )
-    assert '{"key": "value"}' in prompt
+    """old_summary 含 {} 和引号不应 crash 且内容不被破坏。"""
+    old_summary = 'summary with {"key": "value"} braces'
+    prompt = build_summary_system_prompt(max_chars=500, old_summary=old_summary)
+    # 原文必须原样出现 — 不应 crash,也不应变成 {{...}}
+    assert old_summary in prompt
+    assert "{{" not in prompt
+    assert "}}" not in prompt

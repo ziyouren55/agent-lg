@@ -23,6 +23,7 @@ from agent_lg.compaction.estimate import estimate_chars
 from agent_lg.compaction.extract import extract_old_summary
 from agent_lg.compaction.policy import pick_split_point
 from agent_lg.compaction.prompt import build_summary_system_prompt
+from agent_lg.context.prune import prune_parts_for_llm
 from agent_lg.errors import CompactionError
 from agent_lg.llm.client import LLMClient
 from agent_lg.transcript import Transcript
@@ -85,6 +86,8 @@ async def compact_transcript(
     prior_streak: int = 0,
     tail_candidate_turns: int = 2,
     summary_max_chars: int = 4000,
+    tool_output_max_chars_for_llm: int = 2000,
+    protected_tools_for_llm: frozenset[str] = frozenset({"task_write"}),
     trigger: Literal["auto", "manual"] = "auto",
 ) -> tuple[list[Part], CompactStats]:
     """方向 4 主流程。
@@ -176,10 +179,17 @@ async def compact_transcript(
         )
 
     system_prompt = build_summary_system_prompt(max_chars=summary_max_chars, old_summary=old_summary_text)
+    # 方向 5:Part 层 prune,keep_turns=0 全截不留近端豁免
+    head_truncated, prune_stats = prune_parts_for_llm(
+        head_clean,
+        keep_turns=0,
+        tool_output_max_chars=tool_output_max_chars_for_llm,
+        protected_tools=protected_tools_for_llm,
+    )
     # LLM 失败直接抛 (spec §4.4: 不计 streak, 由 caller 在异常路径维持原值)
     summary_result = await client.summarize(
         system=system_prompt,
-        messages=Transcript.from_parts(head_clean).to_messages(),
+        messages=Transcript.from_parts(head_truncated).to_messages(),
         trailing_user_prompt="请按模板输出摘要。",
     )
     summary_text = (summary_result.text or "").strip()
@@ -224,7 +234,7 @@ async def compact_transcript(
         breaker_tripped=new_streak >= failure_streak_max,
         has_prior_summary=old_summary_text is not None,
         old_summary_chars=len(old_summary_text or ""),
-        head_tool_results_truncated=0,   # Task 7 writes real value
-        head_chars_saved_for_summary=0,  # Task 7 writes real value
+        head_tool_results_truncated=prune_stats.truncated_tool_messages,
+        head_chars_saved_for_summary=prune_stats.chars_saved,
     )
     return new_parts, stats
