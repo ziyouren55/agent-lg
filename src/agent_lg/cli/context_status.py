@@ -21,11 +21,16 @@ class ContextStatus:
     total_tokens: settings.effective_context_window().
     threshold_tokens: settings.compact_threshold_tokens(), 用户能看出
                      还差多远会触发 compact。
+    is_estimated: True = used_tokens 来自 chars/4 估算 (provider 不返
+                  usage_metadata 的降级路径); False = 真 input_tokens。
+                  toolbar 在 estimated 路径加 "估算" 标记, 提醒用户
+                  数据可能有 ±20% 误差。
     """
 
     used_tokens: int
     total_tokens: int
     threshold_tokens: int
+    is_estimated: bool = False
 
     @property
     def percent(self) -> float:
@@ -46,6 +51,9 @@ def format_toolbar(status: ContextStatus) -> list[tuple[str, str]]:
     阈值: <60% ansigray / 60-90% yellow / >=90% red。
     返回 prompt_toolkit FormattedText 兼容格式 — list[(style, text)]。
     style 字符串走 pt 的 class spec (如 "fg:ansired bold"),非 rich 标记。
+
+    is_estimated=True 时在数字前加 "~" 前缀 + "(估算)" 后缀, 让用户
+    一眼看出当前数据来自降级路径而不是真 input_tokens。
     """
     pct = status.percent
     if pct >= 90.0:
@@ -55,8 +63,16 @@ def format_toolbar(status: ContextStatus) -> list[tuple[str, str]]:
     else:
         style = "fg:ansigray"
 
-    body = (
-        f"📊 上下文 {status.used_tokens:,} / {status.total_tokens:,} "
-        f"({pct:.1f}%)  压缩阈值 {status.threshold_tokens:,}"
-    )
+    if status.is_estimated:
+        # ~ 是工程师常用的"约等于"标记,加上"(估算)"中文兜底,
+        # 即使终端不渲染 unicode 用户也读得懂。
+        body = (
+            f"📊 上下文 ~{status.used_tokens:,} / {status.total_tokens:,} "
+            f"({pct:.1f}%, 估算)  压缩阈值 {status.threshold_tokens:,}"
+        )
+    else:
+        body = (
+            f"📊 上下文 {status.used_tokens:,} / {status.total_tokens:,} "
+            f"({pct:.1f}%)  压缩阈值 {status.threshold_tokens:,}"
+        )
     return [(style, body)]

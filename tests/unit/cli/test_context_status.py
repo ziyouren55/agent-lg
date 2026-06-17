@@ -30,6 +30,11 @@ class TestContextStatusPercent:
         s = ContextStatus(used_tokens=0, total_tokens=0, threshold_tokens=0)
         assert s.percent == 0.0
 
+    def test_default_is_estimated_false(self) -> None:
+        """默认 is_estimated=False (有真 input_tokens 才是 healthy 路径)."""
+        s = ContextStatus(used_tokens=100, total_tokens=200, threshold_tokens=150)
+        assert s.is_estimated is False
+
 
 class TestFormatToolbar:
     """format_toolbar 返回 prompt_toolkit FormattedText 兼容格式 — list[(style, text)]."""
@@ -94,3 +99,27 @@ class TestFormatToolbar:
         text = self._join_text(out)
         assert "0 / 200,000" in text
         assert "0.0%" in text
+
+    def test_estimated_flag_adds_marker(self) -> None:
+        """is_estimated=True 时底栏文本带"估算"标记,提醒用户数据是 chars/4 而非真 token."""
+        s = ContextStatus(
+            used_tokens=12_000, total_tokens=200_000, threshold_tokens=180_000,
+            is_estimated=True,
+        )
+        out = format_toolbar(s)
+        text = self._join_text(out)
+        # 标记必须显眼,用户一眼能看出"这不是真实数据"
+        assert "估算" in text or "~" in text
+        # 数字仍要在
+        assert "12,000" in text
+
+    def test_non_estimated_does_not_add_marker(self) -> None:
+        """is_estimated=False (默认) 不加标记 — 真实数据不该被打扰."""
+        s = ContextStatus(
+            used_tokens=12_000, total_tokens=200_000, threshold_tokens=180_000,
+        )
+        out = format_toolbar(s)
+        text = self._join_text(out)
+        assert "估算" not in text
+        # ~ 是估算专用前缀, 真实路径里不能带
+        assert "~" not in text

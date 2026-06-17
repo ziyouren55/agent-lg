@@ -18,20 +18,31 @@ from agent_lg.config.settings import Settings
 
 
 class _StatefulApp:
-    """支持 aget_state 返指定 last_input_tokens 的 fake graph app。"""
+    """支持 aget_state 返指定 last_input_tokens + transcript 的 fake graph app。"""
 
-    def __init__(self, *, last_input_tokens: int = 0) -> None:
+    def __init__(
+        self,
+        *,
+        last_input_tokens: int = 0,
+        transcript: list[Any] | None = None,
+    ) -> None:
         self._last_input_tokens = last_input_tokens
+        self._transcript: list[Any] = list(transcript) if transcript else []
 
     def set_tokens(self, n: int) -> None:
         self._last_input_tokens = n
 
     async def aget_state(self, config: Any) -> Any:
-        class _Snap:
-            def __init__(self, n: int) -> None:
-                self.values = {"last_input_tokens": n, "transcript": []}
+        snap_tokens = self._last_input_tokens
+        snap_transcript = list(self._transcript)
 
-        return _Snap(self._last_input_tokens)
+        class _Snap:
+            values = {
+                "last_input_tokens": snap_tokens,
+                "transcript": snap_transcript,
+            }
+
+        return _Snap()
 
     async def aupdate_state(self, config: Any, values: Any) -> None:
         return None
@@ -98,6 +109,8 @@ def test_context_status_uses_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     assert status.used_tokens == 12_453
     assert status.total_tokens == 200_000
     assert status.threshold_tokens == 200_000 - 20_000  # 180k
+    # 真 input_tokens 路径,不该标记估算
+    assert status.is_estimated is False
 
 
 def test_context_status_no_settings_returns_zeros(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -105,6 +118,58 @@ def test_context_status_no_settings_returns_zeros(monkeypatch: pytest.MonkeyPatc
     repl = _make_repl(_StatefulApp(), settings=None)
     status = repl.context_status()
     assert status == ContextStatus(used_tokens=0, total_tokens=0, threshold_tokens=0)
+    assert status.is_estimated is False
+
+
+def test_context_status_falls_back_to_chars_estimate_when_tokens_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """provider 不返 usage → last_input_tokens=0 → toolbar 应走 chars/4 估算
+    + is_estimated=True,而不是骗人的 0%。"""
+    from agent_lg.transcript.parts import UserText
+
+    settings = _make_settings(monkeypatch, ctx=200_000)
+    transcript = [UserText(content="x" * 4_000)]  # 4000 字符 → ~1000 tokens
+    app = _StatefulApp(last_input_tokens=0, transcript=transcript)
+    repl = _make_repl(app, settings)
+    # 模拟 _refresh_context_status 之后 transcript 已被读到 (但 tokens 仍为 0)
+    repl._last_transcript = transcript  # 缓存 transcript 用于估算
+    status = repl.context_status()
+    assert status.is_estimated is True
+    assert status.used_tokens > 0  # 估算出来必须 > 0
+    assert status.used_tokens <= 1_500  # ~1000, 留 50% 余量
+
+
+def test_context_status_uses_real_tokens_when_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """last_input_tokens > 0 时优先用真值,即使 transcript 也很大。"""
+    from agent_lg.transcript.parts import UserText
+
+    settings = _make_settings(monkeypatch, ctx=200_000)
+    transcript = [UserText(content="x" * 100_000)]  # 估算会很大
+    app = _StatefulApp(last_input_tokens=42_000, transcript=transcript)
+    repl = _make_repl(app, settings)
+    repl._last_input_tokens = 42_000
+    repl._last_transcript = transcript
+    status = repl.context_status()
+    assert status.is_estimated is False
+    assert status.used_tokens == 42_000  # 真值,不是估算
+
+
+@pytest.mark.asyncio
+async def test_refresh_context_status_caches_transcript(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_refresh_context_status 同时缓存 transcript,供 chars/4 降级路径用。"""
+    from agent_lg.transcript.parts import UserText
+
+    transcript = [UserText(content="hello")]
+    app = _StatefulApp(last_input_tokens=0, transcript=transcript)
+    repl = _make_repl(app, _make_settings(monkeypatch))
+    await repl._refresh_context_status()
+    assert repl._last_input_tokens == 0
+    assert len(repl._last_transcript) == 1
 
 
 @pytest.mark.asyncio
