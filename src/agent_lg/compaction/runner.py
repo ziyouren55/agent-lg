@@ -146,7 +146,7 @@ async def compact_transcript(
     kept_turns, kept_steps = _count_turns_and_steps(tail)
     tail_tokens = _estimate_view_tokens(tail)
 
-    system_prompt = build_summary_system_prompt(max_chars=summary_max_chars)
+    system_prompt = build_summary_system_prompt(max_chars=summary_max_chars, old_summary=None)
     # LLM 失败直接抛 (spec §4.4: 不计 streak, 由 caller 在异常路径维持原值)
     summary_result = await client.summarize(
         system=system_prompt,
