@@ -41,7 +41,7 @@ from agent_lg.compaction import (
     should_compact,
 )
 from agent_lg.config.settings import Settings, get_settings
-from agent_lg.context.prune import prune_for_llm
+from agent_lg.context.prune import prune_parts_for_llm
 from agent_lg.graphs.reflection import make_reflect_node, should_reflect
 from agent_lg.graphs.state import ReactState
 from agent_lg.llm.client import DefaultLLMClient, LLMClient
@@ -233,8 +233,8 @@ def _make_call_llm(
     HumanMessage 让 LLM 演下去（即"自作主张第 N 轮"症状）。
     详见 mydocs/specs/2026-05-31-reflection-minimal-fix-design.md。
 
-    prune：每次进 LLM 前对 derive 后的 messages 做临时拷贝裁剪（不写回 state）。
-    设计见 mydocs/specs/2026-05-31-prune-context-design.md。
+    prune：每次进 LLM 前先对 Part 列表做 ToolResult 截断,再 derive_for_llm 投影。
+    设计见 mydocs/specs/2026-06-17-compaction-direction-5-6-7-design.md §2.E。
     """
 
     async def call_llm(state: ReactState) -> dict[str, Any]:
@@ -245,13 +245,13 @@ def _make_call_llm(
                 "Routing layer should have ended the turn. "
                 "Bug in route_after_agent / route_after_reflect."
             )
-        msgs = Transcript.from_state(state).derive_for_llm()
-        pruned, stats = prune_for_llm(
-            list(msgs),
+        pruned_parts, stats = prune_parts_for_llm(
+            transcript,
             keep_turns=keep_turns,
             tool_output_max_chars=tool_output_max_chars,
             protected_tools=protected_tools,
         )
+        pruned = Transcript.from_parts(pruned_parts).derive_for_llm()
         # StepStart 在调 LLM 前一刻写入——即便 LLM 抛异常也算"开始过这一步"。
         new_parts: list[Part] = [StepStart()]
         reply = await client.call(

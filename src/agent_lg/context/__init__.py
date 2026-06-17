@@ -5,6 +5,6 @@
 
 from __future__ import annotations
 
-from agent_lg.context.prune import PruneStats, prune_for_llm
+from agent_lg.context.prune import PruneStats, prune_parts_for_llm
 
-__all__ = ["PruneStats", "prune_for_llm"]
+__all__ = ["PruneStats", "prune_parts_for_llm"]

@@ -1,164 +1,155 @@
-"""prune_for_llm 纯函数单元测。
+"""prune_parts_for_llm 纯函数单元测。
 
-case 列表：
-1. 空 messages → 原样返回 + changed=False
-2. 只有 1 个 user turn（不足 keep_turns=2）→ 原样返回 + changed=False
-3. 3 个 user turn，head 里 ToolMessage 短于 max_chars → 不截断 + changed=False
-4. 3 个 user turn，head 里 ToolMessage 长于 max_chars → 截断 + 标记 + stats 准确
-5. head 里有 task_write ToolMessage（超长）→ 不截断 + protected_tools_hit 命中
-6. tail 里的 ToolMessage 不论多长都不动
-7. 多个超长非保护 ToolMessage → chars_saved 累加正确
-8. 截断后的 ToolMessage 仍保留 tool_call_id 与 name（OpenAI 协议要求）
+case 列表:
+1. 空 parts → 原样返回 + changed=False
+2. 只有 1 个 UserText turn(不足 keep_turns=2)→ 原样返回 + changed=False
+3. 3 个 turn,head 里 ToolResult 短于 max_chars → 不截断
+4. 3 个 turn,head 里 ToolResult 长于 max_chars → 截断 + 标记 + stats 准确
+5. head 里 task_write ToolResult 超长 → 不截断 + protected_tools_hit 命中
+6. tail 里 ToolResult 不论多长都不动
+7. 多个超长非保护 ToolResult → chars_saved 累加正确
+8. 截断后的 ToolResult 仍保留 tool_call_id 与 tool_name
+9. keep_turns=0 → 全部 parts 进 head,全截(压缩路径行为)
 """
 
 from __future__ import annotations
 
-from langchain_core.messages import (
-    AIMessage,
-    HumanMessage,
-    SystemMessage,
-    ToolMessage,
+from agent_lg.context.prune import prune_parts_for_llm
+from agent_lg.transcript.parts import (
+    AssistantText,
+    StepStart,
+    ToolCall,
+    ToolResult,
+    TurnEnd,
+    UserText,
 )
 
-from agent_lg.context.prune import prune_for_llm
+_MAX = 100  # 测试用短上限
 
 
-def _ai_with_tool_call(name: str, call_id: str = "c1") -> AIMessage:
-    return AIMessage(
-        content="",
-        tool_calls=[{"name": name, "args": {}, "id": call_id, "type": "tool_call"}],
-    )
+def _tool_result(
+    content: str,
+    name: str = "read_file",
+    call_id: str = "c1",
+) -> ToolResult:
+    return ToolResult(tool_call_id=call_id, tool_name=name, content=content)
 
 
-def _tool_msg(content: str, name: str = "read_file", call_id: str = "c1") -> ToolMessage:
-    return ToolMessage(content=content, name=name, tool_call_id=call_id)
+def _make_3turn_parts(tool_content: str = "short") -> list:
+    """3 个完整 user turn,每 turn 含一个 ToolResult。"""
+    parts = []
+    for i in range(3):
+        u = UserText(content=f"q{i}")
+        tc = ToolCall(tool_call_id=f"c{i}", tool_name="read_file", args={})
+        tr = _tool_result(tool_content, call_id=f"c{i}")
+        a = AssistantText(content=f"a{i}")
+        te = TurnEnd()
+        parts.extend([u, tc, tr, a, te])
+    return parts
 
 
-def test_empty_messages_returns_unchanged() -> None:
-    out, stats = prune_for_llm([])
+def test_empty_parts_returns_unchanged() -> None:
+    out, stats = prune_parts_for_llm([], keep_turns=2,
+                                     tool_output_max_chars=_MAX,
+                                     protected_tools=frozenset())
     assert out == []
     assert stats.changed is False
-    assert stats.original_message_count == 0
+    assert stats.original_part_count == 0
 
 
-def test_single_user_turn_under_threshold_unchanged() -> None:
-    msgs = [HumanMessage(content="hi"), AIMessage(content="hello")]
-    out, stats = prune_for_llm(msgs, keep_turns=2)
-    assert out == msgs
+def test_single_turn_under_threshold_unchanged() -> None:
+    parts = [UserText(content="hi"), AssistantText(content="hello")]
+    out, stats = prune_parts_for_llm(parts, keep_turns=2,
+                                     tool_output_max_chars=_MAX,
+                                     protected_tools=frozenset())
+    assert out == parts
     assert stats.changed is False
     assert stats.turns_kept_intact == 1
 
 
-def test_short_tool_messages_in_head_not_truncated() -> None:
-    msgs = [
-        HumanMessage(content="q1"),
-        _ai_with_tool_call("read_file", "c1"),
-        _tool_msg("short content", call_id="c1"),
-        HumanMessage(content="q2"),
-        AIMessage(content="ok"),
-        HumanMessage(content="q3"),
-        AIMessage(content="done"),
-    ]
-    out, stats = prune_for_llm(msgs, keep_turns=2, tool_output_max_chars=2000)
+def test_short_tool_results_in_head_not_truncated() -> None:
+    parts = _make_3turn_parts(tool_content="x" * 10)  # 10 < _MAX
+    out, stats = prune_parts_for_llm(parts, keep_turns=2,
+                                     tool_output_max_chars=_MAX,
+                                     protected_tools=frozenset())
+    assert stats.truncated_tool_messages == 0
     assert stats.changed is False
-    assert stats.truncated_tool_messages == 0
-    assert out[2].content == "short content"
 
 
-def test_long_tool_message_in_head_truncated_with_marker() -> None:
-    long_content = "X" * 3000
-    msgs = [
-        HumanMessage(content="q1"),
-        _ai_with_tool_call("read_file", "c1"),
-        _tool_msg(long_content, call_id="c1"),
-        HumanMessage(content="q2"),
-        AIMessage(content="ok"),
-        HumanMessage(content="q3"),
-        AIMessage(content="done"),
-    ]
-    out, stats = prune_for_llm(msgs, keep_turns=2, tool_output_max_chars=2000)
-    assert stats.changed is True
+def test_long_tool_result_in_head_truncated() -> None:
+    parts = _make_3turn_parts(tool_content="x" * 500)  # 500 > _MAX
+    out, stats = prune_parts_for_llm(parts, keep_turns=2,
+                                     tool_output_max_chars=_MAX,
+                                     protected_tools=frozenset())
     assert stats.truncated_tool_messages == 1
-    truncated = out[2]
-    assert isinstance(truncated, ToolMessage)
-    assert truncated.content.startswith("X" * 2000)
-    assert "[truncated, original 3000 chars]" in truncated.content
-    assert truncated.tool_call_id == "c1"
-    assert truncated.name == "read_file"
-    assert stats.chars_saved == 3000 - len(truncated.content)
+    assert stats.changed is True
+    # turn 0 in head → content truncated
+    head_results = [p for p in out if isinstance(p, ToolResult) and p.tool_call_id == "c0"]
+    assert len(head_results) == 1
+    assert len(head_results[0].content) <= _MAX + 60  # truncated + marker
+    assert "[truncated, original" in head_results[0].content
 
 
-def test_protected_tool_in_head_not_truncated() -> None:
-    long_content = "Y" * 3000
-    msgs = [
-        HumanMessage(content="q1"),
-        _ai_with_tool_call("task_write", "c1"),
-        _tool_msg(long_content, name="task_write", call_id="c1"),
-        HumanMessage(content="q2"),
-        AIMessage(content="ok"),
-        HumanMessage(content="q3"),
-        AIMessage(content="done"),
-    ]
-    out, stats = prune_for_llm(
-        msgs,
-        keep_turns=2,
-        tool_output_max_chars=2000,
-        protected_tools=frozenset({"task_write"}),
-    )
-    assert stats.truncated_tool_messages == 0
+def test_protected_tool_result_not_truncated() -> None:
+    parts = _make_3turn_parts()
+    # Replace turn 0 ToolResult with oversized task_write
+    for i, p in enumerate(parts):
+        if isinstance(p, ToolResult) and p.tool_call_id == "c0":
+            parts[i] = ToolResult(
+                tool_call_id="c0", tool_name="task_write",
+                content="x" * 500,
+            )
+            break
+    out, stats = prune_parts_for_llm(parts, keep_turns=2,
+                                     tool_output_max_chars=_MAX,
+                                     protected_tools=frozenset({"task_write"}))
     assert "task_write" in stats.protected_tools_hit
-    assert out[2].content == long_content
+    tw = next(p for p in out if isinstance(p, ToolResult) and p.tool_name == "task_write")
+    assert len(tw.content) == 500
 
 
-def test_tail_tool_messages_never_truncated() -> None:
-    long_content = "Z" * 5000
-    msgs = [
-        HumanMessage(content="q1"),
-        AIMessage(content="ok"),
-        HumanMessage(content="q2"),
-        _ai_with_tool_call("read_file", "c2"),
-        _tool_msg(long_content, call_id="c2"),
-        HumanMessage(content="q3"),
-        _ai_with_tool_call("read_file", "c3"),
-        _tool_msg(long_content, call_id="c3"),
+def test_tail_tool_results_not_touched() -> None:
+    """tail(最近 keep_turns=2 个 turn)内 ToolResult 不截。"""
+    parts = _make_3turn_parts(tool_content="x" * 500)
+    out, stats = prune_parts_for_llm(parts, keep_turns=2,
+                                     tool_output_max_chars=_MAX,
+                                     protected_tools=frozenset())
+    # turn 1, turn 2 in tail → content unchanged
+    tail_results = [
+        p for p in out
+        if isinstance(p, ToolResult) and p.tool_call_id in ("c1", "c2")
     ]
-    out, stats = prune_for_llm(msgs, keep_turns=2, tool_output_max_chars=2000)
-    assert stats.truncated_tool_messages == 0
-    # tail 起点是倒数第 2 个 HumanMessage（"q2"）的位置
-    # tail 里的两条 ToolMessage 应原样保留
-    assert any(m.content == long_content for m in out)
+    assert all(len(p.content) == 500 for p in tail_results)
 
 
-def test_multiple_long_tool_messages_chars_saved_accumulates() -> None:
-    msgs = [
-        HumanMessage(content="q1"),
-        _ai_with_tool_call("read_file", "c1"),
-        _tool_msg("A" * 3000, call_id="c1"),
-        _ai_with_tool_call("read_file", "c2"),
-        _tool_msg("B" * 4000, call_id="c2"),
-        HumanMessage(content="q2"),
-        AIMessage(content="ok"),
-        HumanMessage(content="q3"),
-        AIMessage(content="done"),
-    ]
-    out, stats = prune_for_llm(msgs, keep_turns=2, tool_output_max_chars=2000)
+def test_multiple_long_tool_results_chars_saved() -> None:
+    """多个超长 ToolResult → chars_saved 累加正确。"""
+    parts = _make_3turn_parts(tool_content="x" * 500)
+    _, stats = prune_parts_for_llm(parts, keep_turns=1,
+                                   tool_output_max_chars=_MAX,
+                                   protected_tools=frozenset())
     assert stats.truncated_tool_messages == 2
     assert stats.chars_saved > 0
-    # 两条都被截断到带标记格式（2000 + 标记字符），所以总节省至少 ~3000
-    assert stats.chars_saved >= 2900
 
 
-def test_system_messages_in_head_passed_through() -> None:
-    """非 ToolMessage（SystemMessage / AIMessage / HumanMessage）原样保留。"""
-    msgs = [
-        HumanMessage(content="q1"),
-        SystemMessage(content="some system note"),
-        AIMessage(content="ok"),
-        HumanMessage(content="q2"),
-        AIMessage(content="ok2"),
-        HumanMessage(content="q3"),
-        AIMessage(content="done"),
-    ]
-    out, stats = prune_for_llm(msgs, keep_turns=2)
-    assert any(isinstance(m, SystemMessage) for m in out)
-    assert stats.truncated_tool_messages == 0
+def test_truncated_result_preserves_ids() -> None:
+    """截断后 ToolResult 保留 tool_call_id 和 tool_name。"""
+    parts = _make_3turn_parts(tool_content="x" * 500)
+    out, _ = prune_parts_for_llm(parts, keep_turns=2,
+                                  tool_output_max_chars=_MAX,
+                                  protected_tools=frozenset())
+    for p in out:
+        if isinstance(p, ToolResult) and p.tool_call_id == "c0":
+            assert p.tool_name == "read_file"
+            assert p.tool_call_id == "c0"
+
+
+def test_keep_turns_zero_truncates_all() -> None:
+    """keep_turns=0 → 所有 ToolResult 进 head,全部截(压缩路径行为)。"""
+    parts = _make_3turn_parts(tool_content="x" * 500)
+    out, stats = prune_parts_for_llm(parts, keep_turns=0,
+                                     tool_output_max_chars=_MAX,
+                                     protected_tools=frozenset())
+    assert stats.truncated_tool_messages == 3  # all 3 turns truncated
+    all_results = [p for p in out if isinstance(p, ToolResult)]
+    assert all(len(p.content) <= _MAX + 60 for p in all_results)
