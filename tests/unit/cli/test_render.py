@@ -359,6 +359,78 @@ def test_answer_panel_renders_markdown_with_code_block() -> None:
     assert isinstance(panel.renderable, Markdown)
 
 
+def test_answer_panel_normalizes_anthropic_content_block_list() -> None:
+    """msg.content 是 [{"type":"text","text":"..."}] 形态时不能直接 str(),
+    否则 Markdown 拿到 dict-repr,表格等结构全报废。
+
+    Anthropic / extended-thinking 模型在某些路径下 content 不是 str 而是
+    blocks list, render 必须归一成纯文本再喂 Markdown。
+    """
+    out = StringIO()
+    console = Console(file=out, force_terminal=False, no_color=True, width=120)
+    renderer = PanelRenderer(console)
+
+    blocks = [
+        {"type": "text", "text": "## 标题\n\n| 列1 | 列2 |\n|---|---|\n| a | b |", "index": 0},
+    ]
+    ai = AIMessage(content=blocks)  # type: ignore[arg-type]
+    panels = renderer._render_ai(ai)
+    assert len(panels) == 1
+    panel = panels[0]
+    assert isinstance(panel.renderable, Markdown)
+    # Markdown 拿到的源码必须是纯文本, 不能含 dict-repr 的 "{'type':" 痕迹
+    md_source = panel.renderable.markup
+    assert "{'type'" not in md_source
+    assert "## 标题" in md_source
+    assert "| 列1 |" in md_source
+
+
+def test_answer_panel_skips_thinking_and_tool_use_blocks() -> None:
+    """blocks list 里 thinking / tool_use 类型不进 answer panel,
+    只把 type=='text' 拼进去。"""
+    out = StringIO()
+    console = Console(file=out, force_terminal=False, no_color=True, width=120)
+    renderer = PanelRenderer(console)
+
+    blocks = [
+        {"type": "thinking", "thinking": "内部推理不展示"},
+        {"type": "text", "text": "正式回答"},
+        {"type": "tool_use", "id": "x", "name": "y", "input": {}},
+    ]
+    # 注意: 只有 content 非空且 tool_calls 为空才走 answer 分支;
+    # 这里模拟"模型同时输出 text + tool_use"在 _render_ai 入口的 content 形态,
+    # 但 langchain 会把 tool_use 提到 msg.tool_calls 里,这里测纯归一函数行为.
+    ai = AIMessage(content=blocks)  # type: ignore[arg-type]
+    panels = renderer._render_ai(ai)
+    # 实际 has_tool_calls=False (我们没设 tool_calls 字段), 所以走 answer 分支
+    assert len(panels) == 1
+    md_source = panels[0].renderable.markup
+    assert "正式回答" in md_source
+    assert "内部推理" not in md_source
+    assert "tool_use" not in md_source
+
+
+def test_thinking_panel_normalizes_anthropic_content_block_list() -> None:
+    """同时有 content + tool_calls 时, thinking panel(展开形态)的
+    content 也要归一,不能 str(list) 化."""
+    out = StringIO()
+    console = Console(file=out, force_terminal=False, no_color=True, width=120)
+    renderer = PanelRenderer(console)
+    renderer.debug = True  # 强制展开 thinking panel
+
+    blocks = [{"type": "text", "text": "思考内容"}]
+    ai = AIMessage(
+        content=blocks,  # type: ignore[arg-type]
+        tool_calls=[{"name": "read_file", "args": {"path": "x"}, "id": "1"}],
+    )
+    panels = renderer._render_ai(ai)
+    # debug=True + has_tool_calls=True → 第一个 panel 是 thinking,接着是 tool_call
+    assert len(panels) == 2
+    thinking_panel = panels[0]
+    assert "思考内容" in str(thinking_panel.renderable)
+    assert "{'type'" not in str(thinking_panel.renderable)
+
+
 def test_renderer_dispatches_reflection_event_in_debug() -> None:
     r, _ = _make_renderer_with_console(force_terminal=True)
     r.debug = True

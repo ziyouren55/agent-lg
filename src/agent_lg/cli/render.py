@@ -23,6 +23,34 @@ _SEPARATOR = "─" * 60
 _TOOL_RESULT_MAX_LINES = 15
 
 
+def _extract_text(content: object) -> str:
+    """归一 LangChain message content: str | list[block dict] → 纯文本。
+
+    Anthropic / extended-thinking 等路径下 AIMessage.content 不是 str
+    而是 blocks list, 形如:
+      [{"type": "text", "text": "...", "index": 0},
+       {"type": "thinking", "thinking": "..."},
+       {"type": "tool_use", "id": "...", "name": "...", "input": {...}}]
+
+    Render 层若直接 str(content) 会把整个 list repr 化, Markdown 拿到
+    dict 字面量当然渲染不出表格 / 代码块。这里只抽取 type=='text' 的
+    文本块拼回, thinking / tool_use 等非展示块统一跳过。
+    """
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return str(content)  # 兜底,理论不应到达
+    parts: list[str] = []
+    for block in content:
+        if not isinstance(block, dict):
+            parts.append(str(block))
+            continue
+        if block.get("type") == "text":
+            parts.append(block.get("text", ""))
+        # 其他 type (thinking / tool_use / image / ...) 不进 answer panel
+    return "".join(parts)
+
+
 def _render_read_file(args: dict) -> str:
     """read_file 工具调用单行摘要：仅显示 path。"""
     return str(args.get("path", "?"))
@@ -358,18 +386,22 @@ class PanelRenderer:
 
     def _render_ai(self, msg: AIMessage) -> list[ConsoleRenderable]:
         panels: list[ConsoleRenderable] = []
-        has_content = bool(msg.content)
+        # content 可能是 str 或 list[block dict] (Anthropic 形态)。
+        # 统一抽取出纯文本再做后续渲染,否则 Markdown / Panel 会拿到
+        # dict-repr 字符串,表格 / 代码块全部报废。
+        text_content = _extract_text(msg.content)
+        has_content = bool(text_content)
         has_tool_calls = bool(msg.tool_calls)
 
         if has_content and has_tool_calls:
-            n_chars = len(str(msg.content))
+            n_chars = len(text_content)
             # debug 或超长 content 都展开成原 Panel：
             # - debug：开发者主动要看
             # - 超长：模型可能把代码块/最终答案塞进了工具循环的 content，
             #   不展开用户就完全看不到（参见 prompts/react.py 的"输出规范"）
             if self.debug or n_chars > self.THINKING_FOLD_MAX_CHARS:
                 panels.append(Panel(
-                    str(msg.content),
+                    text_content,
                     title=f"step {self.step} · thinking",
                     border_style=self.THINKING_BORDER,
                 ))
@@ -390,14 +422,14 @@ class PanelRenderer:
         elif has_content:
             # answer 走 Markdown 渲染：代码块自动语法高亮、列表/标题正常排版
             panels.append(Panel(
-                Markdown(str(msg.content)),
+                Markdown(text_content),
                 title=f"step {self.step} · answer",
                 border_style=self.ANSWER_BORDER,
             ))
         return panels
 
     def _render_tool(self, msg: ToolMessage, tool_name: str = "") -> list[ConsoleRenderable]:
-        content = str(msg.content)
+        content = _extract_text(msg.content)
         if tool_name == _TASK_WRITE_TOOL_NAME:
             return [Panel(
                 content,
