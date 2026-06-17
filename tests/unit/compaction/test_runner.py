@@ -45,7 +45,8 @@ class _FakeClient:
         system: str,
         messages: list,
         trailing_user_prompt: str,
-    ) -> str:
+    ) -> "SummaryResult":
+        from agent_lg.llm.client import SummaryResult
         self.call_count += 1
         self.last_call = {
             "system": system,
@@ -54,7 +55,7 @@ class _FakeClient:
         }
         if self.raise_exc is not None:
             raise self.raise_exc
-        return self.summary
+        return SummaryResult(text=self.summary, output_tokens=None)
 
 
 def _make_transcript(n: int) -> list:
@@ -193,9 +194,8 @@ async def test_compact_transcript_split_at_view_end_is_tail_too_large() -> None:
 async def test_compact_transcript_happy_path_resets_streak() -> None:
     """正常找到切点 → 调 LLM → 写 summary → streak 重置 0。
 
-    Note: summary_output_tokens 当前由于 LLMClient.summarize 协议返回 str
-    (不带 token usage), runner 无法填该字段, 设计为 None。
-    Task 5 deviations 中记录此点。
+    _FakeClient.summarize 返 SummaryResult(text=..., output_tokens=None),
+    故 stats.summary_output_tokens 仍为 None。
     """
     t = _make_transcript_with_n_turns(5)  # 5 turn ~250 tokens
     client = _FakeClient(summary="历史 5 turn 摘要")
@@ -221,7 +221,7 @@ async def test_compact_transcript_happy_path_resets_streak() -> None:
     assert stats.kept_steps >= 1
     assert stats.tail_tokens > 0
     assert stats.tail_budget_tokens == 80
-    # summary_output_tokens 在当前 summarize 协议下为 None (deviation)
+    # _FakeClient 不提供 output_tokens → SummaryResult(output_tokens=None)
     assert stats.summary_output_tokens is None
     assert stats.streak_after == 0  # 成功 → 重置
     assert stats.breaker_tripped is False

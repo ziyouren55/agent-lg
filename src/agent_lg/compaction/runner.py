@@ -148,12 +148,12 @@ async def compact_transcript(
 
     system_prompt = build_summary_system_prompt(max_chars=summary_max_chars)
     # LLM 失败直接抛 (spec §4.4: 不计 streak, 由 caller 在异常路径维持原值)
-    summary_text = await client.summarize(
+    summary_result = await client.summarize(
         system=system_prompt,
         messages=Transcript.from_parts(head).to_messages(),
         trailing_user_prompt="请按模板输出摘要。",
     )
-    summary_text = (summary_text or "").strip()
+    summary_text = (summary_result.text or "").strip()
     if not summary_text:
         # 空 summary 视为 LLM 结构性失败 — 抛 CompactionError, 不计 streak
         raise CompactionError("LLM returned empty summary")
@@ -188,7 +188,7 @@ async def compact_transcript(
         kept_steps=kept_steps,
         tail_tokens=tail_tokens,
         tail_budget_tokens=tail_budget_tokens,
-        summary_output_tokens=None,  # LLMClient.summarize 当前协议不返 token usage
+        summary_output_tokens=summary_result.output_tokens,
         post_compact_view_tokens=post_tokens,
         still_overflow=still_overflow,
         streak_after=new_streak,

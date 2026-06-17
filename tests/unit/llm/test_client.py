@@ -176,7 +176,8 @@ async def test_summarize_appends_trailing_user_prompt_and_strips():
         trailing_user_prompt="按模板输出。",
     )
 
-    assert out == "summary text"
+    assert out.text == "summary text"
+    assert out.output_tokens is None
     assert chat.last_input is not None
     assert isinstance(chat.last_input[0], SystemMessage)
     assert isinstance(chat.last_input[-1], HumanMessage)

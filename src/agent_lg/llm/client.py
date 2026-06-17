@@ -45,6 +45,14 @@ class StructuredResult(Generic[T]):
     parsing_error: BaseException | None = None
 
 
+@dataclass(frozen=True)
+class SummaryResult:
+    """compact LLM 调用结果。output_tokens=None 当 provider 不返 usage_metadata。"""
+
+    text: str
+    output_tokens: int | None
+
+
 class LLMClient(Protocol):
     async def call(
         self,
@@ -68,7 +76,7 @@ class LLMClient(Protocol):
         system: str,
         messages: list[BaseMessage],
         trailing_user_prompt: str,
-    ) -> str: ...
+    ) -> SummaryResult: ...
 
 
 class DefaultLLMClient:
@@ -128,7 +136,7 @@ class DefaultLLMClient:
         system: str,
         messages: list[BaseMessage],
         trailing_user_prompt: str,
-    ) -> str:
+    ) -> SummaryResult:
         prepared = prepare_messages(messages, provider=self._provider)
         full = [
             SystemMessage(content=system),
@@ -136,4 +144,7 @@ class DefaultLLMClient:
             HumanMessage(content=trailing_user_prompt),
         ]
         reply = await self._chat.ainvoke(full)
-        return (reply.content or "").strip()
+        text = (reply.content or "").strip()
+        usage = getattr(reply, "usage_metadata", None) or {}
+        output_tokens = usage.get("output_tokens")
+        return SummaryResult(text=text, output_tokens=output_tokens)
