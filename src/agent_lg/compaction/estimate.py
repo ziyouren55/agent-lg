@@ -125,3 +125,51 @@ def _serialize_for_tokenize(transcript: list[Part]) -> str:
         else:
             raise TypeError(f"_serialize_for_tokenize: unhandled Part type {type(p).__name__}")
     return "\n".join(parts)
+
+
+def estimate_tokens_from_messages(
+    messages: list,
+    *,
+    calibration: float = 1.4,
+) -> TokenEstimate:
+    """从 BaseMessage 列表(DefaultLLMClient.call 的 full)估算 token 数。
+
+    输入是 `_last_call_snapshot`:经过 prepare_messages + system prepend 的完整
+    prompt,包含 system prompt + compat 处理后的对话历史 + (bind_tools 时)tools schema。
+    这个口径和 LLM 真实 input_tokens 一致:两者都是"真正发给 LLM 的完整 prompt"。
+
+    对比 estimate_tokens(transcript):transcript 只有对话内容,缺 system prompt 和
+    tools schema,所以"你好"之后 transcript 估 ~29 token 但 LLM 报 3900 token。
+    用本函数 debug 时两侧数字口径对齐,误差仅来自 tiktoken vs Claude tokenizer 差异。
+    """
+    parts: list[str] = []
+    for m in messages:
+        # content:str 或 list[block dict](Anthropic 形态)
+        content = m.content
+        if isinstance(content, str):
+            if content:
+                parts.append(content)
+        elif isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    text = block.get("text", "")
+                    if text:
+                        parts.append(text)
+        # tool_calls(AIMessage 的工具调用):name + args
+        tool_calls = getattr(m, "tool_calls", None) or []
+        for tc in tool_calls:
+            name = tc.get("name", "") if isinstance(tc, dict) else getattr(tc, "name", "")
+            args = tc.get("args", {}) if isinstance(tc, dict) else getattr(tc, "args", {})
+            if name:
+                parts.append(name)
+            if args:
+                parts.append(json.dumps(args, ensure_ascii=False))
+
+    text = "\n".join(parts)
+
+    if _ENC is None:
+        chars = sum(len(p) for p in parts)
+        return TokenEstimate(tokens=chars // 4, precision="chars")
+
+    raw = len(_ENC.encode(text))
+    return TokenEstimate(tokens=int(raw * calibration), precision="tokenizer")

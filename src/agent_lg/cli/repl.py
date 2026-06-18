@@ -42,7 +42,7 @@ from agent_lg.llm.factory import resolve_client_protocol
 from agent_lg.runtime import CancellationToken, run_turn
 from agent_lg.tools.assembly import assemble_tools
 from agent_lg.compaction import compact_transcript
-from agent_lg.compaction.estimate import estimate_tokens
+from agent_lg.compaction.estimate import estimate_tokens, estimate_tokens_from_messages
 from agent_lg.transcript import ToolResult, Transcript
 from agent_lg.utils.event_log import EventLogSink, open_session
 
@@ -138,6 +138,20 @@ class Repl:
                 total_tokens=total,
                 threshold_tokens=threshold,
                 precision="real",
+            )
+        # debug_force_tokenizer_estimate=True 时:
+        # 优先用 _last_call_snapshot(口径与 LLM input_tokens 一致,含 system + tools schema)
+        # 没有 snapshot(首轮)则回落到 transcript 估算
+        if self.settings.debug_force_tokenizer_estimate and self._last_call_snapshot:
+            result = estimate_tokens_from_messages(
+                self._last_call_snapshot,
+                calibration=self.settings.token_estimate_calibration,
+            )
+            return ContextStatus(
+                used_tokens=result.tokens,
+                total_tokens=total,
+                threshold_tokens=threshold,
+                precision=result.precision,
             )
         if self._last_transcript:
             result = estimate_tokens(
