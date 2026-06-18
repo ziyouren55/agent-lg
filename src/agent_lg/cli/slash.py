@@ -192,6 +192,15 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
             label = type(m).__name__.upper()
 
         content_str = m.content if isinstance(m.content, str) else str(m.content)
+        # AIMessage 可能 content="" 但 tool_calls 非空,补上工具调用信息
+        if isinstance(m, AIMessage) and m.tool_calls:
+            tc_lines = []
+            for tc in m.tool_calls:
+                import json
+                args_str = json.dumps(tc.get("args", {}), ensure_ascii=False)
+                tc_lines.append(f"  tool_call: {tc.get('name', '?')}({args_str})")
+            extra = "\n".join(tc_lines)
+            content_str = (content_str + "\n" + extra).strip() if content_str else extra
         lines.append(f"── [{i+1}] {label} ({len(content_str):,} chars) ──")
         lines.append(content_str)
         lines.append("")
