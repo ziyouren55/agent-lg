@@ -88,12 +88,17 @@ class DefaultLLMClient:
         *,
         provider: str,
         on_call_snapshot: Callable[[list[BaseMessage]], None] | None = None,
+        on_reply_snapshot: Callable[[AIMessage], None] | None = None,
     ) -> None:
         self._chat = chat
         self._provider = provider
         # 可选 sink:每次 call() 把真实发出的 full messages 列表回调给调用方。
         # REPL 注入此回调存快照,/context 直接读,不自己重建。
         self._on_call_snapshot = on_call_snapshot
+        # 可选 sink:每次 call() 在 ainvoke 之后把 LLM 回复 AIMessage 回调给调用方。
+        # 与 on_call_snapshot 配对使用 — 前者拍"即将发出",后者拍"刚收到的回复",
+        # 拼起来就是一次完整来回。/context dump 把两份合并展示。
+        self._on_reply_snapshot = on_reply_snapshot
 
     async def call(
         self,
@@ -107,7 +112,10 @@ class DefaultLLMClient:
         full = [SystemMessage(content=system), *prepared]
         if self._on_call_snapshot is not None:
             self._on_call_snapshot(list(full))
-        return await bound.ainvoke(full)
+        reply = await bound.ainvoke(full)
+        if self._on_reply_snapshot is not None:
+            self._on_reply_snapshot(reply)
+        return reply
 
     async def call_structured(
         self,

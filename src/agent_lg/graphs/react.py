@@ -330,6 +330,7 @@ def build_react_graph(
     checkpointer: BaseCheckpointSaver | None = None,
     system_prompt: str | None = None,
     on_call_snapshot: "Callable[[list[BaseMessage]], None] | None" = None,
+    on_reply_snapshot: "Callable[[Any], None] | None" = None,
 ) -> CompiledStateGraph:
     """构建并编译 ReAct + reflection 图。
 
@@ -365,6 +366,7 @@ def build_react_graph(
         llm,
         provider=resolve_client_protocol(settings),
         on_call_snapshot=on_call_snapshot,
+        on_reply_snapshot=on_reply_snapshot,
     )
     reflect_node = make_reflect_node(client)
 

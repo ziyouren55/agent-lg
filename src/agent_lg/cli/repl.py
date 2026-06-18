@@ -104,6 +104,11 @@ class Repl:
         # 这是经过 prune → derive_for_llm → prepare_messages → prepend system 的完整视图。
         # None 表示本 session 还没有发过任何 call。
         self._last_call_snapshot: list[Any] | None = None
+        # /context 命令用:DefaultLLMClient.call 在 ainvoke 之后把 LLM 回复 AIMessage 回调到这里。
+        # 与 _last_call_snapshot 配对 — 前者拍"即将发出",后者拍"刚收到",拼起来 = 完整来回。
+        # 单独存一份是因为快照在 call_llm 节点入口拍,reply 在节点出口才有,
+        # 同一个 turn 内最后一次 call_llm 的 reply 永远来不及进 transcript 喂给下次拍照。
+        self._last_reply_snapshot: Any | None = None
 
     @property
     def config(self) -> dict[str, Any]:
@@ -436,11 +441,17 @@ async def run_repl(args: argparse.Namespace) -> None:
         if repl is not None:
             repl._last_call_snapshot = list(msgs)
 
+    def _reply_snapshot_sink(reply: Any) -> None:
+        repl = repl_holder["repl"]
+        if repl is not None:
+            repl._last_reply_snapshot = reply
+
     app = build_react_graph(
         llm=llm,
         tools=tools,
         checkpointer=InMemorySaver(serde=make_repl_serde()),
         on_call_snapshot=_call_snapshot_sink,
+        on_reply_snapshot=_reply_snapshot_sink,
     )
     loop = asyncio.get_running_loop()
 

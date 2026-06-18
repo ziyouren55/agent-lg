@@ -93,6 +93,8 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
 
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
+    from agent_lg.cli.render import _extract_text
+
     # 优先用真实快照
     snapshot = getattr(repl, "_last_call_snapshot", None)
     if snapshot is None:
@@ -102,10 +104,16 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
         )
         return False
 
-    messages = snapshot  # list[BaseMessage],已含 system prompt
+    # 把上次 ainvoke 拿到的 reply 拼到 messages 末尾,让 dump 包含 LLM 输出。
+    # 没有 reply (理论上不会出现 — 有 call 就会有 reply,除非 ainvoke 抛了),
+    # 也不影响主流程,只是 dump 缺最后一条 AI 回复。
+    reply = getattr(repl, "_last_reply_snapshot", None)
+    messages = list(snapshot)
+    if reply is not None:
+        messages.append(reply)
 
     def _message_full_chars(m: object) -> int:
-        content_str = m.content if isinstance(m.content, str) else str(m.content)  # type: ignore[union-attr]
+        content_str = _extract_text(m.content)  # type: ignore[union-attr]
         c = len(content_str)
         if isinstance(m, AIMessage):
             for tc in m.tool_calls:
@@ -157,7 +165,10 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
     lines: list[str] = []
     lines.append(f"=== context dump {datetime.datetime.now().isoformat()} ===")
     lines.append(f"thread_id: {repl.thread_id}")
-    lines.append(f"source: real snapshot from DefaultLLMClient.call")
+    lines.append(
+        f"source: real snapshot from DefaultLLMClient.call"
+        + (" (含上次 LLM 回复)" if reply is not None else " (尚无回复快照)")
+    )
     lines.append(f"messages: {len(messages)}  total_chars: {total_chars}  est_tokens: {est_tokens}")
     if last_tokens > 0:
         lines.append(f"last_input_tokens (real): {last_tokens}")
@@ -175,7 +186,7 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
         else:
             label = type(m).__name__.upper()
 
-        content_str = m.content if isinstance(m.content, str) else str(m.content)
+        content_str = _extract_text(m.content)
         if isinstance(m, AIMessage) and m.tool_calls:
             tc_lines = []
             for tc in m.tool_calls:
