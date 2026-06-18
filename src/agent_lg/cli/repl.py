@@ -124,12 +124,15 @@ class Repl:
                         tiktoken 路径,误差 ±10%
         - 'chars'     — 同上但 tiktoken 不可用,走 chars/4 兜底
         - 首轮 (无 transcript) → precision='real', used=0 (诚实)
+
+        settings.debug_force_tokenizer_estimate=True 时跳过 real 路径,强制走
+        estimate_tokens,用于验证 tokenizer 估算精度 vs LLM 真值。
         """
         if self.settings is None:
             return ContextStatus(used_tokens=0, total_tokens=0, threshold_tokens=0)
         total = self.settings.effective_context_window()
         threshold = self.settings.compact_threshold_tokens()
-        if self._last_input_tokens > 0:
+        if self._last_input_tokens > 0 and not self.settings.debug_force_tokenizer_estimate:
             return ContextStatus(
                 used_tokens=self._last_input_tokens,
                 total_tokens=total,

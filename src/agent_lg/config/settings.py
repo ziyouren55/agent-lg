@@ -92,6 +92,15 @@ class Settings(BaseSettings):
             "调用方从此字段透传给 estimate_tokens(calibration=...)。"
         ),
     )
+    debug_force_tokenizer_estimate: bool = Field(
+        default=False,
+        alias="DEBUG_FORCE_TOKENIZER_ESTIMATE",
+        description=(
+            "DEBUG: True 时 context_status() 跳过 LLM 真值路径,强制走 "
+            "estimate_tokens(tiktoken/chars 降级),用于验证 tokenizer 估算精度。"
+            "不影响 should_compact / pick_split_point,仅影响 toolbar 显示数据。"
+        ),
+    )
     # —— 方向 4 新增 ——
     tail_budget_tokens: int | None = Field(
         default=None, alias="TAIL_BUDGET_TOKENS",
