@@ -1,7 +1,7 @@
 """compact 触发与切点选择。纯函数，不做 I/O。"""
 from __future__ import annotations
 
-from agent_lg.compaction.estimate import estimate_chars
+from agent_lg.compaction.estimate import estimate_tokens
 from agent_lg.transcript.parts import (
     Part,
     StepStart,
@@ -16,6 +16,7 @@ def should_compact(
     last_input_tokens: int,
     transcript: list[Part],
     threshold_tokens: int,
+    calibration: float = 1.4,
 ) -> bool:
     """触发判定。
 
@@ -30,7 +31,7 @@ def should_compact(
     """
     if last_input_tokens > 0:
         return last_input_tokens >= threshold_tokens
-    return estimate_chars(transcript) // 4 >= threshold_tokens
+    return estimate_tokens(transcript, calibration=calibration).tokens >= threshold_tokens
 
 
 def pick_split_point(
@@ -38,6 +39,7 @@ def pick_split_point(
     *,
     tail_budget_tokens: int,
     tail_candidate_turns: int = 2,
+    calibration: float = 1.4,
 ) -> int:
     """从右往左按 turn 边界倒序累加,撞 budget 时下沉到 turn 内 step 切。
 
@@ -62,7 +64,7 @@ def pick_split_point(
     view = Transcript.from_parts(transcript).filter_compacted().parts
     if not view:
         return len(transcript)
-    if estimate_chars(view) // 4 <= tail_budget_tokens:
+    if estimate_tokens(view, calibration=calibration).tokens <= tail_budget_tokens:
         return 0
 
     turns = _split_into_turns(view)
@@ -76,7 +78,7 @@ def pick_split_point(
     # 倒序加 turn (粗粒度)
     overflow_turn: list[Part] | None = None
     for turn in reversed(candidates):
-        turn_tokens = estimate_chars(turn) // 4
+        turn_tokens = estimate_tokens(turn, calibration=calibration).tokens
         if total + turn_tokens > tail_budget_tokens:
             overflow_turn = turn
             break
@@ -86,7 +88,7 @@ def pick_split_point(
     # 撞 budget → 在 overflow_turn 内 step 切 (细粒度)
     if overflow_turn is not None:
         added = _step_split_into_tail(
-            overflow_turn, total, tail_budget_tokens, tail_view
+            overflow_turn, total, tail_budget_tokens, tail_view, calibration
         )
         if added == 0 and not tail_view:
             # 一个 step 都加不进, 又没有完整 turn → tail_too_large
@@ -140,6 +142,7 @@ def _step_split_into_tail(
     total: int,
     budget: int,
     tail_view: list[Part],
+    calibration: float = 1.4,
 ) -> int:
     """把 turn 拆成 step (StepStart 起, 下个 StepStart 或 turn 末 收),
     倒序加进 tail_view 直到撞 budget。返回实际加了多少 step。
@@ -150,7 +153,7 @@ def _step_split_into_tail(
     steps = _split_into_steps(turn)
     added = 0
     for step in reversed(steps):
-        step_tokens = estimate_chars(step) // 4
+        step_tokens = estimate_tokens(step, calibration=calibration).tokens
         if total + step_tokens > budget:
             break
         total += step_tokens

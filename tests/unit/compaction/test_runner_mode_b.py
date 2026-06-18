@@ -60,7 +60,7 @@ async def test_first_time_no_old_summary_in_system() -> None:
     await compact_transcript(
         transcript=transcript,
         client=spy,
-        tail_budget_tokens=10,
+        tail_budget_tokens=25,
         prior_streak=0,
     )
     assert spy.call_count == 1
@@ -76,7 +76,7 @@ async def test_second_time_system_contains_old_summary() -> None:
     await compact_transcript(
         transcript=transcript,
         client=spy,
-        tail_budget_tokens=20,
+        tail_budget_tokens=25,
         prior_streak=0,
     )
     assert spy.call_count == 1
@@ -91,7 +91,7 @@ async def test_second_time_messages_exclude_old_raw_convo() -> None:
     await compact_transcript(
         transcript=transcript,
         client=spy,
-        tail_budget_tokens=20,
+        tail_budget_tokens=25,
         prior_streak=0,
     )
     all_content = " ".join(
@@ -109,7 +109,7 @@ async def test_stats_has_prior_summary_set_correctly() -> None:
     _, stats1 = await compact_transcript(
         transcript=_make_first_time_transcript(),
         client=spy1,
-        tail_budget_tokens=10,
+        tail_budget_tokens=25,
         prior_streak=0,
     )
     assert stats1.has_prior_summary is False
@@ -118,7 +118,7 @@ async def test_stats_has_prior_summary_set_correctly() -> None:
     _, stats2 = await compact_transcript(
         transcript=_make_second_time_transcript(),
         client=spy2,
-        tail_budget_tokens=20,
+        tail_budget_tokens=25,
         prior_streak=0,
     )
     assert stats2.has_prior_summary is True
@@ -132,7 +132,7 @@ async def test_stats_summary_output_tokens_set() -> None:
     _, stats = await compact_transcript(
         transcript=_make_first_time_transcript(),
         client=spy,
-        tail_budget_tokens=10,
+        tail_budget_tokens=25,
         prior_streak=0,
     )
     assert stats.summary_output_tokens == 77

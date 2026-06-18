@@ -2,6 +2,7 @@
 
 签名变更后 (方向 3): trigger_chars → threshold_tokens; state 多读 last_input_tokens。
 方向 4: 加 failure_streak_max 参数 + state.compact_failure_streak 熔断。
+方向 5 (Task 4): 加 calibration 参数, estimate_tokens 路径。
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ def test_disabled_returns_call_llm() -> None:
         enabled=False,
         threshold_tokens=100_000,
         failure_streak_max=3,
+        calibration=1.4,
     )
     assert out == "call_llm"
 
@@ -38,6 +40,7 @@ def test_routes_to_compact_when_tokens_exceed_threshold() -> None:
         enabled=True,
         threshold_tokens=108_000,
         failure_streak_max=3,
+        calibration=1.4,
     )
     assert out == "compact"
 
@@ -48,20 +51,22 @@ def test_routes_to_call_llm_when_tokens_below_threshold() -> None:
         enabled=True,
         threshold_tokens=108_000,
         failure_streak_max=3,
+        calibration=1.4,
     )
     assert out == "call_llm"
 
 
-def test_falls_back_to_chars_when_tokens_zero() -> None:
-    """last_input_tokens=0 (首轮) → chars/4 降级。
+def test_falls_back_to_estimate_tokens_when_tokens_zero() -> None:
+    """last_input_tokens=0 (首轮) → estimate_tokens 路径 (tiktoken + calibration)。
 
-    chars=440 → //4=110 >= threshold=100 → compact。
+    chars=600 → tiktoken ~75 raw × 1.4 ≈ 105 tokens >= threshold=100 → compact。
     """
     out = _route_compact(
-        _state([UserText(content="a" * 440)], last_input_tokens=0),
+        _state([UserText(content="a" * 600)], last_input_tokens=0),
         enabled=True,
         threshold_tokens=100,
         failure_streak_max=3,
+        calibration=1.4,
     )
     assert out == "compact"
 
@@ -72,6 +77,7 @@ def test_chars_fallback_below_threshold_returns_call_llm() -> None:
         enabled=True,
         threshold_tokens=100,
         failure_streak_max=3,
+        calibration=1.4,
     )
     assert out == "call_llm"
 
@@ -84,6 +90,7 @@ def test_state_without_last_input_tokens_key_uses_zero_default() -> None:
         enabled=True,
         threshold_tokens=10_000,
         failure_streak_max=3,
+        calibration=1.4,
     )
     assert out == "call_llm"
 
@@ -92,7 +99,8 @@ def test_route_compact_breaker_tripped_skips_compact() -> None:
     """streak >= max → 即使 tokens 超阈值也走 call_llm。"""
     state = _state([], last_input_tokens=200_000, compact_failure_streak=3)
     out = _route_compact(
-        state, enabled=True, threshold_tokens=100_000, failure_streak_max=3
+        state, enabled=True, threshold_tokens=100_000, failure_streak_max=3,
+        calibration=1.4,
     )
     assert out == "call_llm"
 
@@ -100,7 +108,8 @@ def test_route_compact_breaker_tripped_skips_compact() -> None:
 def test_route_compact_streak_below_max_still_compacts() -> None:
     state = _state([], last_input_tokens=200_000, compact_failure_streak=2)
     out = _route_compact(
-        state, enabled=True, threshold_tokens=100_000, failure_streak_max=3
+        state, enabled=True, threshold_tokens=100_000, failure_streak_max=3,
+        calibration=1.4,
     )
     assert out == "compact"
 
@@ -109,6 +118,7 @@ def test_route_compact_streak_zero_compacts_when_over_threshold() -> None:
     """sanity: 默认 streak=0 不影响原有路由。"""
     state = _state([], last_input_tokens=200_000, compact_failure_streak=0)
     out = _route_compact(
-        state, enabled=True, threshold_tokens=100_000, failure_streak_max=3
+        state, enabled=True, threshold_tokens=100_000, failure_streak_max=3,
+        calibration=1.4,
     )
     assert out == "compact"

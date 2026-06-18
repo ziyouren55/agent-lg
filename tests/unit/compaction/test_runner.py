@@ -355,3 +355,26 @@ def test_compact_stats_streak_and_breaker():
     )
     assert s.streak_after == 3
     assert s.breaker_tripped is True
+
+
+@pytest.mark.asyncio
+async def test_compact_transcript_accepts_calibration_kw() -> None:
+    """compact_transcript 加 calibration keyword param,不抛 TypeError。"""
+    from agent_lg.compaction.runner import compact_transcript
+    from agent_lg.llm.client import SummaryResult
+    from agent_lg.transcript.parts import UserText
+
+    class _Client:
+        async def summarize(self, **kwargs):
+            return SummaryResult(text="x", output_tokens=None)
+
+    transcript = [UserText(content="hi")]
+    new_parts, stats = await compact_transcript(
+        transcript=transcript,
+        client=_Client(),
+        tail_budget_tokens=8000,
+        prior_streak=0,
+        calibration=1.4,
+    )
+    # split=0 → noop=head_empty,我们关心 calibration 参数被接受
+    assert stats.noop is True

@@ -37,12 +37,12 @@ def test_should_compact_below_threshold_with_real_tokens() -> None:
 
 
 def test_should_compact_falls_back_to_chars_when_tokens_zero() -> None:
-    """last_input_tokens=0 → 走 chars/4 降级。
+    """last_input_tokens=0 → 走 estimate_tokens 降级。
 
-    estimate_chars(transcript) 累加 UserText.content 长度。
-    构造 chars=440 → //4 = 110 → 触发线 100。
+    estimate_tokens 用 tiktoken 估算, calibration=1.4。
+    构造 chars=600 的 UserText → tiktoken 约 75 raw tokens * 1.4 ≈ 105 tokens ≥ 100。
     """
-    transcript = [_msg("a" * 440)]
+    transcript = [_msg("a" * 600)]
     assert should_compact(
         last_input_tokens=0,
         transcript=transcript,
@@ -198,17 +198,15 @@ def test_pick_split_point_respects_tail_candidate_turns_limit() -> None:
     """tail_candidate_turns=1 → 只看末 1 个 turn,即便算上更早的 turn 还能塞下也不取。
 
     构造 view 总量 >> budget 让 view-fits 提前返回失效, 同时单 turn ≤ budget
-    让 candidate-window 上限实际起作用: 总 ~12K > 5K budget, 单 turn ~4K ≤ 5K。
+    让 candidate-window 上限实际起作用: 总 ~10.5K > 5K budget, 单 turn ~3.5K ≤ 5K。
     """
-    # 每 turn ~4K tokens (16K user chars + 16K asst chars → 32K chars / 4 = 8K?
-    # estimate_chars 累加 UserText.content + AssistantText.content = 32_000 chars
-    # 32_000 // 4 = 8_000 tokens? 太大。改 16K chars total → 4K tokens。
-    t1 = _turn(8_000, 8_000)   # 16K chars → ~4K tokens
-    t2 = _turn(8_000, 8_000)   # ~4K tokens
-    t3 = _turn(8_000, 8_000)   # ~4K tokens
+    # 每 turn ~3.5K tokens (4K user chars + 4K asst chars, tiktoken + calibration=1.4)
+    t1 = _turn(4_000, 4_000)   # ~3.5K tokens
+    t2 = _turn(4_000, 4_000)   # ~3.5K tokens
+    t3 = _turn(4_000, 4_000)   # ~3.5K tokens
     transcript = t1 + t2 + t3
-    # view 总 ~12K tokens > 5K budget → 不会提前 return 0
-    # tail_candidate_turns=1 → 只看 t3, t3 ~4K ≤ 5K → 整 turn 进 tail
+    # view 总 ~10.5K tokens > 5K budget → 不会提前 return 0
+    # tail_candidate_turns=1 → 只看 t3, t3 ~3.5K ≤ 5K → 整 turn 进 tail
 
     split = pick_split_point(
         transcript,
@@ -245,6 +243,66 @@ def test_pick_split_point_with_old_compaction_anchor() -> None:
     # view 内只有一个 turn (new_user 起 - new_turn_end), 总 ~50 tokens, 远低于 8K
     # → split_idx=0 (head_empty)
     assert split == 0
+
+
+class TestPolicyCalibrationParam:
+    """policy 函数接受 calibration keyword param,透传给 estimate_tokens。"""
+
+    def test_should_compact_accepts_calibration_kw(self) -> None:
+        """should_compact 加 calibration 参数,不抛 TypeError。"""
+        from agent_lg.compaction.policy import should_compact
+        from agent_lg.transcript.parts import UserText
+
+        result = should_compact(
+            last_input_tokens=0,
+            transcript=[UserText(content="x" * 100)],
+            threshold_tokens=1_000_000,
+            calibration=1.4,
+        )
+        assert result is False
+
+    def test_should_compact_calibration_changes_trigger(self) -> None:
+        """同样 transcript,大 calibration 让估算 token 变大,触发。"""
+        from agent_lg.compaction.policy import should_compact
+        from agent_lg.transcript.parts import UserText
+
+        transcript = [UserText(content="hello world " * 200)]
+        threshold = 500
+
+        low = should_compact(
+            last_input_tokens=0,
+            transcript=transcript,
+            threshold_tokens=threshold,
+            calibration=0.1,
+        )
+        high = should_compact(
+            last_input_tokens=0,
+            transcript=transcript,
+            threshold_tokens=threshold,
+            calibration=10.0,
+        )
+        assert low is False
+        assert high is True
+
+    def test_pick_split_point_accepts_calibration_kw(self) -> None:
+        """pick_split_point 加 calibration 参数,不抛 TypeError。"""
+        from agent_lg.compaction.policy import pick_split_point
+        from agent_lg.transcript.parts import (
+            AssistantText, ToolCall, ToolResult, TurnEnd, UserText,
+        )
+
+        transcript = []
+        for i in range(3):
+            transcript.extend([
+                UserText(content=f"q{i}"),
+                ToolCall(tool_call_id=f"c{i}", tool_name="read", args={}),
+                ToolResult(tool_call_id=f"c{i}", tool_name="read", content=f"r{i}"),
+                AssistantText(content=f"a{i}"),
+                TurnEnd(),
+            ])
+
+        idx = pick_split_point(transcript, tail_budget_tokens=200, calibration=1.4)
+        assert isinstance(idx, int)
 
 
 def test_pick_split_point_returns_physical_index_not_view_index() -> None:

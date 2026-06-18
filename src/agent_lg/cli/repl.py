@@ -375,6 +375,7 @@ class Repl:
                 summary_max_chars=self.settings.compact_summary_max_chars,
                 tool_output_max_chars_for_llm=self.settings.tool_output_max_chars_for_llm,
                 protected_tools_for_llm=frozenset(self.settings.protected_tools_for_llm),
+                calibration=self.settings.token_estimate_calibration,
                 trigger="manual",
             )
         except Exception as e:

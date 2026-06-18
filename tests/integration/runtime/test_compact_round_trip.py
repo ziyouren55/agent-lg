@@ -44,11 +44,11 @@ def _long_transcript(n_pairs: int, content_chars: int = 200) -> list:
 
 
 def _make_app(monkeypatch, responses: list[AIMessage], thread_id: str):
-    """公共构建逻辑：注入小窗口 + 小 buffer 让 chars/4 降级路径触发,清缓存,构建图。
+    """公共构建逻辑：注入小窗口 + 小 buffer 让 estimate_tokens 触发,清缓存,构建图。
 
     threshold_tokens = MODEL_CONTEXT_WINDOW - COMPACT_BUFFER_TOKENS = 2010 - 10 = 2000。
-    种入的 transcript ~8K chars,首轮 last_input_tokens=0 走 chars/4 → 8000//4=2000 >=
-    2000 → 触发 (与旧 COMPACT_TRIGGER_CHARS=2000 等价)。
+    种入的 transcript ~20 对 × ~303 chars × tiktoken × 1.4 ≈ 2350 tokens >=
+    2000 → 触发。
     """
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     monkeypatch.setenv("MODEL_CONTEXT_WINDOW", "2010")
@@ -88,8 +88,8 @@ async def test_auto_compact_triggers_when_over_threshold(monkeypatch) -> None:
         thread_id="compact-it-1",
     )
 
-    # 种入 ~20 对 × ~202 chars = ~8080 chars >> 2000 threshold
-    initial = _long_transcript(n_pairs=20, content_chars=200)
+    # 种入 ~20 对 × ~303 chars × tiktoken × 1.4 ≈ 2350 tokens >> 2000 threshold
+    initial = _long_transcript(n_pairs=20, content_chars=300)
     await app.aupdate_state(
         config,
         {
@@ -150,7 +150,7 @@ async def test_after_compact_derive_only_sees_tail(monkeypatch) -> None:
         thread_id="compact-it-2",
     )
 
-    initial = _long_transcript(n_pairs=20, content_chars=200)
+    initial = _long_transcript(n_pairs=20, content_chars=300)
     await app.aupdate_state(
         config,
         {
@@ -219,7 +219,7 @@ async def test_compact_round_trip_through_checkpoint(monkeypatch) -> None:
         thread_id="compact-it-3",
     )
 
-    initial = _long_transcript(n_pairs=20, content_chars=200)
+    initial = _long_transcript(n_pairs=20, content_chars=300)
     await app.aupdate_state(
         config,
         {

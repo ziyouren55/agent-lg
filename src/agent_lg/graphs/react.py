@@ -67,6 +67,7 @@ def _route_compact(
     enabled: bool,
     threshold_tokens: int,
     failure_streak_max: int,
+    calibration: float,
 ) -> str:
     """token-based 触发判定 + L5 熔断 → compact / call_llm。
 
@@ -91,6 +92,7 @@ def _route_compact(
         last_input_tokens=state.get("last_input_tokens", 0),
         transcript=state.get("transcript", []),
         threshold_tokens=threshold_tokens,
+        calibration=calibration,
     ):
         return "compact"
     return "call_llm"
@@ -161,6 +163,7 @@ def _make_compact_node(
             summary_max_chars=settings.compact_summary_max_chars,
             tool_output_max_chars_for_llm=settings.tool_output_max_chars_for_llm,
             protected_tools_for_llm=frozenset(settings.protected_tools_for_llm),
+            calibration=settings.token_estimate_calibration,
         )
         return {
             "transcript": new_parts,
@@ -396,6 +399,7 @@ def build_react_graph(
             enabled=settings.compact_enabled,
             threshold_tokens=settings.compact_threshold_tokens(),
             failure_streak_max=settings.compact_failure_streak_max,
+            calibration=settings.token_estimate_calibration,
         ),
         {"compact": "compact", "call_llm": "call_llm"},
     )
@@ -414,6 +418,7 @@ def build_react_graph(
             enabled=settings.compact_enabled,
             threshold_tokens=settings.compact_threshold_tokens(),
             failure_streak_max=settings.compact_failure_streak_max,
+            calibration=settings.token_estimate_calibration,
         ),
         {"compact": "compact", "call_llm": "call_llm"},
     )
