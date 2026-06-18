@@ -80,6 +80,127 @@ async def _cmd_compact(repl: "Repl", args: list[str]) -> bool:
     return False
 
 
+@_register("context", "展示当前上下文统计，并把完整内容写入 logs/context/")
+async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
+    """展示 prune 后实际将发送给 LLM 的上下文统计，并 dump 完整内容到文件。"""
+    import datetime
+    import os
+    from pathlib import Path
+
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+
+    from agent_lg.compaction.estimate import estimate_chars
+    from agent_lg.context.prune import prune_parts_for_llm
+    from agent_lg.transcript import Transcript
+
+    # 1. 读取当前 transcript
+    try:
+        state = await repl.app.aget_state(repl.config)
+        transcript = state.values.get("transcript", [])
+    except Exception as exc:
+        repl.console.print(f"[red]读取 state 失败：{exc}[/red]")
+        return False
+
+    if not transcript:
+        repl.console.print("[dim]transcript 为空，尚无上下文。[/dim]")
+        return False
+
+    # 2. prune — 模拟下一次 call_llm 前的截断
+    settings = repl.settings
+    if settings is not None:
+        keep_turns = settings.prune_keep_turns
+        max_chars = settings.tool_output_max_chars_for_llm
+        protected = frozenset(settings.protected_tools_for_llm)
+    else:
+        keep_turns, max_chars, protected = 2, 2000, frozenset({"task_write"})
+
+    pruned_parts, prune_stats = prune_parts_for_llm(
+        transcript,
+        keep_turns=keep_turns,
+        tool_output_max_chars=max_chars,
+        protected_tools=protected,
+    )
+
+    # 3. derive_for_llm — 得到实际 messages
+    messages = Transcript.from_parts(pruned_parts).derive_for_llm()
+
+    # 4. 统计各类型 message 数量和字符数
+    counts: dict[str, int] = {"system": 0, "human": 0, "ai": 0, "tool": 0, "other": 0}
+    chars_by_type: dict[str, int] = dict(counts)
+    total_chars = 0
+
+    for m in messages:
+        content_str = m.content if isinstance(m.content, str) else str(m.content)
+        c = len(content_str)
+        total_chars += c
+        if isinstance(m, SystemMessage):
+            counts["system"] += 1; chars_by_type["system"] += c
+        elif isinstance(m, HumanMessage):
+            counts["human"] += 1; chars_by_type["human"] += c
+        elif isinstance(m, AIMessage):
+            counts["ai"] += 1; chars_by_type["ai"] += c
+        elif isinstance(m, ToolMessage):
+            counts["tool"] += 1; chars_by_type["tool"] += c
+        else:
+            counts["other"] += 1; chars_by_type["other"] += c
+
+    est_tokens = total_chars // 4
+    last_tokens = repl._last_input_tokens
+
+    # 5. 打印统计到 console
+    repl.console.print()
+    repl.console.print("[bold]上下文统计（prune 后，即将发送给 LLM）[/bold]")
+    repl.console.print(f"  messages: {len(messages)} 条")
+    repl.console.print(f"  system:   {counts['system']} 条  ({chars_by_type['system']:,} chars)")
+    repl.console.print(f"  human:    {counts['human']} 条  ({chars_by_type['human']:,} chars)")
+    repl.console.print(f"  ai:       {counts['ai']} 条  ({chars_by_type['ai']:,} chars)")
+    repl.console.print(f"  tool:     {counts['tool']} 条  ({chars_by_type['tool']:,} chars)")
+    repl.console.print(f"  总字符:   {total_chars:,}  (~{est_tokens:,} tokens 估算)")
+    if last_tokens > 0:
+        repl.console.print(f"  上次 LLM 真实 input_tokens: {last_tokens:,}")
+    if prune_stats.changed:
+        repl.console.print(
+            f"  [dim]prune 截断了 {prune_stats.truncated_tool_messages} 条 ToolResult"
+            f"（节省 {prune_stats.chars_saved:,} chars）[/dim]"
+        )
+    repl.console.print()
+
+    # 6. dump 完整内容到 logs/context/
+    log_dir = Path(settings.log_dir if settings else "logs") / "context"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:21]
+    out_path = log_dir / f"context_{ts}.txt"
+
+    lines: list[str] = []
+    lines.append(f"=== context dump {datetime.datetime.now().isoformat()} ===")
+    lines.append(f"thread_id: {repl.thread_id}")
+    lines.append(f"messages: {len(messages)}  total_chars: {total_chars}  est_tokens: {est_tokens}")
+    if last_tokens > 0:
+        lines.append(f"last_input_tokens (real): {last_tokens}")
+    lines.append("")
+
+    for i, m in enumerate(messages):
+        if isinstance(m, SystemMessage):
+            label = "SYSTEM"
+        elif isinstance(m, HumanMessage):
+            label = "HUMAN"
+        elif isinstance(m, AIMessage):
+            label = f"AI" + (f" [tool_calls={len(m.tool_calls)}]" if m.tool_calls else "")
+        elif isinstance(m, ToolMessage):
+            label = f"TOOL [{getattr(m, 'name', '?')}]"
+        else:
+            label = type(m).__name__.upper()
+
+        content_str = m.content if isinstance(m.content, str) else str(m.content)
+        lines.append(f"── [{i+1}] {label} ({len(content_str):,} chars) ──")
+        lines.append(content_str)
+        lines.append("")
+
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+    repl.console.print(f"[dim]完整上下文已写入：{out_path}[/dim]")
+    return False
+
+
 @_register(
     "rag-build",
     "构建/更新本地文档向量索引；用法：/rag-build <source>... [--rebuild]",
