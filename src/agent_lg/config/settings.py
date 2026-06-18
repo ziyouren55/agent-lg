@@ -97,7 +97,10 @@ class Settings(BaseSettings):
         alias="DEBUG_FORCE_TOKENIZER_ESTIMATE",
         description=(
             "DEBUG: True 时 context_status() 跳过 LLM 真值路径,强制走 "
-            "estimate_tokens(tiktoken/chars 降级),用于验证 tokenizer 估算精度。"
+            "estimate_tokens_from_messages(tiktoken/chars 降级)验证估算精度。\n"
+            "⚠️ 已知局限:tools schema(bind_tools 注入,不以 BaseMessage 形式存在)无法纳入估算。"
+            "实测 7 个工具场景下估算值 ~1600 tokens vs LLM 真值 ~3900 tokens,差值正是 tools schema。"
+            "因此此模式下数字永远低估,仅适合对比'有无 tools schema'的 token 差距,不适合验证绝对精度。"
             "不影响 should_compact / pick_split_point,仅影响 toolbar 显示数据。"
         ),
     )

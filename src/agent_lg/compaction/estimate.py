@@ -135,12 +135,14 @@ def estimate_tokens_from_messages(
     """从 BaseMessage 列表(DefaultLLMClient.call 的 full)估算 token 数。
 
     输入是 `_last_call_snapshot`:经过 prepare_messages + system prepend 的完整
-    prompt,包含 system prompt + compat 处理后的对话历史 + (bind_tools 时)tools schema。
-    这个口径和 LLM 真实 input_tokens 一致:两者都是"真正发给 LLM 的完整 prompt"。
+    prompt,包含 system prompt + compat 处理后的对话历史 + AIMessage.tool_calls args。
 
-    对比 estimate_tokens(transcript):transcript 只有对话内容,缺 system prompt 和
-    tools schema,所以"你好"之后 transcript 估 ~29 token 但 LLM 报 3900 token。
-    用本函数 debug 时两侧数字口径对齐,误差仅来自 tiktoken vs Claude tokenizer 差异。
+    ⚠️ 已知局限:tools schema(bind_tools 注入,不以 BaseMessage 形式存在)无法纳入估算。
+    实测 7 个工具的场景下本函数估 ~1600 tokens,而 LLM 真实 input_tokens ~3900 tokens —
+    差值 ~2300 tokens 正是 tools schema 的 token 数。因此本函数永远低估,
+    仅适合验证"对话内容 + system prompt"部分的 tokenizer 精度,不适合验证绝对值。
+
+    真正可信的 token 计数是 LLM 回报的 usage_metadata.input_tokens(last_input_tokens)。
     """
     parts: list[str] = []
     for m in messages:
