@@ -78,18 +78,25 @@ def test_empty_content_no_tool_calls_returns_empty_list() -> None:
     assert parts == []
 
 
-def test_non_string_content_treated_as_empty() -> None:
-    """Anthropic 偶尔回 list-of-blocks；目前按空串处理（不 raise）。"""
+def test_anthropic_list_blocks_content_extracted_as_text() -> None:
+    """Anthropic 回 list-of-blocks (含 thinking + text) 时,通过 .text 属性抽出 text 部分。
+
+    历史行为 (修复前):非 str content 一律按空串,丢失 LLM 文本回复。
+    新行为 (LangChain msg.text):跨 provider 统一从 list 抽 text block 拼接,
+    跳过 thinking / image_url / tool_use 等非文本 block。
+    """
     msg = AIMessage(
-        content=[{"type": "text", "text": "x"}],  # type: ignore[arg-type]
+        content=[{"type": "text", "text": "hello from claude"}],  # type: ignore[arg-type]
         tool_calls=[
             {"id": "c1", "name": "t", "args": {}, "type": "tool_call"},
         ],
     )
     parts = parts_from_ai_message(msg)
-    # 没有 AssistantText（content 非 str），只有 ToolCall
-    assert len(parts) == 1
-    assert isinstance(parts[0], ToolCall)
+    # 修复后:AssistantText (text 内容抽出) + ToolCall
+    assert len(parts) == 2
+    assert isinstance(parts[0], AssistantText)
+    assert parts[0].content == "hello from claude"
+    assert isinstance(parts[1], ToolCall)
 
 
 # ---------------------------------------------------------------------------

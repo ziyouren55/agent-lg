@@ -19,15 +19,20 @@ from .parts import AssistantText, Part, ToolCall, ToolResult
 def parts_from_ai_message(msg: AIMessage) -> list[Part]:
     """把 AIMessage 拆成 [AssistantText?, ToolCall*]。
 
-    - msg.content 是非空字符串 → 头部一个 AssistantText
+    - 抽出文本内容(经 .text 属性) → 非空则头部一个 AssistantText
     - msg.tool_calls 非空 → 每个 tool_call 一个 ToolCall Part
-    - 都没有 → 空列表（理论上不该发生，但不要 raise——上层决定怎么处理）
+    - 都没有 → 空列表(理论上不该发生,但不要 raise——上层决定怎么处理)
 
-    msg.content 不是 str（比如 Anthropic 的 list-of-blocks 形态）时按空串处理；
-    后续如果要支持 thinking blocks 再扩展。
+    msg.content 跨 provider 形态不一(OpenAI: str / Anthropic: list-of-blocks
+    含 thinking + text / Gemini: list-of-text-dict / 多模态: 含 image_url),
+    走 LangChain 官方 .text 属性统一适配:str 透传, list 抽 text block 拼接,
+    跳过 thinking / image_url / tool_use 等非文本 block。这样换 provider
+    不用改 emit 层,只要 LangChain 那边支持的形态我们都吃。
     """
     parts: list[Part] = []
-    content = msg.content if isinstance(msg.content, str) else ""
+    content = msg.text if hasattr(msg, "text") else (
+        msg.content if isinstance(msg.content, str) else ""
+    )
     if content:
         parts.append(AssistantText(content=content))
     for tc in msg.tool_calls or []:
