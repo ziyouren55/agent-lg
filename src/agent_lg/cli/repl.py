@@ -96,7 +96,8 @@ class Repl:
         # 首轮显 0 占比 (用户决策),所以默认 0 不要 None.
         self._last_input_tokens: int = 0
         # 同时缓存 transcript 列表,在 last_input_tokens=0 (provider 不返 usage)
-        # 时走 estimate_chars(transcript) // 4 降级估算,避免 toolbar 骗人地显 0%.
+        # 时走 estimate_tokens(transcript, calibration=...) 降级估算,精度由 tiktoken 路径决定,
+        # 避免 toolbar 骗人地显 0%.
         # list 浅引用就够 — _refresh_context_status 每次重新指过去, REPL
         # 主循环不会同时改 state.
         self._last_transcript: list[Any] = []
@@ -158,7 +159,8 @@ class Repl:
         turn 结束后调用一次。
 
         transcript 同步缓存让 context_status() 能在 last_input_tokens=0
-        时走 chars/4 估算降级,而不是骗人地显 0%。
+        时走 estimate_tokens(transcript, calibration=...) 降级估算,精度由 tiktoken 路径决定,
+        而不是骗人地显 0%。
 
         失败兜底: state 没准备好 / KeyError → 保持上一次值,不抛 (toolbar
         刷新失败不该让 REPL 崩)。

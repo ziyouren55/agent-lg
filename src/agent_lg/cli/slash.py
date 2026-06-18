@@ -142,6 +142,28 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
     est_tokens = total_chars // 4
     last_tokens = repl._last_input_tokens
 
+    # 估算精度信息
+    from agent_lg.compaction.estimate import _ENC  # noqa: PLC0415
+    settings = repl.settings
+    calibration = settings.token_estimate_calibration if settings else 1.4
+    if _ENC is not None:
+        parts_for_tokenize: list[str] = []
+        for m in messages:
+            text = _extract_text(m.content)
+            if text:
+                parts_for_tokenize.append(text)
+            if isinstance(m, AIMessage) and m.tool_calls:
+                for tc in m.tool_calls:
+                    parts_for_tokenize.append(tc.get("name", ""))
+                    parts_for_tokenize.append(json.dumps(tc.get("args", {}), ensure_ascii=False))
+        all_text = "\n".join(p for p in parts_for_tokenize if p)
+        raw_tt = len(_ENC.encode(all_text))
+        precision_tokens = int(raw_tt * calibration)
+        precision_label = f"tiktoken, calibration={calibration}"
+    else:
+        precision_tokens = total_chars // 4
+        precision_label = "粗估 (chars/4, tiktoken 未安装)"
+
     # 打印统计到 console
     repl.console.print()
     repl.console.print("[bold]上下文统计（上次 LLM call 真实发送内容）[/bold]")
@@ -151,12 +173,12 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
     repl.console.print(f"  ai:       {counts['ai']} 条  ({chars_by_type['ai']:,} chars)")
     repl.console.print(f"  tool:     {counts['tool']} 条  ({chars_by_type['tool']:,} chars)")
     repl.console.print(f"  总字符:   {total_chars:,}  (~{est_tokens:,} tokens 估算)")
+    repl.console.print(f"  精度:     ~{precision_tokens:,} tokens ({precision_label})")
     if last_tokens > 0:
         repl.console.print(f"  上次 LLM 真实 input_tokens: {last_tokens:,}")
     repl.console.print()
 
     # dump 完整内容到 logs/context/
-    settings = repl.settings
     log_dir = Path(settings.log_dir if settings else "logs") / "context"
     log_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:21]
@@ -170,6 +192,7 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
         + (" (含上次 LLM 回复)" if reply is not None else " (尚无回复快照)")
     )
     lines.append(f"messages: {len(messages)}  total_chars: {total_chars}  est_tokens: {est_tokens}")
+    lines.append(f"precision: ~{precision_tokens:,} tokens ({precision_label})")
     if last_tokens > 0:
         lines.append(f"last_input_tokens (real): {last_tokens}")
     lines.append("")

@@ -120,5 +120,8 @@ def _serialize_for_tokenize(transcript: list[Part]) -> str:
             parts.append(json.dumps(p.args, ensure_ascii=False))
         elif isinstance(p, ToolResult):
             parts.append(p.content)
-        # StepStart/TurnEnd/Compaction/Cancelled 跳过
+        elif isinstance(p, (StepStart, TurnEnd, Compaction, Cancelled)):
+            pass  # structural markers, no text content
+        else:
+            raise TypeError(f"_serialize_for_tokenize: unhandled Part type {type(p).__name__}")
     return "\n".join(parts)

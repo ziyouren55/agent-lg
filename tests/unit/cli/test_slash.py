@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from io import StringIO
 
+import pytest
 from rich.console import Console
 
 from agent_lg.cli.slash import dispatch
@@ -245,3 +246,44 @@ async def test_slash_rag_build_settings_failure_prints_hint(
     assert handled is False
     assert "RagSettings" in repl.out.getvalue()
     assert called == []  # build_index 未被调到
+
+
+@pytest.mark.asyncio
+async def test_context_command_dumps_precision_metadata(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    """/context dump 文件头部含 'tiktoken' 或 '粗估' 元信息。"""
+    from io import StringIO
+    from langchain_core.messages import HumanMessage, SystemMessage
+    from rich.console import Console
+    from agent_lg.cli.slash import dispatch
+
+    monkeypatch.chdir(tmp_path)
+
+    class _FakeSettings:
+        log_dir = str(tmp_path / "logs")
+        token_estimate_calibration: float = 1.4
+
+    class _FakeRepl:
+        def __init__(self):
+            out = StringIO()
+            self.console = Console(file=out, force_terminal=False, no_color=True)
+            self.settings = _FakeSettings()
+            self.thread_id = "test"
+            self._last_input_tokens = 100
+            self._last_call_snapshot = [
+                SystemMessage(content="system"),
+                HumanMessage(content="hello"),
+            ]
+            self._last_reply_snapshot = None
+
+    repl = _FakeRepl()
+    await dispatch("/context", repl)  # type: ignore[arg-type]
+
+    log_dir = tmp_path / "logs" / "context"
+    files = list(log_dir.glob("context_*.txt"))
+    assert len(files) == 1
+    text = files[0].read_text()
+    assert "precision:" in text
+    assert "calibration=" in text or "粗估" in text
