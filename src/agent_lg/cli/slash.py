@@ -87,10 +87,13 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
     import os
     from pathlib import Path
 
+    import json
+
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
     from agent_lg.compaction.estimate import estimate_chars
     from agent_lg.context.prune import prune_parts_for_llm
+    from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
     from agent_lg.transcript import Transcript
 
     # 1. 读取当前 transcript
@@ -121,17 +124,27 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
         protected_tools=protected,
     )
 
-    # 3. derive_for_llm — 得到实际 messages
+    # 3. derive_for_llm — 得到实际 messages(不含 system prompt,system 在 client 层 prepend)
     messages = Transcript.from_parts(pruned_parts).derive_for_llm()
 
-    # 4. 统计各类型 message 数量和字符数
-    counts: dict[str, int] = {"system": 0, "human": 0, "ai": 0, "tool": 0, "other": 0}
-    chars_by_type: dict[str, int] = dict(counts)
-    total_chars = 0
+    def _message_full_chars(m: object) -> int:
+        """计算一条 message 的有效字符数,AI message 包含 tool_calls args。"""
+        content_str = m.content if isinstance(m.content, str) else str(m.content)  # type: ignore[union-attr]
+        c = len(content_str)
+        if isinstance(m, AIMessage):
+            for tc in m.tool_calls:
+                c += len(json.dumps(tc.get("args", {}), ensure_ascii=False))
+                c += len(tc.get("name", ""))
+        return c
+
+    # 4. 统计各类型 message 数量和字符数(含 system prompt)
+    system_prompt_chars = len(DEFAULT_REACT_SYSTEM_PROMPT)
+    counts: dict[str, int] = {"system": 1, "human": 0, "ai": 0, "tool": 0, "other": 0}
+    chars_by_type: dict[str, int] = {"system": system_prompt_chars, "human": 0, "ai": 0, "tool": 0, "other": 0}
+    total_chars = system_prompt_chars
 
     for m in messages:
-        content_str = m.content if isinstance(m.content, str) else str(m.content)
-        c = len(content_str)
+        c = _message_full_chars(m)
         total_chars += c
         if isinstance(m, SystemMessage):
             counts["system"] += 1; chars_by_type["system"] += c
@@ -174,9 +187,15 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
     lines: list[str] = []
     lines.append(f"=== context dump {datetime.datetime.now().isoformat()} ===")
     lines.append(f"thread_id: {repl.thread_id}")
-    lines.append(f"messages: {len(messages)}  total_chars: {total_chars}  est_tokens: {est_tokens}")
+    lines.append(f"messages: {len(messages) + 1}  total_chars: {total_chars}  est_tokens: {est_tokens}")
+    lines.append(f"  (含 system prompt {system_prompt_chars:,} chars + {len(messages)} 条对话 messages)")
     if last_tokens > 0:
         lines.append(f"last_input_tokens (real): {last_tokens}")
+    lines.append("")
+
+    # [0] system prompt(由 DefaultLLMClient.call 在 call 时 prepend,不在 transcript 里)
+    lines.append(f"── [0] SYSTEM (prompt, {system_prompt_chars:,} chars) ──")
+    lines.append(DEFAULT_REACT_SYSTEM_PROMPT)
     lines.append("")
 
     for i, m in enumerate(messages):
@@ -196,7 +215,6 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
         if isinstance(m, AIMessage) and m.tool_calls:
             tc_lines = []
             for tc in m.tool_calls:
-                import json
                 args_str = json.dumps(tc.get("args", {}), ensure_ascii=False)
                 tc_lines.append(f"  tool_call: {tc.get('name', '?')}({args_str})")
             extra = "\n".join(tc_lines)
