@@ -82,53 +82,29 @@ async def _cmd_compact(repl: "Repl", args: list[str]) -> bool:
 
 @_register("context", "展示当前上下文统计，并把完整内容写入 logs/context/")
 async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
-    """展示 prune 后实际将发送给 LLM 的上下文统计，并 dump 完整内容到文件。"""
-    import datetime
-    import os
-    from pathlib import Path
+    """展示真实发送给 LLM 的上下文统计，并 dump 完整内容到文件。
 
+    优先使用 DefaultLLMClient.call 的真实快照（经过 prune + derive + compat 的完整视图）。
+    本 session 还没有发过任何 call 时 fallback 提示用户先发一条消息。
+    """
+    import datetime
     import json
+    from pathlib import Path
 
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-    from agent_lg.compaction.estimate import estimate_chars
-    from agent_lg.context.prune import prune_parts_for_llm
-    from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
-    from agent_lg.transcript import Transcript
-
-    # 1. 读取当前 transcript
-    try:
-        state = await repl.app.aget_state(repl.config)
-        transcript = state.values.get("transcript", [])
-    except Exception as exc:
-        repl.console.print(f"[red]读取 state 失败：{exc}[/red]")
+    # 优先用真实快照
+    snapshot = getattr(repl, "_last_call_snapshot", None)
+    if snapshot is None:
+        repl.console.print(
+            "[yellow]本 session 尚未发出任何 LLM call，快照为空。"
+            "请先发一条消息再执行 /context。[/yellow]"
+        )
         return False
 
-    if not transcript:
-        repl.console.print("[dim]transcript 为空，尚无上下文。[/dim]")
-        return False
-
-    # 2. prune — 模拟下一次 call_llm 前的截断
-    settings = repl.settings
-    if settings is not None:
-        keep_turns = settings.prune_keep_turns
-        max_chars = settings.tool_output_max_chars_for_llm
-        protected = frozenset(settings.protected_tools_for_llm)
-    else:
-        keep_turns, max_chars, protected = 2, 2000, frozenset({"task_write"})
-
-    pruned_parts, prune_stats = prune_parts_for_llm(
-        transcript,
-        keep_turns=keep_turns,
-        tool_output_max_chars=max_chars,
-        protected_tools=protected,
-    )
-
-    # 3. derive_for_llm — 得到实际 messages(不含 system prompt,system 在 client 层 prepend)
-    messages = Transcript.from_parts(pruned_parts).derive_for_llm()
+    messages = snapshot  # list[BaseMessage],已含 system prompt
 
     def _message_full_chars(m: object) -> int:
-        """计算一条 message 的有效字符数,AI message 包含 tool_calls args。"""
         content_str = m.content if isinstance(m.content, str) else str(m.content)  # type: ignore[union-attr]
         c = len(content_str)
         if isinstance(m, AIMessage):
@@ -137,11 +113,9 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
                 c += len(tc.get("name", ""))
         return c
 
-    # 4. 统计各类型 message 数量和字符数(含 system prompt)
-    system_prompt_chars = len(DEFAULT_REACT_SYSTEM_PROMPT)
-    counts: dict[str, int] = {"system": 1, "human": 0, "ai": 0, "tool": 0, "other": 0}
-    chars_by_type: dict[str, int] = {"system": system_prompt_chars, "human": 0, "ai": 0, "tool": 0, "other": 0}
-    total_chars = system_prompt_chars
+    counts: dict[str, int] = {"system": 0, "human": 0, "ai": 0, "tool": 0, "other": 0}
+    chars_by_type: dict[str, int] = dict(counts)
+    total_chars = 0
 
     for m in messages:
         c = _message_full_chars(m)
@@ -160,9 +134,9 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
     est_tokens = total_chars // 4
     last_tokens = repl._last_input_tokens
 
-    # 5. 打印统计到 console
+    # 打印统计到 console
     repl.console.print()
-    repl.console.print("[bold]上下文统计（prune 后，即将发送给 LLM）[/bold]")
+    repl.console.print("[bold]上下文统计（上次 LLM call 真实发送内容）[/bold]")
     repl.console.print(f"  messages: {len(messages)} 条")
     repl.console.print(f"  system:   {counts['system']} 条  ({chars_by_type['system']:,} chars)")
     repl.console.print(f"  human:    {counts['human']} 条  ({chars_by_type['human']:,} chars)")
@@ -171,14 +145,10 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
     repl.console.print(f"  总字符:   {total_chars:,}  (~{est_tokens:,} tokens 估算)")
     if last_tokens > 0:
         repl.console.print(f"  上次 LLM 真实 input_tokens: {last_tokens:,}")
-    if prune_stats.changed:
-        repl.console.print(
-            f"  [dim]prune 截断了 {prune_stats.truncated_tool_messages} 条 ToolResult"
-            f"（节省 {prune_stats.chars_saved:,} chars）[/dim]"
-        )
     repl.console.print()
 
-    # 6. dump 完整内容到 logs/context/
+    # dump 完整内容到 logs/context/
+    settings = repl.settings
     log_dir = Path(settings.log_dir if settings else "logs") / "context"
     log_dir.mkdir(parents=True, exist_ok=True)
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:21]
@@ -187,15 +157,10 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
     lines: list[str] = []
     lines.append(f"=== context dump {datetime.datetime.now().isoformat()} ===")
     lines.append(f"thread_id: {repl.thread_id}")
-    lines.append(f"messages: {len(messages) + 1}  total_chars: {total_chars}  est_tokens: {est_tokens}")
-    lines.append(f"  (含 system prompt {system_prompt_chars:,} chars + {len(messages)} 条对话 messages)")
+    lines.append(f"source: real snapshot from DefaultLLMClient.call")
+    lines.append(f"messages: {len(messages)}  total_chars: {total_chars}  est_tokens: {est_tokens}")
     if last_tokens > 0:
         lines.append(f"last_input_tokens (real): {last_tokens}")
-    lines.append("")
-
-    # [0] system prompt(由 DefaultLLMClient.call 在 call 时 prepend,不在 transcript 里)
-    lines.append(f"── [0] SYSTEM (prompt, {system_prompt_chars:,} chars) ──")
-    lines.append(DEFAULT_REACT_SYSTEM_PROMPT)
     lines.append("")
 
     for i, m in enumerate(messages):
@@ -204,14 +169,13 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
         elif isinstance(m, HumanMessage):
             label = "HUMAN"
         elif isinstance(m, AIMessage):
-            label = f"AI" + (f" [tool_calls={len(m.tool_calls)}]" if m.tool_calls else "")
+            label = "AI" + (f" [tool_calls={len(m.tool_calls)}]" if m.tool_calls else "")
         elif isinstance(m, ToolMessage):
             label = f"TOOL [{getattr(m, 'name', '?')}]"
         else:
             label = type(m).__name__.upper()
 
         content_str = m.content if isinstance(m.content, str) else str(m.content)
-        # AIMessage 可能 content="" 但 tool_calls 非空,补上工具调用信息
         if isinstance(m, AIMessage) and m.tool_calls:
             tc_lines = []
             for tc in m.tool_calls:
@@ -219,6 +183,7 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
                 tc_lines.append(f"  tool_call: {tc.get('name', '?')}({args_str})")
             extra = "\n".join(tc_lines)
             content_str = (content_str + "\n" + extra).strip() if content_str else extra
+
         lines.append(f"── [{i+1}] {label} ({len(content_str):,} chars) ──")
         lines.append(content_str)
         lines.append("")

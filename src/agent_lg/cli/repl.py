@@ -100,6 +100,10 @@ class Repl:
         # list 浅引用就够 — _refresh_context_status 每次重新指过去, REPL
         # 主循环不会同时改 state.
         self._last_transcript: list[Any] = []
+        # /context 命令用:DefaultLLMClient.call 把真实发出的 full messages 回调到这里。
+        # 这是经过 prune → derive_for_llm → prepare_messages → prepend system 的完整视图。
+        # None 表示本 session 还没有发过任何 call。
+        self._last_call_snapshot: list[Any] | None = None
 
     @property
     def config(self) -> dict[str, Any]:
@@ -422,17 +426,23 @@ async def run_repl(args: argparse.Namespace) -> None:
     console.print(
         f"[dim]loaded {len(tools)} tools from {len(registry)} sources[/dim]"
     )
+
+    # forward reference: repl 在下面才构造,但 snapshot sink 需要在 build_react_graph
+    # 时注入。用 dict 占位,sink lambda 闭包读 repl_holder,REPL 赋值后自然生效。
+    repl_holder: dict[str, "Repl | None"] = {"repl": None}
+
+    def _call_snapshot_sink(msgs: list[Any]) -> None:
+        repl = repl_holder["repl"]
+        if repl is not None:
+            repl._last_call_snapshot = list(msgs)
+
     app = build_react_graph(
         llm=llm,
         tools=tools,
         checkpointer=InMemorySaver(serde=make_repl_serde()),
+        on_call_snapshot=_call_snapshot_sink,
     )
     loop = asyncio.get_running_loop()
-
-    # forward reference：StdinInputSource 构造时要 has_current_turn callable，
-    # 但 has_current_turn 要读 repl._current_turn_task。用 closure + dict
-    # 占位解决 —— SIGINT 真正触发时 repl 已赋值。
-    repl_holder: dict[str, "Repl | None"] = {"repl": None}
 
     def has_current_turn() -> bool:
         repl = repl_holder["repl"]

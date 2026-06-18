@@ -329,6 +329,7 @@ def build_react_graph(
     tools: list[BaseTool],
     checkpointer: BaseCheckpointSaver | None = None,
     system_prompt: str | None = None,
+    on_call_snapshot: "Callable[[list[BaseMessage]], None] | None" = None,
 ) -> CompiledStateGraph:
     """构建并编译 ReAct + reflection 图。
 
@@ -360,7 +361,11 @@ def build_react_graph(
     # 一次性构造 LLMClient，喂给 call_llm / reflect / compact 三处节点。
     # 工具绑定 / SystemMessage 拼接 / 协议合法化全在 DefaultLLMClient 内部
     # 统一处理；本工厂以及三处节点对 provider / wire 协议无感。
-    client = DefaultLLMClient(llm, provider=resolve_client_protocol(settings))
+    client = DefaultLLMClient(
+        llm,
+        provider=resolve_client_protocol(settings),
+        on_call_snapshot=on_call_snapshot,
+    )
     reflect_node = make_reflect_node(client)
 
     g = StateGraph(ReactState)

@@ -18,8 +18,8 @@ DefaultLLMClient 内部统一做：
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Generic, Protocol, TypeVar
+from dataclasses import dataclass, field
+from typing import Any, Callable, Generic, Protocol, TypeVar
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -82,9 +82,18 @@ class LLMClient(Protocol):
 class DefaultLLMClient:
     """LLMClient 默认实现。持有底层 BaseChatModel + provider 字符串。"""
 
-    def __init__(self, chat: BaseChatModel, *, provider: str) -> None:
+    def __init__(
+        self,
+        chat: BaseChatModel,
+        *,
+        provider: str,
+        on_call_snapshot: Callable[[list[BaseMessage]], None] | None = None,
+    ) -> None:
         self._chat = chat
         self._provider = provider
+        # 可选 sink:每次 call() 把真实发出的 full messages 列表回调给调用方。
+        # REPL 注入此回调存快照,/context 直接读,不自己重建。
+        self._on_call_snapshot = on_call_snapshot
 
     async def call(
         self,
@@ -96,6 +105,8 @@ class DefaultLLMClient:
         prepared = prepare_messages(messages, provider=self._provider)
         bound = self._chat.bind_tools(tools) if tools else self._chat
         full = [SystemMessage(content=system), *prepared]
+        if self._on_call_snapshot is not None:
+            self._on_call_snapshot(list(full))
         return await bound.ainvoke(full)
 
     async def call_structured(
