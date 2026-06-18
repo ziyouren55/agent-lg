@@ -152,7 +152,7 @@ async def test_slash_compact_calls_repl_run_compact_now() -> None:
 
     repl = FakeRepl()
     handled = await dispatch("/compact", repl)  # type: ignore[arg-type]
-    assert handled is True
+    assert handled is False
     assert called == ["ran"]
 
 

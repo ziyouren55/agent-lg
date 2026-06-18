@@ -77,7 +77,7 @@ async def _cmd_debug(repl: "Repl", args: list[str]) -> bool:
 @_register("compact", "手动触发上下文压缩（不走图，直接调 runner）")
 async def _cmd_compact(repl: "Repl", args: list[str]) -> bool:
     await repl._run_compact_now()
-    return True
+    return False
 
 
 @_register(
