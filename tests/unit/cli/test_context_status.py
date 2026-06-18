@@ -101,20 +101,20 @@ class TestFormatToolbar:
         assert "0.0%" in text
 
     def test_estimated_flag_adds_marker(self) -> None:
-        """is_estimated=True 时底栏文本带"估算"标记,提醒用户数据是 chars/4 而非真 token."""
+        """precision="chars" 时底栏文本带估算标记,提醒用户数据是 chars/4 而非真 token."""
         s = ContextStatus(
             used_tokens=12_000, total_tokens=200_000, threshold_tokens=180_000,
-            is_estimated=True,
+            precision="chars",
         )
         out = format_toolbar(s)
         text = self._join_text(out)
         # 标记必须显眼,用户一眼能看出"这不是真实数据"
-        assert "估算" in text or "~" in text
+        assert "粗估" in text or "~" in text
         # 数字仍要在
         assert "12,000" in text
 
     def test_non_estimated_does_not_add_marker(self) -> None:
-        """is_estimated=False (默认) 不加标记 — 真实数据不该被打扰."""
+        """precision="real" (默认) 不加标记 — 真实数据不该被打扰."""
         s = ContextStatus(
             used_tokens=12_000, total_tokens=200_000, threshold_tokens=180_000,
         )
@@ -123,3 +123,67 @@ class TestFormatToolbar:
         assert "估算" not in text
         # ~ 是估算专用前缀, 真实路径里不能带
         assert "~" not in text
+
+
+class TestContextStatusPrecisionTriState:
+    def test_default_precision_real(self) -> None:
+        s = ContextStatus(used_tokens=100, total_tokens=200, threshold_tokens=180)
+        assert s.precision == "real"
+
+    def test_precision_tokenizer(self) -> None:
+        s = ContextStatus(used_tokens=100, total_tokens=200, threshold_tokens=180,
+                          precision="tokenizer")
+        assert s.precision == "tokenizer"
+
+    def test_precision_chars(self) -> None:
+        s = ContextStatus(used_tokens=100, total_tokens=200, threshold_tokens=180,
+                          precision="chars")
+        assert s.precision == "chars"
+
+
+class TestContextStatusIsEstimatedCompat:
+    def test_real_is_not_estimated(self) -> None:
+        s = ContextStatus(used_tokens=100, total_tokens=200, threshold_tokens=180,
+                          precision="real")
+        assert s.is_estimated is False
+
+    def test_tokenizer_is_estimated(self) -> None:
+        s = ContextStatus(used_tokens=100, total_tokens=200, threshold_tokens=180,
+                          precision="tokenizer")
+        assert s.is_estimated is True
+
+    def test_chars_is_estimated(self) -> None:
+        s = ContextStatus(used_tokens=100, total_tokens=200, threshold_tokens=180,
+                          precision="chars")
+        assert s.is_estimated is True
+
+
+class TestFormatToolbarPrecisionLabels:
+    def _join_text(self, fragments: list[tuple[str, str]]) -> str:
+        return "".join(text for _, text in fragments)
+
+    def test_real_no_marker(self) -> None:
+        from agent_lg.cli.context_status import format_toolbar
+        s = ContextStatus(used_tokens=12_000, total_tokens=200_000, threshold_tokens=180_000,
+                          precision="real")
+        text = self._join_text(format_toolbar(s))
+        assert "tiktoken" not in text
+        assert "粗估" not in text
+        assert "~" not in text
+
+    def test_tokenizer_marker(self) -> None:
+        from agent_lg.cli.context_status import format_toolbar
+        s = ContextStatus(used_tokens=12_000, total_tokens=200_000, threshold_tokens=180_000,
+                          precision="tokenizer")
+        text = self._join_text(format_toolbar(s))
+        assert "tiktoken" in text
+        assert "~" in text
+
+    def test_chars_marker(self) -> None:
+        from agent_lg.cli.context_status import format_toolbar
+        s = ContextStatus(used_tokens=12_000, total_tokens=200_000, threshold_tokens=180_000,
+                          precision="chars")
+        text = self._join_text(format_toolbar(s))
+        assert "粗估" in text
+        assert "~" in text
+        assert "tiktoken" not in text
