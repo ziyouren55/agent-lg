@@ -42,7 +42,7 @@ from agent_lg.llm.factory import resolve_client_protocol
 from agent_lg.runtime import CancellationToken, run_turn
 from agent_lg.tools.assembly import assemble_tools
 from agent_lg.compaction import compact_transcript
-from agent_lg.compaction.estimate import estimate_chars
+from agent_lg.compaction.estimate import estimate_tokens
 from agent_lg.transcript import ToolResult, Transcript
 from agent_lg.utils.event_log import EventLogSink, open_session
 
@@ -117,13 +117,12 @@ class Repl:
     def context_status(self) -> ContextStatus:
         """REPL bottom_toolbar 数据源 — 同步读最近一轮的 token 快照。
 
-        优先用真 input_tokens; 若缺失 (provider 不返 usage / 首轮 LLM 调
-        用前 / 字段非法 → last_input_tokens=0) 且 transcript 非空,
-        走 estimate_chars(transcript) // 4 降级估算 + is_estimated=True
-        让 toolbar 显式提醒用户。
-
-        settings=None (测试兜底) 时回退到一个全 0 的合理状态,format_toolbar
-        会显示 "0 / 0 (0%)"。toolbar 必须容忍这种边界,不能炸。
+        三档 precision:
+        - 'real'      — last_input_tokens > 0,直接用真值 (LLM 回报)
+        - 'tokenizer' — last_input_tokens=0 + transcript 非空,走 estimate_tokens
+                        tiktoken 路径,误差 ±10%
+        - 'chars'     — 同上但 tiktoken 不可用,走 chars/4 兜底
+        - 首轮 (无 transcript) → precision='real', used=0 (诚实)
         """
         if self.settings is None:
             return ContextStatus(used_tokens=0, total_tokens=0, threshold_tokens=0)
@@ -134,24 +133,24 @@ class Repl:
                 used_tokens=self._last_input_tokens,
                 total_tokens=total,
                 threshold_tokens=threshold,
-                is_estimated=False,
+                precision="real",
             )
-        # 降级路径: provider 不返 usage,但 transcript 已经有内容了 →
-        # chars/4 估算总比骗人地显 0% 好。transcript 也空 → 真的是首轮,
-        # is_estimated=False, used=0 是诚实表达。
         if self._last_transcript:
-            estimated = estimate_chars(self._last_transcript) // 4
+            result = estimate_tokens(
+                self._last_transcript,
+                calibration=self.settings.token_estimate_calibration,
+            )
             return ContextStatus(
-                used_tokens=estimated,
+                used_tokens=result.tokens,
                 total_tokens=total,
                 threshold_tokens=threshold,
-                is_estimated=True,
+                precision=result.precision,
             )
         return ContextStatus(
             used_tokens=0,
             total_tokens=total,
             threshold_tokens=threshold,
-            is_estimated=False,
+            precision="real",
         )
 
     async def _refresh_context_status(self) -> None:
