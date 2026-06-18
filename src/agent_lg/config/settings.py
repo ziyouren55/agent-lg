@@ -82,6 +82,16 @@ class Settings(BaseSettings):
     compact_summary_max_chars: int = Field(
         default=4_000, alias="COMPACT_SUMMARY_MAX_CHARS"
     )
+    token_estimate_calibration: float = Field(
+        default=1.4,
+        alias="TOKEN_ESTIMATE_CALIBRATION",
+        gt=0,
+        description=(
+            "tiktoken (cl100k_base) → 真实 LLM token 的校准系数。"
+            "实测 CJK + 代码混合默认 1.4。纯英文可调 1.0,纯中文可调 1.6-2.0。"
+            "调用方从此字段透传给 estimate_tokens(calibration=...)。"
+        ),
+    )
     # —— 方向 4 新增 ——
     tail_budget_tokens: int | None = Field(
         default=None, alias="TAIL_BUDGET_TOKENS",
