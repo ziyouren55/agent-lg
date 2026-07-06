@@ -195,3 +195,126 @@ def test_load_single_file_undefined_env_raises(
     p.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ConfigError):
         _load_single_file(p)
+
+
+# ---------- 3 层合并 / name 校验 / 公开 API ----------
+
+
+def _write_json(path: Path, servers: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+
+
+def test_load_mcp_config_all_missing_returns_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 把 HOME 和 cwd 都指向空目录
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path / "cwd" if False else tmp_path)
+    from agent_lg.mcp.config import load_mcp_config
+    assert load_mcp_config() == {}
+
+
+def test_load_mcp_config_project_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # 无 user 配置
+    monkeypatch.chdir(tmp_path)
+    _write_json(
+        tmp_path / ".agent-lg" / "mcp.json",
+        {"fs": {"type": "stdio", "command": "npx"}},
+    )
+    from agent_lg.mcp.config import load_mcp_config
+    out = load_mcp_config()
+    assert list(out.keys()) == ["fs"]
+
+
+def test_load_mcp_config_project_overrides_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    _write_json(
+        home / ".agent-lg" / "mcp.json",
+        {"fs": {"type": "stdio", "command": "user-cmd"}},
+    )
+    _write_json(
+        tmp_path / ".agent-lg" / "mcp.json",
+        {"fs": {"type": "stdio", "command": "project-cmd"}},
+    )
+    from agent_lg.mcp.config import load_mcp_config
+    out = load_mcp_config()
+    assert out["fs"].command == "project-cmd"  # project wins
+
+
+def test_load_mcp_config_cli_overrides_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    _write_json(
+        tmp_path / ".agent-lg" / "mcp.json",
+        {"fs": {"type": "stdio", "command": "project-cmd"}},
+    )
+    cli_path = tmp_path / "cli-mcp.json"
+    _write_json(
+        cli_path,
+        {"fs": {"type": "stdio", "command": "cli-cmd"}},
+    )
+    from agent_lg.mcp.config import load_mcp_config
+    out = load_mcp_config(cli_path=cli_path)
+    assert out["fs"].command == "cli-cmd"  # cli wins
+
+
+def test_load_mcp_config_merge_disjoint_servers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """user 和 project 里 server 名不重叠 → 都保留。"""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    _write_json(
+        home / ".agent-lg" / "mcp.json",
+        {"fs": {"type": "stdio", "command": "x"}},
+    )
+    _write_json(
+        tmp_path / ".agent-lg" / "mcp.json",
+        {"gh": {"type": "stdio", "command": "y"}},
+    )
+    from agent_lg.mcp.config import load_mcp_config
+    out = load_mcp_config()
+    assert set(out.keys()) == {"fs", "gh"}
+
+
+def test_load_mcp_config_rejects_server_name_with_double_underscore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    _write_json(
+        tmp_path / ".agent-lg" / "mcp.json",
+        {
+            "good": {"type": "stdio", "command": "a"},
+            "bad__name": {"type": "stdio", "command": "b"},
+        },
+    )
+    from agent_lg.mcp.config import load_mcp_config
+    with caplog.at_level(logging.WARNING, logger="agent_lg.mcp.config"):
+        out = load_mcp_config()
+    assert "good" in out
+    assert "bad__name" not in out
+    assert any("bad__name" in rec.message for rec in caplog.records)
+
+
+def test_load_mcp_config_cli_missing_file_is_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CLI 传了明确路径但文件不存在 → 抛 ConfigError(用户明确要用它,不该静默)。"""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    from agent_lg.mcp.config import load_mcp_config
+    with pytest.raises(ConfigError):
+        load_mcp_config(cli_path=tmp_path / "does-not-exist.json")

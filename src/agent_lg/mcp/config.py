@@ -147,3 +147,60 @@ def _load_single_file(path: Path) -> dict[str, McpServerConfig]:
             continue
         out[name] = cfg
     return out
+
+
+# ---------- 公开 API: 3 层合并 ----------
+
+
+def _user_config_path() -> Path:
+    """用户配置路径:~/.agent-lg/mcp.json。
+
+    单独包一层函数以便测试用 monkeypatch.setenv("HOME", ...) 切换。
+    """
+    return Path.home() / ".agent-lg" / "mcp.json"
+
+
+def _project_config_path() -> Path:
+    """项目配置路径:当前 cwd 下的 .agent-lg/mcp.json。
+
+    单独包一层函数以便测试用 monkeypatch.chdir 切换。
+    """
+    return Path.cwd() / ".agent-lg" / "mcp.json"
+
+
+def load_mcp_config(cli_path: Path | None = None) -> dict[str, McpServerConfig]:
+    """加载并合并三层 MCP 配置。
+
+    优先级:CLI > project > user(后加载的顶掉先加载的,覆盖式合并)。
+
+    - user: ~/.agent-lg/mcp.json (文件缺失 → 空)
+    - project: <cwd>/.agent-lg/mcp.json (文件缺失 → 空)
+    - cli: 参数传入的 path (若非 None 但文件缺失 → 抛 ConfigError)
+
+    加载完 3 层后,过滤掉名字含 "__" 的 server(命名前缀冲突)。
+    """
+    merged: dict[str, McpServerConfig] = {}
+    # 1. user
+    merged.update(_load_single_file(_user_config_path()))
+    # 2. project (overrides user)
+    merged.update(_load_single_file(_project_config_path()))
+    # 3. cli (overrides all)
+    if cli_path is not None:
+        if not cli_path.exists():
+            raise ConfigError(
+                f"--mcp-config points to {cli_path}, but file does not exist"
+            )
+        merged.update(_load_single_file(cli_path))
+
+    # 过滤名字含 __ 的
+    filtered: dict[str, McpServerConfig] = {}
+    for name, cfg in merged.items():
+        if "__" in name:
+            _logger.warning(
+                "mcp server name %r contains '__' which conflicts with the "
+                "tool-name prefix convention 'mcp__<server>__<tool>'; skipped",
+                name,
+            )
+            continue
+        filtered[name] = cfg
+    return filtered
