@@ -18,7 +18,7 @@
 
 ## Backlog（不紧急，出现具体需求再做）
 
-- **wire overhead 显式建模**：2026-07-06 补齐 tool schema + system prompt 后 e2e 观测到剩余 ~800 tokens 偏差，来自 Anthropic wire 包装（tool 定义 provider-specific 编码、message envelope、metadata）。这是固定 overhead 不随对话放大，未纳入 calibration（乘法系数会在长对话下过头）。如未来引入 subagent（不同 tools 白名单、每 worker 一份 system prompt）导致 wire overhead 显著且波动 —— 考虑给 estimate 加 `wire_overhead_tokens: int = 0` 加法项，e2e 阈值可从 25% 收紧到 10% 以内。
+- **wire overhead 显式建模**：2026-07-06 补齐 tool schema + system prompt 后 e2e 观测到剩余 ~800 tokens 偏差，来自 Anthropic wire 包装（tool 定义 provider-specific 编码、message envelope、metadata）。这是固定 overhead 不随对话放大，未纳入 calibration（乘法系数会在长对话下过头）。如未来引入 subagent（不同 tools 白名单、每 worker 一份 system prompt）导致 wire overhead 显著且波动 —— 考虑给 estimate 加 `wire_overhead_tokens: int = 0` 加法项，e2e 阈值可从 25% 收紧到 10% 以内。**(2026-07-07 更新)** 原文提到的"tools_schema_text 在 pick_split_point 内部还透传是 Task 1 遗留"已在 `424797e` 清掉；剩余 backlog 只剩 wire_overhead 显式加法项一件事。
 
 ## Phase 1（已完成，归档至 changelog / roadmap）
 

@@ -1,5 +1,57 @@
 # 变更记录
 
+## 2026-07-07
+
+### 修 compact 触发链路两个 bug（`fix/last-input-tokens-cross-turn` 分支，2 commits）
+
+**背景**：用小窗口配置（`MODEL_CONTEXT_WINDOW=8000 + COMPACT_BUFFER_TOKENS=3000 →
+threshold=5000`）测试压缩时，第一次撞出两个从早期就在但被大默认值遮蔽的 bug。
+
+**Bug 1**：`ReactState.last_input_tokens` 跨 turn 被抹为 0（`47fa684`）
+
+Reducer 是纯覆盖式 `lambda _old, new: new`，而 `initial_react_state` 每 turn 都塞
+`last_input_tokens: 0` 进 inputs schema。LangGraph 合并时 `reducer(5662, 0) → 0`,
+checkpoint 里上 turn 的真值被抹掉 → `_route_compact` 拿到 0 → 走 chars/4 fallback →
+即使 toolbar 已经显示撞线也不触发自动压缩。
+
+修法：reducer 改成 `lambda old, new: new if new > 0 else old`，把 0 语义化为
+"本次无更新"（一致对齐 call_llm 中 provider 不返 usage 的降级路径 —— 那种情况下
+保留上次真值反而更正确）。
+
+从 6-16 引入字段就存在，默认阈值 108K 极难撞到而躺了 20 天。
+
+**Bug 2**：`pick_split_point` 内部估算重复计入 tools_schema（`424797e`）
+
+`tail_budget_tokens` 语义 = "conversation 内容额度"（caller 通过
+`effective_tail_budget()` 已把 tools_schema + system_prompt 等固定 overhead 从
+context_window 里扣掉了）。而 `pick_split_point` / `_step_split_into_tail`
+内部 per-turn / per-step estimate_tokens 调用**透传** tools_schema_text →
+tools_schema（~2000 tokens）被重复计入每个 step 的预算 → tail_budget 较小时任何
+step 都秒穿 budget → 全部 `tail_too_large` noop。
+
+修法：镜像上次 `system_prompt_text` 的处理（`ce8d700`），把 tools_schema_text
+从 `pick_split_point` / `_step_split_into_tail` 三处内部 estimate 调用去掉；
+函数签名保留参数保 API 对称 + 未来 wire_overhead 建模透传口径。
+
+`should_compact` / `estimate_tokens` 面向 LLM 定义域（加 tools_schema）；
+`pick_split_point` 面向 conversation 切分（不加）。两侧口径明确分离。
+
+涉及文件：
+- `src/agent_lg/graphs/state.py`: `last_input_tokens` reducer 改新语义 + docstring 复盘
+- `src/agent_lg/compaction/policy.py`: `pick_split_point` / `_step_split_into_tail`
+  三处内部 estimate 不再透传 tools_schema_text；docstring 合并 tools_schema /
+  system_prompt 语义说明
+- `tests/unit/graphs/test_state.py`: reducer 语义单元测更新（4 case: 覆盖 / 保留 /
+  首轮零 / 跨 turn 保护）
+- `tests/unit/graphs/test_react.py`: 加 `test_last_input_tokens_survives_across_turns`
+  集成守护（真 checkpointer + fake `AIMessage.usage_metadata` 验证跨 turn 保留）
+- `tests/unit/compaction/test_policy.py`: 加两条 tools_schema 不透传守护
+  （view-fits 早退路径 + step 下沉切分路径）
+
+全量 801 unit + integration 通过。
+
+---
+
 ## 2026-07-06
 
 ### tool schema 纳入本地 token 估算 + 合并 estimate 单入口 (方向 8)
