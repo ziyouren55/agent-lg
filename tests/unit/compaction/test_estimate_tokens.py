@@ -187,3 +187,41 @@ class TestEstimateTokensWithToolsSchema:
         b = estimate_tokens(transcript, calibration=1.0, tools_schema_text=None)
         assert a.tokens == b.tokens
         assert a.precision == b.precision
+
+    def test_system_prompt_text_increases_tokens(self) -> None:
+        """传 system_prompt_text 后 tokens 应显著大于不传的情况。"""
+        transcript = [UserText(content="hello")]
+        base = estimate_tokens(transcript, calibration=1.0)
+        with_sys = estimate_tokens(
+            transcript,
+            calibration=1.0,
+            system_prompt_text="You are a helpful assistant. " * 50,
+        )
+        assert with_sys.tokens > base.tokens
+        assert with_sys.precision == "tokenizer"
+
+    def test_tools_schema_and_system_prompt_stack(self) -> None:
+        """tools_schema_text 与 system_prompt_text 应叠加,而非互相覆盖。"""
+        transcript = [UserText(content="x")]
+        tools_only = estimate_tokens(
+            transcript, calibration=1.0,
+            tools_schema_text='[{"name":"foo","description":"bar"}]',
+        )
+        sys_only = estimate_tokens(
+            transcript, calibration=1.0,
+            system_prompt_text="You are helpful.",
+        )
+        both = estimate_tokens(
+            transcript, calibration=1.0,
+            tools_schema_text='[{"name":"foo","description":"bar"}]',
+            system_prompt_text="You are helpful.",
+        )
+        assert both.tokens > tools_only.tokens
+        assert both.tokens > sys_only.tokens
+
+    def test_none_system_prompt_matches_baseline(self) -> None:
+        """system_prompt_text=None 时与不传等价（回归护栏）。"""
+        transcript = [UserText(content="hello")]
+        a = estimate_tokens(transcript, calibration=1.0)
+        b = estimate_tokens(transcript, calibration=1.0, system_prompt_text=None)
+        assert a.tokens == b.tokens

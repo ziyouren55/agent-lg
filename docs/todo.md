@@ -16,6 +16,10 @@
   - LangGraph 落地形态：subgraph + `compile().as_node()` vs. 独立 graph instance + 显式调用——决策依据是状态隔离强度
 - [ ] 写 Phase 1 + Phase 1.5 + Phase 2A 完成态架构（用户）—— `mydocs/architecture.md` 当前还是 Phase 1 推进早期的占位文档，要把状态形态、节点边界、CLI 渲染层、runtime 抽象、cancellation 模型、reflection 节点（含 2026-05-31 最小修复后的 final-time reviewer 形态）都填实
 
+## Backlog（不紧急，出现具体需求再做）
+
+- **wire overhead 显式建模**：2026-07-06 补齐 tool schema + system prompt 后 e2e 观测到剩余 ~800 tokens 偏差，来自 Anthropic wire 包装（tool 定义 provider-specific 编码、message envelope、metadata）。这是固定 overhead 不随对话放大，未纳入 calibration（乘法系数会在长对话下过头）。如未来引入 subagent（不同 tools 白名单、每 worker 一份 system prompt）导致 wire overhead 显著且波动 —— 考虑给 estimate 加 `wire_overhead_tokens: int = 0` 加法项，e2e 阈值可从 25% 收紧到 10% 以内。
+
 ## Phase 1（已完成，归档至 changelog / roadmap）
 
 - [x] LLM 工厂、Settings、ReactState、ReAct 图、5 个内置工具、task_write、system prompt、CLI（oneshot + REPL + Ctrl+C 双击退出 + task_write 折叠面板）—— 详见 `roadmap.md` Phase 1 段、`changelog.md`

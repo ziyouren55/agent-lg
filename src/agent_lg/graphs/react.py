@@ -70,6 +70,7 @@ def _route_compact(
     failure_streak_max: int,
     calibration: float,
     tools_schema_text: str | None,
+    system_prompt_text: str | None,
 ) -> str:
     """token-based 触发判定 + L5 熔断 → compact / call_llm。
 
@@ -87,6 +88,7 @@ def _route_compact(
     .get 默认 0,等同首轮降级路径。
 
     tools_schema_text 供 should_compact 补齐 tools schema 估算口径。
+    system_prompt_text 供 should_compact 补齐 system prompt 估算口径。
     """
     if not enabled:
         return "call_llm"
@@ -98,6 +100,7 @@ def _route_compact(
         threshold_tokens=threshold_tokens,
         calibration=calibration,
         tools_schema_text=tools_schema_text,
+        system_prompt_text=system_prompt_text,
     ):
         return "compact"
     return "call_llm"
@@ -153,8 +156,9 @@ def route_after_reflect(state: ReactState) -> str:
 
 def _make_compact_node(
     *, client: LLMClient, settings: Settings, tools_schema_text: str | None,
+    system_prompt_text: str | None,
 ) -> Callable[[ReactState], Awaitable[dict[str, Any]]]:
-    """構造 compact 節點。闭包注入 client + settings + tools_schema_text。"""
+    """構造 compact 節點。闭包注入 client + settings + tools_schema_text + system_prompt_text。"""
     async def compact(state: ReactState) -> dict[str, Any]:
         transcript = state.get("transcript", [])
         new_parts, stats = await compact_transcript(
@@ -170,6 +174,7 @@ def _make_compact_node(
             protected_tools_for_llm=frozenset(settings.protected_tools_for_llm),
             calibration=settings.token_estimate_calibration,
             tools_schema_text=tools_schema_text,
+            system_prompt_text=system_prompt_text,
         )
         return {
             "transcript": new_parts,
@@ -399,6 +404,7 @@ def build_react_graph(
     g.add_node("reflect", reflect_node)
     g.add_node("compact", _make_compact_node(
         client=client, settings=settings, tools_schema_text=tools_schema_text,
+        system_prompt_text=prompt_text,
     ))
 
     g.add_conditional_edges(
@@ -410,6 +416,7 @@ def build_react_graph(
             failure_streak_max=settings.compact_failure_streak_max,
             calibration=settings.token_estimate_calibration,
             tools_schema_text=tools_schema_text,
+            system_prompt_text=prompt_text,
         ),
         {"compact": "compact", "call_llm": "call_llm"},
     )
@@ -430,6 +437,7 @@ def build_react_graph(
             failure_streak_max=settings.compact_failure_streak_max,
             calibration=settings.token_estimate_calibration,
             tools_schema_text=tools_schema_text,
+            system_prompt_text=prompt_text,
         ),
         {"compact": "compact", "call_llm": "call_llm"},
     )

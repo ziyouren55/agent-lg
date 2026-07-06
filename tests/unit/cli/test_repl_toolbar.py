@@ -144,7 +144,7 @@ def test_context_status_falls_back_to_chars_estimate_when_tokens_zero(
     status = repl.context_status()
     assert status.is_estimated is True
     assert status.used_tokens > 0  # 估算出来必须 > 0
-    assert status.used_tokens <= 1_500  # ~1000, 留 50% 余量
+    assert status.used_tokens <= 3_000  # transcript ~1000 + system_prompt ~1113, 留余量
 
 
 def test_context_status_uses_real_tokens_when_available(

@@ -10,7 +10,18 @@
 转成 OpenAI function-calling JSON schema，作为 `tools_schema_text` 参数单向透传给
 `should_compact` / `pick_split_point` / `compact_transcript` / `context_status`。
 实测 7 个工具场景下估算差值 ~2300 tokens 已消除。
-e2e drift: real=3922 estimate=1998 rel_err=49.1% (calibration=1.0) — 注：estimate 不含 system prompt，gap 主因是 system prompt ~1113 tokens 未纳入；如需减小偏差可把 system prompt 计入估算或按实测调整 calibration。
+
+**同步补齐 system prompt**：`estimate_tokens` 新增 `system_prompt_text` 参数，图工厂/REPL
+从 `prompt_text` 单向透传，与 tools_schema_text 完全同构。语义分层：
+- `should_compact` 的估算含 system prompt（对应 LLM 真值 `input_tokens` 的完整口径）
+- `pick_split_point` 的 per-step / per-turn 估算**不**含 system prompt（`tail_budget_tokens`
+  语义是 "conversation content 额度"，system prompt 是每轮固定 overhead，不属 tail）
+
+**已知残差 ~800 tokens**：e2e baseline 实测 `real=3922 estimate=3111 rel_err=20.7%`
+(short prompt + 全量 tools 场景)，剩余偏差来自 Anthropic wire 包装（tool 定义的
+provider-specific 编码、message envelope、metadata），是**固定 overhead 不随对话放大**。
+未用 calibration 补——calibration 是乘法系数，补固定成本会在长对话下过头；未来若做
+wire overhead 显式建模再收紧 e2e 阈值。当前 e2e 阈值定 25%。
 
 原 1.4 隐含地补偿了 tools schema 缺失；补齐后 1.4 会导致高估，因此改为中性默认 1.0。
 用户升级后建议按自身语料重新校准 —— `/context` 命令可观察 tokenizer 估算 vs
@@ -21,13 +32,19 @@ e2e drift: real=3922 estimate=1998 rel_err=49.1% (calibration=1.0) — 注：est
 
 涉及文件:
 - `src/agent_lg/compaction/estimate.py`: 加 `build_tools_schema_text` helper，
-  `estimate_tokens` 加 keyword-only 参数 `tools_schema_text`,删 `estimate_tokens_from_messages`
+  `estimate_tokens` 加 keyword-only 参数 `tools_schema_text` 与 `system_prompt_text`,
+  删 `estimate_tokens_from_messages`
 - `src/agent_lg/compaction/policy.py`: `should_compact` / `pick_split_point` 加透传参
+  （`pick_split_point` 内部按 tail_budget 语义只透传 tools_schema_text，不透传 system_prompt_text）
 - `src/agent_lg/compaction/runner.py`: `_estimate_view_tokens` / `compact_transcript` 加透传参
-- `src/agent_lg/graphs/react.py`: `build_react_graph` 算 `tools_schema_text` 并向下游注入
-- `src/agent_lg/cli/repl.py`: `Repl.__init__` 加 `tools` 参数,`context_status` 透传
+- `src/agent_lg/graphs/react.py`: `build_react_graph` 算 `tools_schema_text` 并把
+  `prompt_text` 与 `tools_schema_text` 一并向下游注入
+- `src/agent_lg/cli/repl.py`: `Repl.__init__` 加 `tools` 与 `system_prompt` 参数,
+  `context_status` 透传两者
 - `src/agent_lg/config/settings.py`: `token_estimate_calibration` 默认 `1.4` → `1.0`；
   两处 description 同步更新
+- `tests/e2e/compaction/test_token_estimate_vs_real.py`: e2e 护栏,阈值 25%,
+  记录 Anthropic wire 包装的固定 overhead 作为 baseline
 
 ---
 

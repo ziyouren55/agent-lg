@@ -46,6 +46,7 @@ from agent_lg.compaction.estimate import build_tools_schema_text, estimate_token
 from langchain_core.tools import BaseTool
 from agent_lg.transcript import ToolResult, Transcript
 from agent_lg.utils.event_log import EventLogSink, open_session
+from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
 
 _logger = logging.getLogger(__name__)
 
@@ -63,6 +64,7 @@ class Repl:
         llm: BaseChatModel | None = None,
         settings: Settings | None = None,
         tools: list[BaseTool] | None = None,
+        system_prompt: str | None = None,
     ) -> None:
         self.app = app
         self.console = console
@@ -115,6 +117,9 @@ class Repl:
         # 与图工厂用同一份 build_tools_schema_text —— 保证 context_status 里的
         # 估算口径与压缩链路一致。tools=None 时 text=None,行为等同"不含 tools schema"。
         self._tools_schema_text: str | None = build_tools_schema_text(tools)
+        # 缓存 system prompt 文本——与图工厂走相同的 fallback 逻辑。
+        # None → DEFAULT_REACT_SYSTEM_PROMPT(与 build_react_graph 的 prompt_text 口径一致)。
+        self._system_prompt_text: str = system_prompt or DEFAULT_REACT_SYSTEM_PROMPT
 
     @property
     def config(self) -> dict[str, Any]:
@@ -151,6 +156,7 @@ class Repl:
                 self._last_transcript,
                 calibration=self.settings.token_estimate_calibration,
                 tools_schema_text=self._tools_schema_text,
+                system_prompt_text=self._system_prompt_text,
             )
             return ContextStatus(
                 used_tokens=result.tokens,

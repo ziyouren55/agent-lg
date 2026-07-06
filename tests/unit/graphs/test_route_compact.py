@@ -31,6 +31,7 @@ def test_disabled_returns_call_llm() -> None:
         failure_streak_max=3,
         calibration=1.4,
         tools_schema_text=None,
+        system_prompt_text=None,
     )
     assert out == "call_llm"
 
@@ -43,6 +44,7 @@ def test_routes_to_compact_when_tokens_exceed_threshold() -> None:
         failure_streak_max=3,
         calibration=1.4,
         tools_schema_text=None,
+        system_prompt_text=None,
     )
     assert out == "compact"
 
@@ -55,6 +57,7 @@ def test_routes_to_call_llm_when_tokens_below_threshold() -> None:
         failure_streak_max=3,
         calibration=1.4,
         tools_schema_text=None,
+        system_prompt_text=None,
     )
     assert out == "call_llm"
 
@@ -71,6 +74,7 @@ def test_falls_back_to_estimate_tokens_when_tokens_zero() -> None:
         failure_streak_max=3,
         calibration=1.4,
         tools_schema_text=None,
+        system_prompt_text=None,
     )
     assert out == "compact"
 
@@ -83,6 +87,7 @@ def test_chars_fallback_below_threshold_returns_call_llm() -> None:
         failure_streak_max=3,
         calibration=1.4,
         tools_schema_text=None,
+        system_prompt_text=None,
     )
     assert out == "call_llm"
 
@@ -97,6 +102,7 @@ def test_state_without_last_input_tokens_key_uses_zero_default() -> None:
         failure_streak_max=3,
         calibration=1.4,
         tools_schema_text=None,
+        system_prompt_text=None,
     )
     assert out == "call_llm"
 
@@ -108,6 +114,7 @@ def test_route_compact_breaker_tripped_skips_compact() -> None:
         state, enabled=True, threshold_tokens=100_000, failure_streak_max=3,
         calibration=1.4,
         tools_schema_text=None,
+        system_prompt_text=None,
     )
     assert out == "call_llm"
 
@@ -118,6 +125,7 @@ def test_route_compact_streak_below_max_still_compacts() -> None:
         state, enabled=True, threshold_tokens=100_000, failure_streak_max=3,
         calibration=1.4,
         tools_schema_text=None,
+        system_prompt_text=None,
     )
     assert out == "compact"
 
@@ -129,5 +137,6 @@ def test_route_compact_streak_zero_compacts_when_over_threshold() -> None:
         state, enabled=True, threshold_tokens=100_000, failure_streak_max=3,
         calibration=1.4,
         tools_schema_text=None,
+        system_prompt_text=None,
     )
     assert out == "compact"

@@ -18,12 +18,13 @@ def should_compact(
     threshold_tokens: int,
     calibration: float = 1.0,
     tools_schema_text: str | None = None,
+    system_prompt_text: str | None = None,
 ) -> bool:
     """触发判定。
 
     优先用真实 input_tokens(来自上一次 LLM call 的 usage_metadata)。
     缺失时(首轮 LLM call 前 / provider 不返 usage / 异常)用 estimate_tokens 估算降级,
-    此时 tools_schema_text 参与估算,与 LLM 真实 input_tokens 口径贴近。
+    此时 tools_schema_text 与 system_prompt_text 参与估算,与 LLM 真实 input_tokens 口径贴近。
 
     threshold_tokens 由调用方从 settings.compact_threshold_tokens() 注入;
     policy 层不读 settings,保持函数纯。
@@ -37,6 +38,7 @@ def should_compact(
         transcript,
         calibration=calibration,
         tools_schema_text=tools_schema_text,
+        system_prompt_text=system_prompt_text,
     ).tokens >= threshold_tokens
 
 
@@ -47,6 +49,7 @@ def pick_split_point(
     tail_candidate_turns: int = 2,
     calibration: float = 1.0,
     tools_schema_text: str | None = None,
+    system_prompt_text: str | None = None,
 ) -> int:
     """从右往左按 turn 边界倒序累加,撞 budget 时下沉到 turn 内 step 切。
 
@@ -54,6 +57,15 @@ def pick_split_point(
       - 0          → view 整张在 budget 内 (生产不可达; runner 走 head_empty)
       - len(parts) → 末 turn 第 1 个 step 都撑不下 (runner 走 tail_too_large)
       - 其他       → 物理 head = transcript[:split_idx], tail = transcript[split_idx:]
+
+    **system_prompt_text 语义说明**: 参数接受但**内部 estimate 调用不透传**。理由:
+    `tail_budget_tokens` 语义 = "conversation 内容额度"(caller 通过
+    `settings.effective_tail_budget()` 已经把 system prompt / tools schema 等
+    每轮固定 overhead 从 context_window 里扣掉了),per-step / per-turn 估算
+    如果再加 system_prompt_text 会重复计入固定成本, 导致每步都秒穿 budget
+    →全部 tail_too_large 早退。参数保留是为了 API 对称/未来引入 wire_overhead
+    显式建模时统一透传口径。(tools_schema_text 目前仍透传, 是 Task 1 遗留,
+    严格按同一语义应同步不透传 — 见 docs/todo.md backlog wire overhead 建模项。)
 
     算法:
     1. filter_compacted 得 view (剥离老 summary 之前的所有 + 老锚点 prelude)
@@ -160,16 +172,22 @@ def _step_split_into_tail(
     tail_view: list[Part],
     calibration: float = 1.0,
     tools_schema_text: str | None = None,
+    system_prompt_text: str | None = None,
 ) -> int:
     """把 turn 拆成 step (StepStart 起, 下个 StepStart 或 turn 末 收),
     倒序加进 tail_view 直到撞 budget。返回实际加了多少 step。
 
     契约:tail_view 原地前置 prepend;total 入参仅本次决策用,不回写。
     返回 added(实际加进的 step 数)。
+
+    system_prompt_text **参数保留但不透传** — 见 pick_split_point docstring
+    的 "system_prompt_text 语义说明"。
     """
     steps = _split_into_steps(turn)
     added = 0
     for step in reversed(steps):
+        # 内部 per-step 估算与 tail_budget 同口径 (conversation 内容额度),
+        # system_prompt_text 是每轮固定 overhead, 已在 budget 计算时扣除, 此处不重复计入。
         step_tokens = estimate_tokens(
             step,
             calibration=calibration,

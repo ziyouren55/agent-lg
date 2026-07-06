@@ -81,8 +81,10 @@ def estimate_tokens(
     *,
     calibration: float = 1.0,
     tools_schema_text: str | None = None,
+    system_prompt_text: str | None = None,
 ) -> TokenEstimate:
-    """transcript (+ 可选 tools schema) → token 估算。优先 tiktoken,兜底 chars/4。
+    """transcript (+ 可选 tools schema + 可选 system prompt) → token 估算。
+    优先 tiktoken,兜底 chars/4。
 
     calibration: tiktoken (cl100k_base) → 真实 LLM token 的校准系数。
         默认 1.0 是中性起点(补齐 tools schema 后不再需要旧 1.4 的隐式补偿);
@@ -94,16 +96,30 @@ def estimate_tokens(
         OpenAI function-calling JSON schema 字符串; None 表示估算里不含 tools schema
         (原 spec 的行为,现在改成显式旁路)。非空时把它作为一段独立文本参与 tokenize,
         补齐 LLM 真实 input_tokens 中由 bind_tools 注入的那部分。
+
+    system_prompt_text: 图工厂启动时用户 / 项目注入的 system prompt 字符串;
+        None 表示估算里不含 system prompt(纯粹 conversation state 视角)。
+        非空时把它作为一段独立文本参与 tokenize,补齐 LLM 真实 input_tokens 中
+        由 client.call(system=...) 单独注入的那部分。生产链路里由
+        build_react_graph 拿到 prompt_text 后单向透传。
     """
     if _ENC is None:
         chars_total = estimate_chars(transcript)
         if tools_schema_text:
             chars_total += len(tools_schema_text)
+        if system_prompt_text:
+            chars_total += len(system_prompt_text)
         return TokenEstimate(tokens=chars_total // 4, precision="chars")
-    text = _serialize_for_tokenize(transcript)
+    parts_text: list[str] = []
+    body = _serialize_for_tokenize(transcript)
+    if body:
+        parts_text.append(body)
     if tools_schema_text:
-        text = text + "\n" + tools_schema_text if text else tools_schema_text
-    raw = len(_ENC.encode(text))
+        parts_text.append(tools_schema_text)
+    if system_prompt_text:
+        parts_text.append(system_prompt_text)
+    text = "\n".join(parts_text)
+    raw = len(_ENC.encode(text)) if text else 0
     return TokenEstimate(
         tokens=int(raw * calibration),
         precision="tokenizer",

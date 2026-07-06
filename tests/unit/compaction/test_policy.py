@@ -385,3 +385,26 @@ class TestToolsSchemaPassthrough:
             tools_schema_text='[{"name":"x"}]',
         )
         assert idx == 0  # view 塞得下,head_empty 早退
+
+    def test_should_compact_passes_system_prompt_to_estimate(self) -> None:
+        """should_compact 应把 system_prompt_text 透传给 estimate_tokens。"""
+        from agent_lg.compaction.policy import should_compact
+        from agent_lg.transcript.parts import UserText
+
+        transcript = [UserText(content="hi")]
+        big_sys = "You are a helpful assistant. " * 100  # ~500 tokens
+
+        assert should_compact(
+            last_input_tokens=0,
+            transcript=transcript,
+            threshold_tokens=100,
+            calibration=1.0,
+        ) is False
+
+        assert should_compact(
+            last_input_tokens=0,
+            transcript=transcript,
+            threshold_tokens=100,
+            calibration=1.0,
+            system_prompt_text=big_sys,
+        ) is True

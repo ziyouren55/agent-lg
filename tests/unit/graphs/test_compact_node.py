@@ -39,7 +39,7 @@ async def test_compact_node_returns_append_parts_and_event() -> None:
         compact_summary_max_chars=4000,
     )
     client = DefaultLLMClient(fake, provider=resolve_client_protocol(settings))
-    node = _make_compact_node(client=client, settings=settings, tools_schema_text=None)
+    node = _make_compact_node(client=client, settings=settings, tools_schema_text=None, system_prompt_text=None)
 
     transcript = _long(20)
     state = {"transcript": transcript}
@@ -70,7 +70,7 @@ async def test_compact_node_failure_propagates_error() -> None:
         tail_budget_tokens=100,
     )
     client = DefaultLLMClient(BoomLLM(), provider=resolve_client_protocol(settings))  # type: ignore[arg-type]
-    node = _make_compact_node(client=client, settings=settings, tools_schema_text=None)
+    node = _make_compact_node(client=client, settings=settings, tools_schema_text=None, system_prompt_text=None)
 
     state = {"transcript": _long(20)}
     with pytest.raises(RuntimeError, match="LLM down"):
