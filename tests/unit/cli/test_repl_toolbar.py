@@ -12,6 +12,7 @@ from rich.console import Console
 from agent_lg.cli.context_status import ContextStatus
 from agent_lg.cli.repl import Repl
 from agent_lg.config.settings import Settings
+from langchain_core.tools import BaseTool
 
 
 # -- fakes -------------------------------------------------------------------
@@ -78,7 +79,12 @@ def _make_settings(monkeypatch: pytest.MonkeyPatch, *, ctx: int = 200_000) -> Se
     )
 
 
-def _make_repl(app: _StatefulApp, settings: Settings | None) -> Repl:
+def _make_repl(
+    app: _StatefulApp,
+    settings: Settings | None,
+    *,
+    tools: list[BaseTool] | None = None,
+) -> Repl:
     out = StringIO()
     console = Console(file=out, force_terminal=False, no_color=True)
     return Repl(
@@ -87,6 +93,7 @@ def _make_repl(app: _StatefulApp, settings: Settings | None) -> Repl:
         renderer_factory=_renderer_factory,
         source=_NullSource(),  # type: ignore[arg-type]
         settings=settings,
+        tools=tools,
     )
 
 
@@ -240,3 +247,28 @@ def test_stdin_source_accepts_bottom_toolbar_kwarg() -> None:
             assert source._session.bottom_toolbar is not None
     finally:
         loop.close()
+
+
+def test_repl_stores_tools_schema_text_when_tools_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repl 构造时传 tools 应算出非空 _tools_schema_text。"""
+    from langchain_core.tools import tool
+
+    @tool
+    def add(a: int, b: int) -> int:
+        """Add."""
+        return a + b
+
+    settings = _make_settings(monkeypatch)
+    repl = _make_repl(_StatefulApp(), settings, tools=[add])
+    assert repl._tools_schema_text is not None
+    assert "add" in repl._tools_schema_text
+
+def test_repl_tools_schema_text_none_when_no_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """未传 tools 时 _tools_schema_text 应为 None(不含 tools schema)。"""
+    settings = _make_settings(monkeypatch)
+    repl = _make_repl(_StatefulApp(), settings)
+    assert repl._tools_schema_text is None

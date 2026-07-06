@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import pytest
+from typing import Any
 
 from agent_lg.compaction.runner import CompactStats, compact_transcript
 from agent_lg.transcript import (
@@ -377,4 +378,28 @@ async def test_compact_transcript_accepts_calibration_kw() -> None:
         calibration=1.4,
     )
     # split=0 → noop=head_empty,我们关心 calibration 参数被接受
+    assert stats.noop is True
+
+
+@pytest.mark.asyncio
+async def test_compact_transcript_accepts_tools_schema_text() -> None:
+    """compact_transcript 应接受 tools_schema_text 参数不抛(签名 smoke)。"""
+    from agent_lg.compaction.runner import compact_transcript
+    from agent_lg.transcript.parts import UserText
+
+    class _StubClient:
+        async def summarize(self, **_kw: Any) -> Any:
+            raise AssertionError("should not be called for empty transcript")
+        async def call(self, **_kw: Any) -> Any:
+            raise AssertionError("should not be called")
+
+    new_parts, stats = await compact_transcript(
+        transcript=[UserText(content="hi")],
+        client=_StubClient(),  # type: ignore[arg-type]
+        tail_budget_tokens=10_000,
+        compact_threshold_tokens=0,
+        calibration=1.0,
+        tools_schema_text='[{"name":"x"}]',
+    )
+    assert new_parts == []  # 单一 user, view 塞得下 → head_empty
     assert stats.noop is True

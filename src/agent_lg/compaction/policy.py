@@ -16,14 +16,16 @@ def should_compact(
     last_input_tokens: int,
     transcript: list[Part],
     threshold_tokens: int,
-    calibration: float = 1.4,
+    calibration: float = 1.0,
+    tools_schema_text: str | None = None,
 ) -> bool:
     """触发判定。
 
     优先用真实 input_tokens(来自上一次 LLM call 的 usage_metadata)。
-    缺失时(首轮 LLM call 前 / provider 不返 usage / 异常)用 chars/4 估算降级。
+    缺失时(首轮 LLM call 前 / provider 不返 usage / 异常)用 estimate_tokens 估算降级,
+    此时 tools_schema_text 参与估算,与 LLM 真实 input_tokens 口径贴近。
 
-    threshold_tokens 由调用方从 settings.compact_threshold_tokens() 注入；
+    threshold_tokens 由调用方从 settings.compact_threshold_tokens() 注入;
     policy 层不读 settings,保持函数纯。
 
     边界:last_input_tokens >= threshold_tokens 即触发(包含相等,与方向 4
@@ -31,7 +33,11 @@ def should_compact(
     """
     if last_input_tokens > 0:
         return last_input_tokens >= threshold_tokens
-    return estimate_tokens(transcript, calibration=calibration).tokens >= threshold_tokens
+    return estimate_tokens(
+        transcript,
+        calibration=calibration,
+        tools_schema_text=tools_schema_text,
+    ).tokens >= threshold_tokens
 
 
 def pick_split_point(
@@ -39,7 +45,8 @@ def pick_split_point(
     *,
     tail_budget_tokens: int,
     tail_candidate_turns: int = 2,
-    calibration: float = 1.4,
+    calibration: float = 1.0,
+    tools_schema_text: str | None = None,
 ) -> int:
     """从右往左按 turn 边界倒序累加,撞 budget 时下沉到 turn 内 step 切。
 
@@ -64,7 +71,11 @@ def pick_split_point(
     view = Transcript.from_parts(transcript).filter_compacted().parts
     if not view:
         return len(transcript)
-    if estimate_tokens(view, calibration=calibration).tokens <= tail_budget_tokens:
+    if estimate_tokens(
+        view,
+        calibration=calibration,
+        tools_schema_text=tools_schema_text,
+    ).tokens <= tail_budget_tokens:
         return 0
 
     turns = _split_into_turns(view)
@@ -78,7 +89,11 @@ def pick_split_point(
     # 倒序加 turn (粗粒度)
     overflow_turn: list[Part] | None = None
     for turn in reversed(candidates):
-        turn_tokens = estimate_tokens(turn, calibration=calibration).tokens
+        turn_tokens = estimate_tokens(
+            turn,
+            calibration=calibration,
+            tools_schema_text=tools_schema_text,
+        ).tokens
         if total + turn_tokens > tail_budget_tokens:
             overflow_turn = turn
             break
@@ -88,7 +103,8 @@ def pick_split_point(
     # 撞 budget → 在 overflow_turn 内 step 切 (细粒度)
     if overflow_turn is not None:
         added = _step_split_into_tail(
-            overflow_turn, total, tail_budget_tokens, tail_view, calibration
+            overflow_turn, total, tail_budget_tokens, tail_view,
+            calibration, tools_schema_text,
         )
         if added == 0 and not tail_view:
             # 一个 step 都加不进, 又没有完整 turn → tail_too_large
@@ -142,7 +158,8 @@ def _step_split_into_tail(
     total: int,
     budget: int,
     tail_view: list[Part],
-    calibration: float = 1.4,
+    calibration: float = 1.0,
+    tools_schema_text: str | None = None,
 ) -> int:
     """把 turn 拆成 step (StepStart 起, 下个 StepStart 或 turn 末 收),
     倒序加进 tail_view 直到撞 budget。返回实际加了多少 step。
@@ -153,7 +170,11 @@ def _step_split_into_tail(
     steps = _split_into_steps(turn)
     added = 0
     for step in reversed(steps):
-        step_tokens = estimate_tokens(step, calibration=calibration).tokens
+        step_tokens = estimate_tokens(
+            step,
+            calibration=calibration,
+            tools_schema_text=tools_schema_text,
+        ).tokens
         if total + step_tokens > budget:
             break
         total += step_tokens

@@ -8,6 +8,7 @@ import pytest
 
 from agent_lg.compaction.estimate import (
     TokenEstimate,
+    build_tools_schema_text,
     estimate_chars,
     estimate_tokens,
 )
@@ -57,8 +58,8 @@ class TestEstimateTokensTokenizerPath:
         assert result.tokens == 0
         assert result.precision == "tokenizer"
 
-    def test_calibration_default_is_1_4(self) -> None:
-        """default calibration=1.4 应用到 raw token 数。
+    def test_calibration_explicit_1_4(self) -> None:
+        """显式 calibration=1.4 应用到 raw token 数。
 
         long enough text 让 raw 远 > 1,1.4 系数明显。
         """
@@ -135,9 +136,54 @@ class TestEstimateTokensCharsFallback:
         assert a.precision == "chars"
 
 
+
 class TestEstimateCharsUnchanged:
     """estimate_chars 保留,行为不变。"""
 
     def test_estimate_chars_still_works(self) -> None:
         result = estimate_chars([_user("hello"), _assistant("world")])
         assert result == 10  # 5 + 5
+
+
+class TestBuildToolsSchemaText:
+    def test_none_returns_none(self) -> None:
+        assert build_tools_schema_text(None) is None
+
+    def test_empty_list_returns_none(self) -> None:
+        assert build_tools_schema_text([]) is None
+
+    def test_returns_non_empty_str_for_real_tool(self) -> None:
+        from langchain_core.tools import tool
+
+        @tool
+        def add(a: int, b: int) -> int:
+            """Add two integers."""
+            return a + b
+
+        text = build_tools_schema_text([add])
+        assert isinstance(text, str)
+        assert "add" in text
+        # OpenAI function-calling JSON schema 里必有这两把关键字
+        assert "parameters" in text or "input_schema" in text
+
+
+class TestEstimateTokensWithToolsSchema:
+    def test_tools_schema_text_increases_tokens(self) -> None:
+        """传 tools_schema_text 后 tokens 应显著大于不传的情况。"""
+        transcript = [UserText(content="hello")]
+        no_tools = estimate_tokens(transcript, calibration=1.0)
+        with_tools = estimate_tokens(
+            transcript,
+            calibration=1.0,
+            tools_schema_text='[{"name":"add","description":"Add two integers","parameters":{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}}}}]',
+        )
+        assert with_tools.tokens > no_tools.tokens
+        assert with_tools.precision == "tokenizer"
+
+    def test_none_tools_schema_text_matches_baseline(self) -> None:
+        """tools_schema_text=None 时行为跟不传参完全一致（回归护栏）。"""
+        transcript = [UserText(content="hello world")]
+        a = estimate_tokens(transcript, calibration=1.0)
+        b = estimate_tokens(transcript, calibration=1.0, tools_schema_text=None)
+        assert a.tokens == b.tokens
+        assert a.precision == b.precision

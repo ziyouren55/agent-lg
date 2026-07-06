@@ -1,6 +1,8 @@
 """compact 触发判定 + 切点选择。"""
 from __future__ import annotations
 
+import json
+
 from agent_lg.compaction.policy import pick_split_point, should_compact
 from agent_lg.transcript import (
     AssistantText,
@@ -39,14 +41,15 @@ def test_should_compact_below_threshold_with_real_tokens() -> None:
 def test_should_compact_falls_back_to_chars_when_tokens_zero() -> None:
     """last_input_tokens=0 → 走 estimate_tokens 降级。
 
-    estimate_tokens 用 tiktoken 估算, calibration=1.4。
-    构造 chars=600 的 UserText → tiktoken 约 75 raw tokens * 1.4 ≈ 105 tokens ≥ 100。
+    estimate_tokens 用 tiktoken 估算, calibration=1.0（default）。
+    构造 chars=600 的 UserText → tiktoken 约 75 raw tokens * 1.0 = 75 tokens。
+    阈值设 50,触发压缩。
     """
     transcript = [_msg("a" * 600)]
     assert should_compact(
         last_input_tokens=0,
         transcript=transcript,
-        threshold_tokens=100,
+        threshold_tokens=50,
     ) is True
 
 
@@ -200,7 +203,7 @@ def test_pick_split_point_respects_tail_candidate_turns_limit() -> None:
     构造 view 总量 >> budget 让 view-fits 提前返回失效, 同时单 turn ≤ budget
     让 candidate-window 上限实际起作用: 总 ~10.5K > 5K budget, 单 turn ~3.5K ≤ 5K。
     """
-    # 每 turn ~3.5K tokens (4K user chars + 4K asst chars, tiktoken + calibration=1.4)
+    # 每 turn ~2.5K tokens (4K user chars + 4K asst chars, tiktoken + calibration=1.0)
     t1 = _turn(4_000, 4_000)   # ~3.5K tokens
     t2 = _turn(4_000, 4_000)   # ~3.5K tokens
     t3 = _turn(4_000, 4_000)   # ~3.5K tokens
@@ -342,3 +345,43 @@ def test_pick_split_point_returns_physical_index_not_view_index() -> None:
     assert split == expected_split
     # 验证 tail 第一个 part 是 turn2[0] (UserText)
     assert transcript[split] is turn2[0]
+
+
+class TestToolsSchemaPassthrough:
+    def test_should_compact_passes_tools_schema_to_estimate(self) -> None:
+        """should_compact 应把 tools_schema_text 透传给 estimate_tokens
+        (降级路径)。传非空后估算应变大,可能翻越阈值。"""
+        from agent_lg.compaction.policy import should_compact
+        from agent_lg.transcript.parts import UserText
+
+        transcript = [UserText(content="hi")]
+        # 不传 tools_schema_text: 估算很小,不触发
+        assert should_compact(
+            last_input_tokens=0,
+            transcript=transcript,
+            threshold_tokens=100,
+            calibration=1.0,
+        ) is False
+        # 传一段 ~500 token 的假 tool schema JSON: 触发压缩
+        big_schema = json.dumps([{"name": f"tool_{i}", "description": "x" * 200} for i in range(10)])
+        assert should_compact(
+            last_input_tokens=0,
+            transcript=transcript,
+            threshold_tokens=100,
+            calibration=1.0,
+            tools_schema_text=big_schema,
+        ) is True
+
+    def test_pick_split_point_accepts_tools_schema_text(self) -> None:
+        """pick_split_point 应接受 tools_schema_text 参数不抛。"""
+        from agent_lg.compaction.policy import pick_split_point
+        from agent_lg.transcript.parts import UserText
+
+        transcript = [UserText(content="hello")]
+        idx = pick_split_point(
+            transcript,
+            tail_budget_tokens=10_000,
+            calibration=1.0,
+            tools_schema_text='[{"name":"x"}]',
+        )
+        assert idx == 0  # view 塞得下,head_empty 早退

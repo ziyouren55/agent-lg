@@ -1,5 +1,35 @@
 # 变更记录
 
+## 2026-07-06
+
+### tool schema 纳入本地 token 估算 + 合并 estimate 单入口 (方向 8)
+
+**BREAKING**: `TOKEN_ESTIMATE_CALIBRATION` 默认值 `1.4` → `1.0`。
+
+补齐 tools schema 到本地估算：图工厂启动时用 `convert_to_openai_tool` 把 tools 列表
+转成 OpenAI function-calling JSON schema，作为 `tools_schema_text` 参数单向透传给
+`should_compact` / `pick_split_point` / `compact_transcript` / `context_status`。
+实测 7 个工具场景下估算差值 ~2300 tokens 已消除。
+
+原 1.4 隐含地补偿了 tools schema 缺失；补齐后 1.4 会导致高估，因此改为中性默认 1.0。
+用户升级后建议按自身语料重新校准 —— `/context` 命令可观察 tokenizer 估算 vs
+`last_input_tokens` 的实际比值。
+
+同时删除早期 debug patch `estimate_tokens_from_messages`（内部函数，无外部消费者），
+回归 `mydocs/specs/2026-06-18-token-estimate-tokenizer-design.md` 的单入口设计。
+
+涉及文件:
+- `src/agent_lg/compaction/estimate.py`: 加 `build_tools_schema_text` helper，
+  `estimate_tokens` 加 keyword-only 参数 `tools_schema_text`,删 `estimate_tokens_from_messages`
+- `src/agent_lg/compaction/policy.py`: `should_compact` / `pick_split_point` 加透传参
+- `src/agent_lg/compaction/runner.py`: `_estimate_view_tokens` / `compact_transcript` 加透传参
+- `src/agent_lg/graphs/react.py`: `build_react_graph` 算 `tools_schema_text` 并向下游注入
+- `src/agent_lg/cli/repl.py`: `Repl.__init__` 加 `tools` 参数,`context_status` 透传
+- `src/agent_lg/config/settings.py`: `token_estimate_calibration` 默认 `1.4` → `1.0`；
+  两处 description 同步更新
+
+---
+
 ## 2026-06-16 — 方向 4:tail_budget 硬上限 + L5 熔断 (spec mydocs/specs/2026-06-16-compaction-direction-4-design.md)
 
 **修改文件**:

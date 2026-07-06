@@ -83,13 +83,15 @@ class Settings(BaseSettings):
         default=4_000, alias="COMPACT_SUMMARY_MAX_CHARS"
     )
     token_estimate_calibration: float = Field(
-        default=1.4,
+        default=1.0,
         alias="TOKEN_ESTIMATE_CALIBRATION",
         gt=0,
         description=(
             "tiktoken (cl100k_base) → 真实 LLM token 的校准系数。"
-            "实测 CJK + 代码混合默认 1.4。纯英文可调 1.0,纯中文可调 1.6-2.0。"
-            "调用方从此字段透传给 estimate_tokens(calibration=...)。"
+            "默认 1.0 是中性起点(2026-07-06 起补齐 tools schema 到估算里,"
+            "原 1.4 隐含的补偿已解除)。纯英文 ≈ 1.0,纯中文 ≈ 1.4-1.8,"
+            "CJK + 代码混合建议实测重校。调用方从此字段透传给 "
+            "estimate_tokens(calibration=...)。"
         ),
     )
     debug_force_tokenizer_estimate: bool = Field(
@@ -97,10 +99,9 @@ class Settings(BaseSettings):
         alias="DEBUG_FORCE_TOKENIZER_ESTIMATE",
         description=(
             "DEBUG: True 时 context_status() 跳过 LLM 真值路径,强制走 "
-            "estimate_tokens_from_messages(tiktoken/chars 降级)验证估算精度。\n"
-            "⚠️ 已知局限:tools schema(bind_tools 注入,不以 BaseMessage 形式存在)无法纳入估算。"
-            "实测 7 个工具场景下估算值 ~1600 tokens vs LLM 真值 ~3900 tokens,差值正是 tools schema。"
-            "因此此模式下数字永远低估,仅适合对比'有无 tools schema'的 token 差距,不适合验证绝对精度。"
+            "estimate_tokens(含 tools_schema_text) 验证估算精度。"
+            "此模式下估算包含 tools schema,与 LLM 真实 input_tokens 口径贴近,"
+            "剩余偏差主要来自 tiktoken (cl100k_base) 与目标 provider tokenizer 的差异。"
             "不影响 should_compact / pick_split_point,仅影响 toolbar 显示数据。"
         ),
     )

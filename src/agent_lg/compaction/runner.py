@@ -65,8 +65,16 @@ class CompactStats(BaseModel):
     head_chars_saved_for_summary: int = 0
 
 
-def _estimate_view_tokens(parts: list[Part], calibration: float = 1.4) -> int:
-    return estimate_tokens(parts, calibration=calibration).tokens
+def _estimate_view_tokens(
+    parts: list[Part],
+    calibration: float = 1.0,
+    tools_schema_text: str | None = None,
+) -> int:
+    return estimate_tokens(
+        parts,
+        calibration=calibration,
+        tools_schema_text=tools_schema_text,
+    ).tokens
 
 
 def _count_turns_and_steps(parts: list[Part]) -> tuple[int, int]:
@@ -88,7 +96,8 @@ async def compact_transcript(
     summary_max_chars: int = 4000,
     tool_output_max_chars_for_llm: int = 2000,
     protected_tools_for_llm: frozenset[str] = frozenset({"task_write"}),
-    calibration: float = 1.4,
+    calibration: float = 1.0,
+    tools_schema_text: str | None = None,
     trigger: Literal["auto", "manual"] = "auto",
 ) -> tuple[list[Part], CompactStats]:
     """方向 4 主流程。
@@ -105,7 +114,7 @@ async def compact_transcript(
       - stats: 始终返回(LLM 异常时抛, 不返回)
     """
     view = Transcript.from_parts(transcript).filter_compacted().parts
-    tokens_before = _estimate_view_tokens(view, calibration)
+    tokens_before = _estimate_view_tokens(view, calibration, tools_schema_text)
 
     # 切点(在 view 上): pick_split_point 内部自己 filter_compacted, 我们传物理 transcript
     # 但要拿 view 长度做 split == len(view) 判定。
@@ -120,6 +129,7 @@ async def compact_transcript(
         tail_budget_tokens=tail_budget_tokens,
         tail_candidate_turns=tail_candidate_turns,
         calibration=calibration,
+        tools_schema_text=tools_schema_text,
     )
 
     # noop 分支
@@ -157,7 +167,7 @@ async def compact_transcript(
     head = transcript[:split_physical]
     tail = transcript[split_physical:]
     kept_turns, kept_steps = _count_turns_and_steps(tail)
-    tail_tokens = _estimate_view_tokens(tail, calibration)
+    tail_tokens = _estimate_view_tokens(tail, calibration, tools_schema_text)
 
     # 方向 7:抽老摘要 + filter_compacted 剥老对话原文
     old_summary_text, head_clean = extract_old_summary(head)
@@ -213,7 +223,7 @@ async def compact_transcript(
     # 压后体检: 模拟 transcript + new_parts 的最新 view
     post_transcript = transcript + new_parts
     post_view = Transcript.from_parts(post_transcript).filter_compacted().parts
-    post_tokens = _estimate_view_tokens(post_view, calibration)
+    post_tokens = _estimate_view_tokens(post_view, calibration, tools_schema_text)
     still_overflow = (
         compact_threshold_tokens > 0 and post_tokens >= compact_threshold_tokens
     )

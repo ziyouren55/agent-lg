@@ -23,6 +23,9 @@ from agent_lg.transcript.parts import (
     UserText,
 )
 
+from langchain_core.tools import BaseTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
+
 _logger = logging.getLogger(__name__)
 
 # tiktoken 强依赖,但 import 失败时退到 chars/4 + 启动一次 warning。
@@ -76,22 +79,30 @@ class TokenEstimate:
 def estimate_tokens(
     transcript: list[Part],
     *,
-    calibration: float = 1.4,
+    calibration: float = 1.0,
+    tools_schema_text: str | None = None,
 ) -> TokenEstimate:
-    """transcript → token 估算。优先 tiktoken,兜底 chars/4。
+    """transcript (+ 可选 tools schema) → token 估算。优先 tiktoken,兜底 chars/4。
 
     calibration: tiktoken (cl100k_base) → 真实 LLM token 的校准系数。
-        实测 CJK + 代码混合场景 ≈ 1.4-1.5。纯英文 ≈ 1.0,纯中文 ≈ 1.6-2.0。
-        默认 1.4 与 settings.token_estimate_calibration default 一致;
-        调用方应从 settings 透传以便用户覆写。
+        默认 1.0 是中性起点(补齐 tools schema 后不再需要旧 1.4 的隐式补偿);
+        纯英文 ≈ 1.0,纯中文 ≈ 1.4-1.8,CJK+代码建议实测重校。
+        调用方应从 settings.token_estimate_calibration 透传。
         chars 兜底路径不应用 calibration (chars/4 与 calibration 量纲无关)。
+
+    tools_schema_text: 图工厂启动时用 build_tools_schema_text(tools) 算出的
+        OpenAI function-calling JSON schema 字符串; None 表示估算里不含 tools schema
+        (原 spec 的行为,现在改成显式旁路)。非空时把它作为一段独立文本参与 tokenize,
+        补齐 LLM 真实 input_tokens 中由 bind_tools 注入的那部分。
     """
     if _ENC is None:
-        return TokenEstimate(
-            tokens=estimate_chars(transcript) // 4,
-            precision="chars",
-        )
+        chars_total = estimate_chars(transcript)
+        if tools_schema_text:
+            chars_total += len(tools_schema_text)
+        return TokenEstimate(tokens=chars_total // 4, precision="chars")
     text = _serialize_for_tokenize(transcript)
+    if tools_schema_text:
+        text = text + "\n" + tools_schema_text if text else tools_schema_text
     raw = len(_ENC.encode(text))
     return TokenEstimate(
         tokens=int(raw * calibration),
@@ -127,51 +138,26 @@ def _serialize_for_tokenize(transcript: list[Part]) -> str:
     return "\n".join(parts)
 
 
-def estimate_tokens_from_messages(
-    messages: list,
-    *,
-    calibration: float = 1.4,
-) -> TokenEstimate:
-    """从 BaseMessage 列表(DefaultLLMClient.call 的 full)估算 token 数。
+def build_tools_schema_text(tools: list[BaseTool] | None) -> str | None:
+    """把 tools 列表转成 OpenAI function-calling JSON schema 文本,供 estimate_tokens 拼接。
 
-    输入是 `_last_call_snapshot`:经过 prepare_messages + system prepend 的完整
-    prompt,包含 system prompt + compat 处理后的对话历史 + AIMessage.tool_calls args。
+    None / 空列表 → 返回 None(等价于"这个 agent 没绑 tools",估算里不加 tool schema 部分)。
+    单个 tool 转换失败 → log warning,跳过该 tool,其余照常。
 
-    ⚠️ 已知局限:tools schema(bind_tools 注入,不以 BaseMessage 形式存在)无法纳入估算。
-    实测 7 个工具的场景下本函数估 ~1600 tokens,而 LLM 真实 input_tokens ~3900 tokens —
-    差值 ~2300 tokens 正是 tools schema 的 token 数。因此本函数永远低估,
-    仅适合验证"对话内容 + system prompt"部分的 tokenizer 精度,不适合验证绝对值。
-
-    真正可信的 token 计数是 LLM 回报的 usage_metadata.input_tokens(last_input_tokens)。
+    图工厂和 REPL 都调它,保证 tokenize 输入的口径完全一致。
     """
-    parts: list[str] = []
-    for m in messages:
-        # content:str 或 list[block dict](Anthropic 形态)
-        content = m.content
-        if isinstance(content, str):
-            if content:
-                parts.append(content)
-        elif isinstance(content, list):
-            for block in content:
-                if isinstance(block, dict) and block.get("type") == "text":
-                    text = block.get("text", "")
-                    if text:
-                        parts.append(text)
-        # tool_calls(AIMessage 的工具调用):name + args
-        tool_calls = getattr(m, "tool_calls", None) or []
-        for tc in tool_calls:
-            name = tc.get("name", "") if isinstance(tc, dict) else getattr(tc, "name", "")
-            args = tc.get("args", {}) if isinstance(tc, dict) else getattr(tc, "args", {})
-            if name:
-                parts.append(name)
-            if args:
-                parts.append(json.dumps(args, ensure_ascii=False))
-
-    text = "\n".join(parts)
-
-    if _ENC is None:
-        chars = sum(len(p) for p in parts)
-        return TokenEstimate(tokens=chars // 4, precision="chars")
-
-    raw = len(_ENC.encode(text))
-    return TokenEstimate(tokens=int(raw * calibration), precision="tokenizer")
+    if not tools:
+        return None
+    schemas: list[dict[str, object]] = []
+    for t in tools:
+        try:
+            schemas.append(convert_to_openai_tool(t))
+        except Exception:  # noqa: BLE001 — 单 tool 转换失败不阻断整体
+            name = getattr(t, "name", "<unknown>")
+            _logger.warning(
+                "convert_to_openai_tool failed for tool %r; skipping in schema estimate.",
+                name,
+            )
+    if not schemas:
+        return None
+    return json.dumps(schemas, ensure_ascii=False)

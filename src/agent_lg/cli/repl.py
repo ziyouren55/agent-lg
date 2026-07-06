@@ -42,7 +42,8 @@ from agent_lg.llm.factory import resolve_client_protocol
 from agent_lg.runtime import CancellationToken, run_turn
 from agent_lg.tools.assembly import assemble_tools
 from agent_lg.compaction import compact_transcript
-from agent_lg.compaction.estimate import estimate_tokens, estimate_tokens_from_messages
+from agent_lg.compaction.estimate import build_tools_schema_text, estimate_tokens
+from langchain_core.tools import BaseTool
 from agent_lg.transcript import ToolResult, Transcript
 from agent_lg.utils.event_log import EventLogSink, open_session
 
@@ -61,6 +62,7 @@ class Repl:
         *,
         llm: BaseChatModel | None = None,
         settings: Settings | None = None,
+        tools: list[BaseTool] | None = None,
     ) -> None:
         self.app = app
         self.console = console
@@ -110,6 +112,9 @@ class Repl:
         # 单独存一份是因为快照在 call_llm 节点入口拍,reply 在节点出口才有,
         # 同一个 turn 内最后一次 call_llm 的 reply 永远来不及进 transcript 喂给下次拍照。
         self._last_reply_snapshot: Any | None = None
+        # 与图工厂用同一份 build_tools_schema_text —— 保证 context_status 里的
+        # 估算口径与压缩链路一致。tools=None 时 text=None,行为等同"不含 tools schema"。
+        self._tools_schema_text: str | None = build_tools_schema_text(tools)
 
     @property
     def config(self) -> dict[str, Any]:
@@ -121,12 +126,14 @@ class Repl:
         三档 precision:
         - 'real'      — last_input_tokens > 0,直接用真值 (LLM 回报)
         - 'tokenizer' — last_input_tokens=0 + transcript 非空,走 estimate_tokens
-                        tiktoken 路径,误差 ±10%
+                        (含 tools_schema_text) 的 tiktoken 路径
         - 'chars'     — 同上但 tiktoken 不可用,走 chars/4 兜底
         - 首轮 (无 transcript) → precision='real', used=0 (诚实)
 
         settings.debug_force_tokenizer_estimate=True 时跳过 real 路径,强制走
-        estimate_tokens,用于验证 tokenizer 估算精度 vs LLM 真值。
+        estimate_tokens,用于验证 tokenizer 估算精度 vs LLM 真值。此时估算里
+        已经含 tools_schema_text(build_tools_schema_text(tools)),口径与 LLM
+        真实 input_tokens 贴近。
         """
         if self.settings is None:
             return ContextStatus(used_tokens=0, total_tokens=0, threshold_tokens=0)
@@ -139,24 +146,11 @@ class Repl:
                 threshold_tokens=threshold,
                 precision="real",
             )
-        # debug_force_tokenizer_estimate=True 时:
-        # 优先用 _last_call_snapshot(口径与 LLM input_tokens 一致,含 system + tools schema)
-        # 没有 snapshot(首轮)则回落到 transcript 估算
-        if self.settings.debug_force_tokenizer_estimate and self._last_call_snapshot:
-            result = estimate_tokens_from_messages(
-                self._last_call_snapshot,
-                calibration=self.settings.token_estimate_calibration,
-            )
-            return ContextStatus(
-                used_tokens=result.tokens,
-                total_tokens=total,
-                threshold_tokens=threshold,
-                precision=result.precision,
-            )
         if self._last_transcript:
             result = estimate_tokens(
                 self._last_transcript,
                 calibration=self.settings.token_estimate_calibration,
+                tools_schema_text=self._tools_schema_text,
             )
             return ContextStatus(
                 used_tokens=result.tokens,
@@ -503,6 +497,7 @@ async def run_repl(args: argparse.Namespace) -> None:
         source=source,
         llm=llm,
         settings=settings,
+        tools=tools,
     )
     repl_holder["repl"] = repl
     await repl.run()

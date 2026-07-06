@@ -40,6 +40,7 @@ from agent_lg.compaction import (
     compact_transcript,
     should_compact,
 )
+from agent_lg.compaction.estimate import build_tools_schema_text
 from agent_lg.config.settings import Settings, get_settings
 from agent_lg.context.prune import prune_parts_for_llm
 from agent_lg.graphs.reflection import make_reflect_node, should_reflect
@@ -68,6 +69,7 @@ def _route_compact(
     threshold_tokens: int,
     failure_streak_max: int,
     calibration: float,
+    tools_schema_text: str | None,
 ) -> str:
     """token-based 触发判定 + L5 熔断 → compact / call_llm。
 
@@ -83,6 +85,8 @@ def _route_compact(
     last_input_tokens > 0 时优先用真实 token; 缺失走 chars/4 降级
     (实现细节在 should_compact)。state 不带 last_input_tokens key 时
     .get 默认 0,等同首轮降级路径。
+
+    tools_schema_text 供 should_compact 补齐 tools schema 估算口径。
     """
     if not enabled:
         return "call_llm"
@@ -93,6 +97,7 @@ def _route_compact(
         transcript=state.get("transcript", []),
         threshold_tokens=threshold_tokens,
         calibration=calibration,
+        tools_schema_text=tools_schema_text,
     ):
         return "compact"
     return "call_llm"
@@ -147,9 +152,9 @@ def route_after_reflect(state: ReactState) -> str:
 
 
 def _make_compact_node(
-    *, client: LLMClient, settings: Settings
+    *, client: LLMClient, settings: Settings, tools_schema_text: str | None,
 ) -> Callable[[ReactState], Awaitable[dict[str, Any]]]:
-    """构造 compact 节点。闭包注入 client + settings。"""
+    """構造 compact 節點。闭包注入 client + settings + tools_schema_text。"""
     async def compact(state: ReactState) -> dict[str, Any]:
         transcript = state.get("transcript", [])
         new_parts, stats = await compact_transcript(
@@ -164,6 +169,7 @@ def _make_compact_node(
             tool_output_max_chars_for_llm=settings.tool_output_max_chars_for_llm,
             protected_tools_for_llm=frozenset(settings.protected_tools_for_llm),
             calibration=settings.token_estimate_calibration,
+            tools_schema_text=tools_schema_text,
         )
         return {
             "transcript": new_parts,
@@ -371,6 +377,7 @@ def build_react_graph(
         on_call_snapshot=on_call_snapshot,
         on_reply_snapshot=on_reply_snapshot,
     )
+    tools_schema_text = build_tools_schema_text(tools)
     reflect_node = make_reflect_node(client)
 
     g = StateGraph(ReactState)
@@ -390,7 +397,9 @@ def build_react_graph(
     tool_node = ToolNode(tools, handle_tool_errors=True)
     g.add_node("tools", _make_tools_node(tool_node))
     g.add_node("reflect", reflect_node)
-    g.add_node("compact", _make_compact_node(client=client, settings=settings))
+    g.add_node("compact", _make_compact_node(
+        client=client, settings=settings, tools_schema_text=tools_schema_text,
+    ))
 
     g.add_conditional_edges(
         START,
@@ -400,6 +409,7 @@ def build_react_graph(
             threshold_tokens=settings.compact_threshold_tokens(),
             failure_streak_max=settings.compact_failure_streak_max,
             calibration=settings.token_estimate_calibration,
+            tools_schema_text=tools_schema_text,
         ),
         {"compact": "compact", "call_llm": "call_llm"},
     )
@@ -419,6 +429,7 @@ def build_react_graph(
             threshold_tokens=settings.compact_threshold_tokens(),
             failure_streak_max=settings.compact_failure_streak_max,
             calibration=settings.token_estimate_calibration,
+            tools_schema_text=tools_schema_text,
         ),
         {"compact": "compact", "call_llm": "call_llm"},
     )

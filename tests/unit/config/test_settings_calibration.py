@@ -12,10 +12,10 @@ def base_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
 
 
-def test_default_is_1_4(base_env: None) -> None:
-    """默认 1.4(实测 CJK + 代码混合场景)。"""
+def test_default_is_1_0(base_env: None) -> None:
+    """默认 1.0(中性起点,2026-07-06 起补齐 tools schema 到估算里)。"""
     s = Settings()  # type: ignore[call-arg]
-    assert s.token_estimate_calibration == 1.4
+    assert s.token_estimate_calibration == 1.0
 
 
 def test_env_override(monkeypatch: pytest.MonkeyPatch, base_env: None) -> None:
