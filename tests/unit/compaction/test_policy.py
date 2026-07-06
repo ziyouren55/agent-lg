@@ -408,3 +408,102 @@ class TestToolsSchemaPassthrough:
             calibration=1.0,
             system_prompt_text=big_sys,
         ) is True
+
+    def test_pick_split_point_does_not_pass_tools_schema_to_internal_estimate(
+        self,
+    ) -> None:
+        """pick_split_point / _step_split_into_tail 内部 estimate **不** 应把
+        tools_schema_text 加进 per-step / per-turn 估算(2026-07-07 修复)。
+
+        `tail_budget_tokens` 语义 = "conversation 内容额度", caller 已把 tools_schema
+        overhead 从 context_window 里扣掉。若内部估算再加 tools_schema, 会重复计入
+        → tail_budget 较小时任何 step 都秒穿 budget → 永远 tail_too_large noop。
+
+        回归护栏:构造一个明显能塞下的 tail (纯 conversation ~几百 tokens) + 特大
+        tools_schema (~2000+ tokens) + 小 tail_budget=1200; 修复后应正常切出 tail
+        (返回非 len(transcript))。修复前会因为 tools_schema 挤爆 budget 而
+        tail_too_large。
+        """
+        from agent_lg.compaction.policy import pick_split_point
+
+        # 构造 3 turn, 每 turn ~200 tokens conversation
+        t1 = _turn(200, 200)   # ~100 tokens
+        t2 = _turn(200, 200)   # ~100 tokens
+        t3 = _turn(200, 200)   # ~100 tokens
+        transcript = t1 + t2 + t3
+
+        big_tools_schema = json.dumps(
+            [
+                {"name": f"tool_{i}", "description": "x" * 400}
+                for i in range(10)
+            ]
+        )  # ~2000 tokens
+
+        # tail_budget=1200 > 每 turn 内容量, view 总 ~300 tokens < 1200
+        # → 期待 head_empty 早退 (split=0)
+        split_no_schema = pick_split_point(
+            transcript,
+            tail_budget_tokens=1200,
+            tail_candidate_turns=2,
+        )
+        split_with_schema = pick_split_point(
+            transcript,
+            tail_budget_tokens=1200,
+            tail_candidate_turns=2,
+            tools_schema_text=big_tools_schema,
+        )
+        assert split_no_schema == 0, "sanity: 无 schema 时应 head_empty"
+        # 关键断言: 传 tools_schema 不应改变切分决策
+        assert split_with_schema == split_no_schema, (
+            f"tools_schema_text 不应参与内部切分估算; 无 schema split={split_no_schema}, "
+            f"传大 schema split={split_with_schema} — 说明 tools_schema 被重复计入"
+        )
+
+    def test_pick_split_point_step_split_ignores_tools_schema(self) -> None:
+        """更严的守护: 强制走到 _step_split_into_tail 的 step 内切分路径,
+        验证 per-step 估算不加 tools_schema。
+
+        构造: view 总量 > budget (逼过 view-fits 早退) + 单 turn > budget
+        (逼过整 turn 加法, 落入 step 下沉切分)。step 本身很小, 内部估算
+        若加 tools_schema 会秒穿。
+        """
+        from agent_lg.compaction.policy import pick_split_point
+
+        # 一个大 turn (10K tokens 内容) + 一个小 turn 但内部拆 step
+        big_head = _turn(20_000, 20_000)  # ~10K tokens
+        last_turn = [
+            UserText(content="ask"),
+            StepStart(),
+            AssistantText(content="short step 1"),
+            StepStart(),
+            AssistantText(content="short step 2"),
+            TurnEnd(reason="normal"),
+        ]
+        transcript = big_head + last_turn
+
+        big_tools_schema = json.dumps(
+            [{"name": f"t_{i}", "description": "x" * 400} for i in range(10)]
+        )  # ~2000 tokens
+
+        # tail_budget=100: view >> 100, last_turn 整体也 > 100 (但内部 step 各 ~几 tokens)
+        # → 强制落到 _step_split_into_tail; step 内容极短, 无 schema 时能切出 tail
+        split_no_schema = pick_split_point(
+            transcript,
+            tail_budget_tokens=100,
+            tail_candidate_turns=1,
+        )
+        split_with_schema = pick_split_point(
+            transcript,
+            tail_budget_tokens=100,
+            tail_candidate_turns=1,
+            tools_schema_text=big_tools_schema,
+        )
+        # 关键: 无论传不传 schema, 决策应一致 (tools_schema 不影响 step 切分)
+        assert split_with_schema == split_no_schema, (
+            f"step 层切分不应受 tools_schema 影响; 无 schema={split_no_schema}, "
+            f"有 schema={split_with_schema}"
+        )
+        # 且不该是 tail_too_large (len(transcript))
+        assert split_no_schema != len(transcript), (
+            "sanity: 无 schema 且 step 极短时应能切出 tail, 不该 tail_too_large"
+        )

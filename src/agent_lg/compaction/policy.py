@@ -58,14 +58,18 @@ def pick_split_point(
       - len(parts) → 末 turn 第 1 个 step 都撑不下 (runner 走 tail_too_large)
       - 其他       → 物理 head = transcript[:split_idx], tail = transcript[split_idx:]
 
-    **system_prompt_text 语义说明**: 参数接受但**内部 estimate 调用不透传**。理由:
-    `tail_budget_tokens` 语义 = "conversation 内容额度"(caller 通过
-    `settings.effective_tail_budget()` 已经把 system prompt / tools schema 等
-    每轮固定 overhead 从 context_window 里扣掉了),per-step / per-turn 估算
-    如果再加 system_prompt_text 会重复计入固定成本, 导致每步都秒穿 budget
-    →全部 tail_too_large 早退。参数保留是为了 API 对称/未来引入 wire_overhead
-    显式建模时统一透传口径。(tools_schema_text 目前仍透传, 是 Task 1 遗留,
-    严格按同一语义应同步不透传 — 见 docs/todo.md backlog wire overhead 建模项。)
+    **tools_schema_text / system_prompt_text 语义说明**: 两个参数都接受但
+    **内部 estimate 调用不透传**。理由: `tail_budget_tokens` 语义 =
+    "conversation 内容额度"(caller 通过 `settings.effective_tail_budget()`
+    已经把 system prompt / tools schema 等每轮固定 overhead 从 context_window
+    里扣掉了),per-step / per-turn 估算如果再加固定 overhead 会重复计入,
+    导致每步都秒穿 budget → 全部 tail_too_large 早退 (2026-07-07 修复:
+    tools_schema_text 之前一直透传是 Task 1 遗留,tail_budget 小时挤爆
+    每个 step)。参数保留是为了 API 对称 / 未来引入 wire_overhead 显式建模
+    时统一透传口径。
+
+    should_compact / estimate_tokens 面向 LLM 定义域,需要加 tools_schema
+    (那是 LLM 真实吃的 tokens);本函数面向 conversation 切分决策,不需要。
 
     算法:
     1. filter_compacted 得 view (剥离老 summary 之前的所有 + 老锚点 prelude)
@@ -83,10 +87,11 @@ def pick_split_point(
     view = Transcript.from_parts(transcript).filter_compacted().parts
     if not view:
         return len(transcript)
+    # 内部 per-view / per-turn / per-step 估算与 tail_budget 同口径
+    # (conversation 内容额度), tools_schema_text / system_prompt_text 均不透传。
     if estimate_tokens(
         view,
         calibration=calibration,
-        tools_schema_text=tools_schema_text,
     ).tokens <= tail_budget_tokens:
         return 0
 
@@ -104,7 +109,6 @@ def pick_split_point(
         turn_tokens = estimate_tokens(
             turn,
             calibration=calibration,
-            tools_schema_text=tools_schema_text,
         ).tokens
         if total + turn_tokens > tail_budget_tokens:
             overflow_turn = turn
@@ -116,7 +120,7 @@ def pick_split_point(
     if overflow_turn is not None:
         added = _step_split_into_tail(
             overflow_turn, total, tail_budget_tokens, tail_view,
-            calibration, tools_schema_text,
+            calibration,
         )
         if added == 0 and not tail_view:
             # 一个 step 都加不进, 又没有完整 turn → tail_too_large
@@ -180,18 +184,18 @@ def _step_split_into_tail(
     契约:tail_view 原地前置 prepend;total 入参仅本次决策用,不回写。
     返回 added(实际加进的 step 数)。
 
-    system_prompt_text **参数保留但不透传** — 见 pick_split_point docstring
-    的 "system_prompt_text 语义说明"。
+    tools_schema_text / system_prompt_text **参数保留但不透传** — 见
+    pick_split_point docstring "tools_schema_text / system_prompt_text 语义说明"。
     """
     steps = _split_into_steps(turn)
     added = 0
     for step in reversed(steps):
         # 内部 per-step 估算与 tail_budget 同口径 (conversation 内容额度),
-        # system_prompt_text 是每轮固定 overhead, 已在 budget 计算时扣除, 此处不重复计入。
+        # tools_schema / system_prompt 是每轮固定 overhead, 已在 budget 计算时扣除,
+        # 此处不重复计入。
         step_tokens = estimate_tokens(
             step,
             calibration=calibration,
-            tools_schema_text=tools_schema_text,
         ).tokens
         if total + step_tokens > budget:
             break
