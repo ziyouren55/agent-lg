@@ -186,6 +186,46 @@ async def test_react_graph_compiles_with_checkpointer() -> None:
     assert "second reply, sees prior turn" in assistant_texts
 
 
+async def test_last_input_tokens_survives_across_turns() -> None:
+    """跨 turn 保留 last_input_tokens 真值(2026-07-06 bug 复盘)。
+
+    背景: initial_react_state 每 turn 都塞 last_input_tokens=0 进 inputs
+    schema; 旧覆盖式 reducer 会把 checkpoint 里上 turn 的真值抹掉,导致
+    _route_compact 拿不到跨 turn 的真实 tokens → 已撞阈值仍不触发压缩。
+    新 reducer(`new if new > 0 else old`)守住"跨 turn 真值不被 0 抹除"。
+    """
+    fake = FakeChatModelWithTools(
+        responses=[
+            # 首轮回 usage_metadata.input_tokens=5662 (模拟 Anthropic 真实回报)
+            AIMessage(
+                content="turn1",
+                usage_metadata={
+                    "input_tokens": 5662,
+                    "output_tokens": 10,
+                    "total_tokens": 5672,
+                },
+            ),
+            AIMessage(content="turn2"),
+        ]
+    )
+    app = build_react_graph(llm=fake, tools=[echo], checkpointer=InMemorySaver())
+    cfg = {"configurable": {"thread_id": "t-preserve"}}
+
+    # 第一轮结束后 state 应有真值 5662
+    await app.ainvoke(initial_react_state("hi 1"), config=cfg)
+    snap1 = await app.aget_state(cfg)
+    assert snap1.values["last_input_tokens"] == 5662, "首轮 call_llm 应写真值"
+
+    # 第二轮 inputs 带 last_input_tokens=0(initial_react_state 强填);
+    # bug 期这里会被覆盖成 0,新 reducer 应保住 5662
+    await app.ainvoke(initial_react_state("hi 2"), config=cfg)
+    snap2 = await app.aget_state(cfg)
+    assert snap2.values["last_input_tokens"] == 5662, (
+        "第二轮 inputs 里的 0 不应抹掉上 turn 的真值 "
+        "(reducer 语义: new==0 视为无更新, 保留 old)"
+    )
+
+
 async def test_build_react_graph_uses_default_system_prompt() -> None:
     from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
 

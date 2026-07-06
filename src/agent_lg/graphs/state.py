@@ -27,8 +27,16 @@ class ReactState(TypedDict):
     append-only 累加。reflection_count / last_input_tokens 默认覆盖语义。
 
     last_input_tokens: 上一次 call_llm 的 usage_metadata.input_tokens,
-    用于 should_compact 的 token-based 触发判定。reducer 覆盖式
-    (lambda _old, new: new) —— 状态里始终保留最近一次值,不累加。
+    用于 should_compact 的 token-based 触发判定。语义:"进程性状态,
+    跨 turn 保留最近一次真值"。
+
+    reducer 用 `new if new > 0 else old`, 不是纯覆盖式。原因: 每 turn
+    入口 initial_react_state 都会把本字段填 0 塞进 inputs (input
+    schema 完整性), 纯覆盖 reducer 会把 checkpoint 里上 turn 的真值抹掉,
+    导致 _route_compact 拿不到跨 turn 的真实 tokens → 已撞阈值仍不触发压缩
+    (2026-07-06 bug 复盘: 默认阈值 108K 时永远撞不到, 用小窗口测试才显形)。
+    新 reducer 把 0 语义化为 "本次无更新",与 call_llm 中 provider 不返
+    usage 时降级到 0 的路径也自然一致 —— 那种情况下保留上次真值反而更正确。
     """
 
     transcript: Annotated[list[Part], operator.add]
@@ -36,7 +44,7 @@ class ReactState(TypedDict):
     reflection_events: Annotated[list[ReflectionEvent], operator.add]
     prune_events: Annotated[list[PruneStats], operator.add]
     compact_events: Annotated[list[dict[str, Any]], operator.add]
-    last_input_tokens: Annotated[int, lambda _old, new: new]
+    last_input_tokens: Annotated[int, lambda old, new: new if new > 0 else old]
     # 方向 4: compact 连续失败计数; runner 写, _route_compact 读熔断
     compact_failure_streak: Annotated[int, lambda _old, new: new]
 
