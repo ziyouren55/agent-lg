@@ -25,3 +25,13 @@ class CompactionError(AgentError):
     例如 LLM 返回空 summary、压缩输出无法落盘等结构性错误。
     LLM 自身的网络/服务异常由 LLMClient 层抛出, 不归这里。
     """
+
+
+class McpError(AgentError):
+    """MCP 子系统内部错误的统一边界。
+
+    与 ToolError 分开: ToolError 是 tool wrap 层暴露给 LLM 的边界(会包成
+    ToolMessage), McpError 是 mcp/ 子系统内部错误(配置错、连接错、SDK
+    返回意外结构等)。McpClient.call_tool 会把 McpError 转成 ToolError
+    并加 [MCP <server>] 前缀, 交给 wrap_tool 层。
+    """

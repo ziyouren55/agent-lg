@@ -1,5 +1,5 @@
 """errors 子包：统一异常类型。"""
 
-from agent_lg.errors.types import AgentError, CompactionError, ConfigError, ToolError
+from agent_lg.errors.types import AgentError, CompactionError, ConfigError, McpError, ToolError
 
-__all__ = ["AgentError", "CompactionError", "ConfigError", "ToolError"]
+__all__ = ["AgentError", "CompactionError", "ConfigError", "McpError", "ToolError"]
