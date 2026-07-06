@@ -142,27 +142,30 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
     est_tokens = total_chars // 4
     last_tokens = repl._last_input_tokens
 
-    # 估算精度信息
-    from agent_lg.compaction.estimate import _ENC  # noqa: PLC0415
+    # 估算精度信息 — 走统一的 estimate_tokens(含 tools_schema_text + system_prompt_text),
+    # 口径与 REPL toolbar context_status() 一致,与 LLM 真实 input_tokens 贴近。
+    # 输入用 repl._last_transcript(Part 列表, _refresh_context_status 每 turn 结束后
+    # 更新), 而不是本函数上面派生的 messages —— 因为 estimate_tokens 的定义域是 Part。
+    from agent_lg.compaction.estimate import estimate_tokens  # noqa: PLC0415
     settings = repl.settings
-    calibration = settings.token_estimate_calibration if settings else 1.4
-    if _ENC is not None:
-        parts_for_tokenize: list[str] = []
-        for m in messages:
-            text = _extract_text(m.content)
-            if text:
-                parts_for_tokenize.append(text)
-            if isinstance(m, AIMessage) and m.tool_calls:
-                for tc in m.tool_calls:
-                    parts_for_tokenize.append(tc.get("name", ""))
-                    parts_for_tokenize.append(json.dumps(tc.get("args", {}), ensure_ascii=False))
-        all_text = "\n".join(p for p in parts_for_tokenize if p)
-        raw_tt = len(_ENC.encode(all_text))
-        precision_tokens = int(raw_tt * calibration)
-        precision_label = f"tiktoken, calibration={calibration}"
+    calibration = settings.token_estimate_calibration if settings else 1.0
+    if repl._last_transcript:
+        result = estimate_tokens(
+            repl._last_transcript,
+            calibration=calibration,
+            tools_schema_text=repl._tools_schema_text,
+            system_prompt_text=repl._system_prompt_text,
+        )
+        precision_tokens = result.tokens
+        precision_label = (
+            f"tiktoken, calibration={calibration}"
+            if result.precision == "tokenizer"
+            else "粗估 (chars/4, tiktoken 未安装)"
+        )
     else:
+        # transcript 缓存为空(极端情况,首轮尚未 refresh): 退回粗估
         precision_tokens = total_chars // 4
-        precision_label = "粗估 (chars/4, tiktoken 未安装)"
+        precision_label = "粗估 (chars/4, transcript 缓存尚未初始化)"
 
     # 打印统计到 console
     repl.console.print()

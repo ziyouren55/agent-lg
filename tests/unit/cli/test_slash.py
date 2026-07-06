@@ -263,7 +263,7 @@ async def test_context_command_dumps_precision_metadata(
 
     class _FakeSettings:
         log_dir = str(tmp_path / "logs")
-        token_estimate_calibration: float = 1.4
+        token_estimate_calibration: float = 1.0
 
     class _FakeRepl:
         def __init__(self):
@@ -277,6 +277,12 @@ async def test_context_command_dumps_precision_metadata(
                 HumanMessage(content="hello"),
             ]
             self._last_reply_snapshot = None
+            # /context 的"精度"行现在走 estimate_tokens(transcript, tools_schema_text,
+            # system_prompt_text), 与 REPL toolbar 同口径 — fake 版最小构造这三个字段。
+            from agent_lg.transcript.parts import UserText
+            self._last_transcript = [UserText(content="hello")]
+            self._tools_schema_text: str | None = None
+            self._system_prompt_text = "system"
 
     repl = _FakeRepl()
     await dispatch("/context", repl)  # type: ignore[arg-type]
