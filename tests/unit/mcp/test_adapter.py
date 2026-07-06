@@ -82,3 +82,69 @@ async def test_adapter_ainvoke_propagates_exception(make_mcp_tool) -> None:
     bt = mcp_tool_to_base_tool(mcp_tool, server_name="s", call_fn=failing)
     with pytest.raises(RuntimeError, match="bang"):
         await bt.ainvoke({"msg": "x"})
+
+
+# ---------- format_tool_result ----------
+
+
+def _make_result(
+    content_items: list[dict[str, Any]],
+    is_error: bool = False,
+):
+    """造一个 CallToolResult 实例。SDK 的 content 是 discriminated union,
+    直接用 mcp.types 的构造函数。"""
+    from mcp.types import CallToolResult
+
+    return CallToolResult(content=content_items, isError=is_error)
+
+
+def test_format_single_text_content() -> None:
+    from agent_lg.mcp.adapter import format_tool_result
+
+    result = _make_result([{"type": "text", "text": "hello"}])
+    text, is_err = format_tool_result(result)
+    assert text == "hello"
+    assert is_err is False
+
+
+def test_format_multiple_text_joined_by_newline() -> None:
+    from agent_lg.mcp.adapter import format_tool_result
+
+    result = _make_result([
+        {"type": "text", "text": "line1"},
+        {"type": "text", "text": "line2"},
+    ])
+    text, _ = format_tool_result(result)
+    assert text == "line1\nline2"
+
+
+def test_format_image_content_degrades_to_placeholder() -> None:
+    from agent_lg.mcp.adapter import format_tool_result
+
+    result = _make_result([
+        {"type": "text", "text": "before"},
+        {"type": "image", "data": "b64...", "mimeType": "image/png"},
+        {"type": "text", "text": "after"},
+    ])
+    text, _ = format_tool_result(result)
+    assert "before" in text
+    assert "after" in text
+    assert "[unsupported content type: image]" in text
+
+
+def test_format_is_error_true_propagates() -> None:
+    from agent_lg.mcp.adapter import format_tool_result
+
+    result = _make_result([{"type": "text", "text": "boom"}], is_error=True)
+    text, is_err = format_tool_result(result)
+    assert text == "boom"
+    assert is_err is True
+
+
+def test_format_empty_content_returns_empty_string() -> None:
+    from agent_lg.mcp.adapter import format_tool_result
+
+    result = _make_result([])
+    text, is_err = format_tool_result(result)
+    assert text == ""
+    assert is_err is False

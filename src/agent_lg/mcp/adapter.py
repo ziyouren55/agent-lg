@@ -44,3 +44,28 @@ def mcp_tool_to_base_tool(
         description=mcp_tool.description or "",
         args_schema=mcp_tool.inputSchema,  # JSON Schema dict; StructuredTool 支持
     )
+
+
+def format_tool_result(result) -> tuple[str, bool]:  # type: ignore[no-untyped-def]
+    """把 CallToolResult 翻译成 (text, is_error) 元组。
+
+    参数不加 CallToolResult 类型注解是为了避免 import 时依赖 SDK 内部
+    模块结构;调用方是 McpClient,该处保证类型正确。
+
+    - 遍历 result.content:type=="text" 的 item 取其 .text
+    - 其他类型 → "[unsupported content type: {type}]"
+    - 多个 item 用 \n 连接
+    - 空 content → ""
+    - is_error 直接透传 result.isError
+    """
+    parts: list[str] = []
+    for item in result.content:
+        # SDK 的 content item 是 pydantic 模型,type 字段用 .type 属性访问
+        kind = getattr(item, "type", None)
+        if kind == "text":
+            parts.append(getattr(item, "text", ""))
+        else:
+            parts.append(f"[unsupported content type: {kind}]")
+    text = "\n".join(parts)
+    is_error = bool(getattr(result, "isError", False))
+    return text, is_error
