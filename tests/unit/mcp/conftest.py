@@ -36,3 +36,72 @@ def make_mcp_tool():
         )
 
     return _make
+
+
+class FakeSession:
+    """假的 mcp.ClientSession,用来测 McpClient 生命周期。
+
+    支持:
+    - initialize()
+    - list_tools() 返回预设 tool 列表
+    - call_tool(name, args) 返回预设 CallToolResult (Task 11 用)
+    - async context manager 协议
+    - 记录调用顺序供测试断言
+    """
+
+    def __init__(self, tools=None, tool_result=None):
+        self._tools = tools or []
+        self._tool_result = tool_result
+        self.initialized = False
+        self.calls: list[tuple[str, dict]] = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def initialize(self):
+        self.initialized = True
+
+    async def list_tools(self):
+        from types import SimpleNamespace
+        return SimpleNamespace(tools=list(self._tools))
+
+    async def call_tool(self, name, args):
+        self.calls.append((name, dict(args)))
+        return self._tool_result
+
+
+class FakeTransportCM:
+    """假的 transport async context manager,返回 (read, write) tuple。"""
+
+    def __init__(self):
+        self.entered = False
+        self.exited = False
+
+    async def __aenter__(self):
+        self.entered = True
+        return ("read", "write")
+
+    async def __aexit__(self, *exc):
+        self.exited = True
+        return False
+
+
+@pytest.fixture
+def fake_session_factory():
+    """返回一个 factory + 一个 list 用于 test 拿到 factory 造过的 session。"""
+    created: list[FakeSession] = []
+
+    def _factory(session_arg=None, *args, **kwargs):
+        # 我们的 McpClient 会传给 session_factory 什么参数由 Task 10 决定;
+        # 这里接受任意签名,固定返回预设 session。
+        # session_arg 可能是 (read, write) 或 read;都不用。
+        session = kwargs.pop("_preset_session", None)
+        if session is None:
+            session = FakeSession()
+        created.append(session)
+        return session
+
+    return _factory, created
