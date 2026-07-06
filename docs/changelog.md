@@ -10,6 +10,7 @@
 转成 OpenAI function-calling JSON schema，作为 `tools_schema_text` 参数单向透传给
 `should_compact` / `pick_split_point` / `compact_transcript` / `context_status`。
 实测 7 个工具场景下估算差值 ~2300 tokens 已消除。
+e2e drift: real=3922 estimate=1998 rel_err=49.1% (calibration=1.0) — 注：estimate 不含 system prompt，gap 主因是 system prompt ~1113 tokens 未纳入；如需减小偏差可把 system prompt 计入估算或按实测调整 calibration。
 
 原 1.4 隐含地补偿了 tools schema 缺失；补齐后 1.4 会导致高估，因此改为中性默认 1.0。
 用户升级后建议按自身语料重新校准 —— `/context` 命令可观察 tokenizer 估算 vs
