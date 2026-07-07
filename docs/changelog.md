@@ -1,5 +1,54 @@
 # 变更记录
 
+## 2026-07-07 —— Plan C (MCP 集成收尾：e2e 测试 + 文档 + Minor 清扫)
+
+Spec: `mydocs/specs/2026-07-06-mcp-integration-design.md` §8 Step 12-13
+Plan: `docs/superpowers/plans/2026-07-06-mcp-integration-plan-C.md`
+分支: `feat/mcp-integration` (Plan A + B + C 合计 ~36 commits，准备合 main)
+
+**新增**:
+- `tests/integration/mcp/test_filesystem_e2e.py` (Task 1) — 起真
+  `npx -y @modelcontextprotocol/server-filesystem` 子进程走真 mcp SDK,
+  覆盖 5 个测试:
+  * connect + list_tools + Roots handler 装配
+  * call read_file 真调 SDK
+  * cancel in-flight tool call (session 保留)
+  * disconnect 干净退出 (anyio task-affinity 回归防护)
+  * McpManager start-before-assemble 顺序契约 (Plan B Task 9 修的坑)
+- `mydocs/manual-tests/mcp-e2e.md` (Task 3, 本地不追踪) — Plan B 手测 10 条
+  形式化, 未来手测有清单
+- README MCP 段 (Task 3) — 新人可复制粘贴的 .agent-lg/mcp.json 示例 + 3 层
+  配置说明 + `/mcp` slash 命令表 + CLI flag 表
+
+**门控**:
+- e2e 测试用 `skipif(shutil.which("npx") is None)` 单层门控, 无 npx 静默跳过
+- 每测 90s asyncio.wait_for 兜底 (含 npx 首次拉包上限)
+- CI 有 Node.js 环境即自动跑; 本地 `uv run pytest tests/integration/mcp -v`
+
+**Minor 清扫** (Task 2, 1 commit, 13 items):
+- `mcp/client.py`: `_build_roots_callback` 显式类型 `Callable[[object], Awaitable[object]] | None`,
+  去掉 `# type: ignore[return]`; `_cb` 参数/返回从 `Any` 改 `object`
+- `tools/mcp_source.py`: 删已过期的 `try/except ImportError` fallback (McpManager
+  已在 `agent_lg.mcp.__all__`)
+- `cli/banner.py`: 删 `_print_sequential` 里的 dead `triggered` 状态跟踪
+- `cli/repl.py:43` / `cli/oneshot.py:15` / `tools/assembly.py:19`: submodule import
+  `from agent_lg.mcp.manager import McpManager` → `from agent_lg.mcp import McpManager`
+- `tests/unit/mcp/test_client.py`: `if cb is not None:` → `assert cb is not None`
+  (mcp>=1.0 是硬依赖, 松守卫让 SDK 若坏了退化 vacuous pass 是漏洞)
+- `tests/unit/tools/test_assembly.py`: `original_wrap_tool` → `original_wrap_tools`
+  (名字对齐语义)
+- Task 1 review 补 5 items (根因分析 / 类型完整性 / 错误处理 / 文档精确 / 边界覆盖)
+
+**验证**:
+- 全项目 `uv run pytest -q`: 946 passed / 6 skipped
+- 有 npx 环境: `uv run pytest tests/integration/mcp -v`: 5 passed (~2-4 min)
+- 无 npx: `5 skipped [100%]`
+- 手测 10 条对照 `mydocs/manual-tests/mcp-e2e.md` 走过
+
+**分支合并准备**: Plan A + B + C 收口, feat/mcp-integration 可合 main。
+
+---
+
 ## 2026-07-07
 
 ### 修 compact 触发链路两个 bug（`fix/last-input-tokens-cross-turn` 分支，2 commits）

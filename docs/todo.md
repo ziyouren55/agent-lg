@@ -2,43 +2,29 @@
 
 > 进行中的任务。完成的条目移到 `changelog.md`。
 
-## 当前 —— MCP 集成（Plan A + B 已完，C 待做）
+## 上一 phase —— MCP 集成（Plan A + B + C 已完，准备合 main）
 
 Spec：`mydocs/specs/2026-07-06-mcp-integration-design.md`（31 条决策收口）
-Plan A：`docs/superpowers/plans/2026-07-06-mcp-integration-plan-A.md`（已交付，14 commits）
-Plan B：`docs/superpowers/plans/2026-07-06-mcp-integration-plan-B.md`（已交付，17 commits）
-分支 `feat/mcp-integration`，共 31 commits，未合并 —— 等 Plan C 一起合。
+Plan A：`docs/superpowers/plans/2026-07-06-mcp-integration-plan-A.md`（14 commits）
+Plan B：`docs/superpowers/plans/2026-07-06-mcp-integration-plan-B.md`（17 commits）
+Plan C：`docs/superpowers/plans/2026-07-06-mcp-integration-plan-C.md`（~5 commits）
+分支 `feat/mcp-integration`，合计 ~36 commits，Plan C 完工后一次性合入 main。
 
-**Plan A + B 已完（2026-07-07 changelog）**：`src/agent_lg/mcp/` 子系统 + `McpManager`
-+ `tools/mcp_source.py` + CLI 集成（`--no-mcp` / `--mcp-config` / `--mcp-debug` /
-banner / `/mcp` slash）+ Renderer MCP 摘要 + Settings 3 字段。端到端手测在真
-filesystem MCP server 上全绿。约 100+ MCP 相关单元测试，全项目 941 passed。
+**Plan A + B + C 已完（changelog 2026-07-07）**：`src/agent_lg/mcp/` 子系统 + `McpManager`
++ `tools/mcp_source.py` + CLI 集成 + Renderer MCP 摘要 + Settings 3 字段
++ 集成测试 (真 filesystem server 5 测) + README MCP 段 + 手测清单。约 100+ MCP 单测
++ 5 e2e 集成测。Plan A + B 遗留的 13 处 Minor findings 已由 Plan C Task 2 清干净。
 
-**下一步施工**：
+**未来 MCP 演进方向**（Backlog，不紧急）：
 
-- [ ] **Plan C —— 集成测试 & 文档**（对应 spec §8 Step 12-13，约 1 天）
-  - `tests/integration/mcp/test_filesystem_e2e.py` — 起真 `npx -y @modelcontextprotocol/server-filesystem`，`skipif(shutil.which("npx") is None)`；跑 connect → list_tools → call read_file → cancel → disconnect 完整链；同时 assemble → 图工厂 → run_turn 集成（覆盖 Plan B 手测发现的 anyio task-affinity 场景，防止 Plan B 未来回归）
-  - 手测清单 10 条形式化（spec §6.3）
-  - README 加 MCP 使用段（3 层配置文件 + `.agent-lg/mcp.json` 示例 + `${VAR}` env 展开 + `--no-mcp` 逃生舱 + `/mcp` slash 命令列表）
-
-**Plan A + B 遗留 Minor findings**（Plan C 或后续清理，非 blocker）：
-
-- `mcp/client.py:164` — `_build_roots_callback` 用 `# type: ignore[return]` 抑制器，应改为显式 `Callable[..., Awaitable[Any]] | None` 或类型别名
-- `mcp/client.py:187` — `_register_roots_handler` docstring 说"test-only" 但生产路径已完全替换,只是文档债
-- `mcp/client.py:487-494` — `test_client_connect_passes_list_roots_callback_...` 的 `if cb is not None:` 守卫让 SDK 若坏了退化成 vacuously pass；应改为 `assert cb is not None` 前置
-- `mcp/manager.py:_ClientFactory` Protocol 用 nominal `-> McpClient`，测试 factory 返 TrackingClient — 应用 TypeVar bound 或结构 Protocol
-- `mcp/manager.py::_default_client_factory` 不透传 `session_factory` / `transport_factory`，Task 3 reload 场景无法注入测试 fake（未撞到）
-- `cli/oneshot.py::_build_oneshot_app(settings, tools)` `settings` 未使用（前向兼容 slot）
-- `cli/banner.py:115` — `triggered` 列表用作 nonlocal 但 `triggered[0]` 从不读，dead code
-- `tests/unit/tools/test_assembly.py:188` — `original_wrap_tool` 变量实际持 `wrap_tools`，名字误导
-- Plan A 遗留的 Minor：`_USER_CONFIG_PATH` 从常量改函数（正确偏离，为 test monkeypatch）
-
-**Plan A + B 消化的原延期装配项**（√ 已完成，此处记录闭环）：
-
-- √ `reconnect_with_backoff` 装配到 `McpClient.connect`（Task 0，remote 走 backoff 3 次，stdio 单次）
-- √ Roots handler 注册（Task 0，生产路径经 SDK `list_roots_callback` 走 `ClientSession.__init__`）
-- √ `disconnect()` 后 status → `disabled`（Task 0，`connected → disabled` 只覆盖 connected，不覆 failed）
-- √ anyio task-affinity（Task 13 fix，manager 串行化 start/stop，牺牲并行度换正确性）
+- OAuth 完整支持（当前 static token via `env` 兜底）
+- Resources / Prompts capability（架构留位置，phase 2 补）
+- WebSocket transport（真出现 use case 再加）
+- `tools/list_changed` 通知（server 动态改 tool 不重启即生效）
+- 交互式 `agent-lg mcp add` CLI 子命令（用户反馈编辑 JSON 麻烦再做）
+- **anyio TaskGroup 并发化改造**（详见 `mydocs/problems/2026-07-07-mcp-anyio-task-affinity.md`）：
+  当前串行 start/stop 3 server ~3s；用户配 ≥5 server 感觉慢再改。触发条件明确后
+  走 spec → plan → subagent 流程，估 1.5-2 天。
 
 ## 上一 phase —— Phase 2B 准备：Subagent / Task 委派
 
