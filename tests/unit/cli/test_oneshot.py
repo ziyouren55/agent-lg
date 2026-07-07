@@ -18,12 +18,14 @@ from agent_lg.errors import ConfigError
 
 
 def _make_fake_settings() -> SimpleNamespace:
-    """只需满足 RuntimeRecursionConfig.from_settings 所需的字段。"""
+    """只需满足 RuntimeRecursionConfig.from_settings + Settings.mcp_enabled 所需的字段。"""
     return SimpleNamespace(
         react_soft_limit=50,
         react_extension_grants=3,
         react_extension_size=50,
         react_hard_ceiling=500,
+        mcp_enabled=False,  # 单元测试禁用 MCP,避免依赖外部进程
+        mcp_debug=False,
     )
 
 
@@ -73,13 +75,17 @@ async def test_oneshot_runs_to_completion(monkeypatch: pytest.MonkeyPatch) -> No
         events=[{"event": "on_chat_model_end", "data": {"output": None}}]
     )
 
-    async def _build_app() -> object:
+    async def _build_app(settings, tools) -> object:
         return sentinel_app
+
+    async def _fake_assemble_tools(settings, mcp_manager=None):
+        return [], []
 
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", _build_app)
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_renderer", lambda console, debug: fake_renderer)
     monkeypatch.setattr(oneshot_mod, "load_dotenv", lambda: None)
     monkeypatch.setattr(oneshot_mod, "get_settings", _make_fake_settings)
+    monkeypatch.setattr(oneshot_mod, "assemble_tools", _fake_assemble_tools)
     monkeypatch.setattr(oneshot_mod, "run_turn", fake_run_turn)
 
     await oneshot_mod.run_oneshot(Namespace(prompt="hello", debug=False))
@@ -95,12 +101,16 @@ async def test_oneshot_runs_to_completion(monkeypatch: pytest.MonkeyPatch) -> No
 async def test_oneshot_propagates_agent_error_from_app_build(monkeypatch: pytest.MonkeyPatch) -> None:
     """决策 #12：app 组装阶段抛 ConfigError 必须冒泡（env 缺 key 等）。"""
 
-    async def _boom() -> NoReturn:
+    async def _boom(settings, tools) -> NoReturn:
         raise ConfigError("missing LLM_API_KEY")
+
+    async def _fake_assemble_tools(settings, mcp_manager=None):
+        return [], []
 
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", _boom)
     monkeypatch.setattr(oneshot_mod, "load_dotenv", lambda: None)
     monkeypatch.setattr(oneshot_mod, "get_settings", _make_fake_settings)
+    monkeypatch.setattr(oneshot_mod, "assemble_tools", _fake_assemble_tools)
 
     with pytest.raises(ConfigError, match="missing LLM_API_KEY"):
         await oneshot_mod.run_oneshot(Namespace(prompt="hello", debug=False))
@@ -115,16 +125,21 @@ async def test_oneshot_propagates_error_from_run_turn(monkeypatch: pytest.Monkey
     fake_renderer = _FakeRenderer()
     fake_run_turn, _ = _make_fake_run_turn(raise_exc=ConfigError("LLM rejected"))
 
-    async def _build_app() -> object:
+    async def _build_app(settings, tools) -> object:
         return sentinel_app
+
+    async def _fake_assemble_tools(settings, mcp_manager=None):
+        return [], []
 
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", _build_app)
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_renderer", lambda console, debug: fake_renderer)
     monkeypatch.setattr(oneshot_mod, "load_dotenv", lambda: None)
     monkeypatch.setattr(oneshot_mod, "get_settings", _make_fake_settings)
+    monkeypatch.setattr(oneshot_mod, "assemble_tools", _fake_assemble_tools)
     monkeypatch.setattr(oneshot_mod, "run_turn", fake_run_turn)
 
     with pytest.raises(ConfigError, match="LLM rejected"):
         await oneshot_mod.run_oneshot(Namespace(prompt="hello", debug=False))
 
     assert fake_renderer.finalize_calls == 1
+

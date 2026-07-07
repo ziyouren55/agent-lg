@@ -6,11 +6,13 @@ import argparse
 import logging
 
 from dotenv import load_dotenv
+from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 from rich.console import Console
 
 from agent_lg.cli.render import PanelRenderer, Renderer
-from agent_lg.config.settings import get_settings
+from agent_lg.config.settings import Settings, get_settings
+from agent_lg.mcp.manager import McpManager
 from agent_lg.runtime import run_turn
 from agent_lg.runtime.recursion import RuntimeRecursionConfig
 from agent_lg.graphs import build_react_graph
@@ -20,11 +22,14 @@ from agent_lg.tools.assembly import assemble_tools
 _logger = logging.getLogger(__name__)
 
 
-async def _build_oneshot_app() -> CompiledStateGraph:
-    """组装单次模式的 graph。不传 checkpointer：无状态一次性。"""
-    settings = get_settings()
-    tools, registry = await assemble_tools(settings)
-    _logger.info("loaded %d tools from %d sources", len(tools), len(registry))
+async def _build_oneshot_app(
+    settings: Settings,
+    tools: list[BaseTool],
+) -> CompiledStateGraph:
+    """组装单次模式的 graph。不传 checkpointer：无状态一次性。
+
+    tools 由 run_oneshot 顶层装配并传入,避免二次装配。
+    """
     return build_react_graph(
         llm=create_chat_model(),
         tools=tools,
@@ -40,14 +45,38 @@ async def run_oneshot(args: argparse.Namespace) -> None:
 
     不 catch 任何异常：脚本化使用 (`agent-lg "..." || echo failed`) 要求
     退出码反映实际成功/失败，吃掉异常会破坏这个契约。
+
+    Plan B: 顶层构造 McpManager(除非 --no-mcp / MCP_ENABLED=false),
+    start 在 try 块内,stop 在 finally 兜底。
     """
     load_dotenv()
     console = Console()
     settings = get_settings()
-    app = await _build_oneshot_app()
+
+    # Plan B: CLI flag 覆盖 Settings(仅本 session 生效,不写回 .env)
+    if getattr(args, "mcp_debug", False):
+        settings.mcp_debug = True
+
+    # 构造 McpManager(除非 --no-mcp 或 MCP_ENABLED=false)
+    mcp_disabled = getattr(args, "no_mcp", False) or not settings.mcp_enabled
+    mcp_manager: McpManager | None = None
+    if not mcp_disabled:
+        cli_path = getattr(args, "mcp_config", None)
+        mcp_manager = McpManager(settings=settings, cli_config_path=cli_path)
+
+    # 工具装配集中在顶层做一次(含 MCP tools)
+    tools, registry = await assemble_tools(settings, mcp_manager=mcp_manager)
+    _logger.info("loaded %d tools from %d sources", len(tools), len(registry))
+
+    app = await _build_oneshot_app(settings, tools)
     renderer = _build_oneshot_renderer(console, debug=args.debug)
     cfg = RuntimeRecursionConfig.from_settings(settings)
     try:
+        if mcp_manager is not None:
+            await mcp_manager.start()
         await renderer.render(run_turn(app, args.prompt, recursion_config=cfg))
     finally:
         await renderer.finalize()
+        if mcp_manager is not None:
+            await mcp_manager.stop()
+

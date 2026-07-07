@@ -40,6 +40,7 @@ from agent_lg.llm import create_chat_model
 from agent_lg.llm.client import DefaultLLMClient
 from agent_lg.llm.factory import resolve_client_protocol
 from agent_lg.runtime import CancellationToken, run_turn
+from agent_lg.mcp.manager import McpManager
 from agent_lg.tools.assembly import assemble_tools
 from agent_lg.compaction import compact_transcript
 from agent_lg.compaction.estimate import build_tools_schema_text, estimate_tokens
@@ -65,7 +66,9 @@ class Repl:
         settings: Settings | None = None,
         tools: list[BaseTool] | None = None,
         system_prompt: str | None = None,
+        mcp_manager: McpManager | None = None,
     ) -> None:
+        self._mcp_manager = mcp_manager
         self.app = app
         self.console = console
         self.renderer_factory = renderer_factory
@@ -194,6 +197,10 @@ class Repl:
             _logger.exception("刷新 context_status 失败 (toolbar 用旧值)")
 
     async def run(self) -> None:
+        # Plan B: MCP 生命周期 —— manager 由 caller(run_repl)构造并 stop 兜底,
+        # 我们在 run() 开头 start。banner 打印在 Task 10 补。
+        if self._mcp_manager is not None:
+            await self._mcp_manager.start()
         self._print_banner()
         try:
             while True:
@@ -445,8 +452,20 @@ async def run_repl(args: argparse.Namespace) -> None:
     from agent_lg.runtime.checkpoint import make_repl_serde
 
     settings = get_settings()
+
+    # Plan B: CLI flag 覆盖 Settings(仅本 session 生效,不写回 .env)
+    if getattr(args, "mcp_debug", False):
+        settings.mcp_debug = True
+
+    # 构造 McpManager(除非 --no-mcp 或 MCP_ENABLED=false)
+    mcp_disabled = getattr(args, "no_mcp", False) or not settings.mcp_enabled
+    mcp_manager: McpManager | None = None
+    if not mcp_disabled:
+        cli_path = getattr(args, "mcp_config", None)
+        mcp_manager = McpManager(settings=settings, cli_config_path=cli_path)
+
     llm = create_chat_model()
-    tools, registry = await assemble_tools(settings)
+    tools, registry = await assemble_tools(settings, mcp_manager=mcp_manager)
     console.print(
         f"[dim]loaded {len(tools)} tools from {len(registry)} sources[/dim]"
     )
@@ -496,14 +515,19 @@ async def run_repl(args: argparse.Namespace) -> None:
         has_current_turn=has_current_turn,
         bottom_toolbar=bottom_toolbar,
     )
-    repl = Repl(
-        app=app,
-        console=console,
-        renderer_factory=default_renderer_factory(console, debug=args.debug),
-        source=source,
-        llm=llm,
-        settings=settings,
-        tools=tools,
-    )
-    repl_holder["repl"] = repl
-    await repl.run()
+    try:
+        repl = Repl(
+            app=app,
+            console=console,
+            renderer_factory=default_renderer_factory(console, debug=args.debug),
+            source=source,
+            llm=llm,
+            settings=settings,
+            tools=tools,
+            mcp_manager=mcp_manager,
+        )
+        repl_holder["repl"] = repl
+        await repl.run()
+    finally:
+        if mcp_manager is not None:
+            await mcp_manager.stop()
