@@ -37,7 +37,6 @@ async def test_client_initial_state_is_connecting() -> None:
 
 
 async def test_client_connect_success(make_mcp_tool, fake_session_factory) -> None:
-    _factory, created = fake_session_factory
     from tests.unit.mcp.conftest import FakeSession, FakeTransportCM
 
     mcp_tool = make_mcp_tool(name="read_file")
@@ -114,3 +113,42 @@ async def test_client_disconnect_without_connect_is_noop() -> None:
     cfg = StdioServerConfig(command="npx")
     client = McpClient(name="fs", config=cfg, timeout_default=60)
     await client.disconnect()  # 应无异常
+
+
+async def test_client_reconnect_closes_previous_stack(make_mcp_tool) -> None:
+    """Calling connect() twice should aclose the previous stack before opening a new one."""
+    from tests.unit.mcp.conftest import FakeSession, FakeTransportCM
+
+    cm1 = FakeTransportCM()
+    session1 = FakeSession(tools=[make_mcp_tool()])
+    cm2 = FakeTransportCM()
+    session2 = FakeSession(tools=[make_mcp_tool(name="v2")])
+
+    cfg = StdioServerConfig(command="npx")
+
+    # Return different transport / session per connect() call
+    call_count = {"n": 0}
+    def transport_fac(_c):
+        call_count["n"] += 1
+        return cm1 if call_count["n"] == 1 else cm2
+    session_call = {"n": 0}
+    def session_fac(*a, **kw):
+        session_call["n"] += 1
+        return session1 if session_call["n"] == 1 else session2
+
+    client = McpClient(
+        name="fs",
+        config=cfg,
+        timeout_default=60,
+        transport_factory=transport_fac,
+        session_factory=session_fac,
+    )
+    await client.connect()
+    assert cm1.entered and not cm1.exited
+
+    # Second connect should aclose cm1 before entering cm2
+    await client.connect()
+    assert cm1.exited, "first transport CM should have been aclose'd on reconnect"
+    assert cm2.entered and not cm2.exited
+
+    await client.disconnect()

@@ -99,6 +99,11 @@ class McpClient:
         任何异常 → 记 failed + error,不 raise(caller 是 Manager,
         它遍历所有 client 时不该被单个失败打断)。
         """
+        if self._stack is not None:
+            # Reconnect path — drain the previous stack before starting a new one.
+            # disconnect() is idempotent so this is safe if the client was never connected.
+            await self.disconnect()
+
         stack = AsyncExitStack()
         try:
             transport_cm = self._transport_factory(self._config)
