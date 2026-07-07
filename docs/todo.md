@@ -42,7 +42,9 @@ Plan C：`docs/superpowers/plans/2026-07-06-mcp-integration-plan-C.md`（~5 comm
 
 ## Backlog（不紧急，出现具体需求再做）
 
-- ~~**sigint guard 统一到 cancel_event**~~ **(2026-07-07 已完成)** —— 详见 changelog `2026-07-07 SIGINT 单入口重写` 与 spec `2026-07-07-sigint-guard-cancel-event-design.md`。SIGINT handler 去分支、`read_line` 双等、`asyncio.shield` 补丁拆除;方案三验收 e2e `test_double_sigint_shutdown_no_anyio_scope_error` 在 `--run-e2e` 下守着。
+- **~~sigint guard 统一到 cancel_event~~**（2026-07-07 方案三部分兑现,2026-07-08 手测推翻 shield 拆除部分）—— 方案三想让 SIGINT 走单入口 `cancel_event` 并拆除 shield。**结果**：signal 路径的单入口部分做到了(handler 去分支);但 shield 拆除**回滚**（`fix/sigint-pt-keybinding` 分支恢复）—— 手测发现根因不在 SIGINT signal path 污染,而在 MCP stdio_client 的 anyio TaskGroup shutdown 阶段自身的 scope cancel 传播,`/exit` 也撞。方式 E（pt key binding override）让空闲期 Ctrl+C 走 pt native cancellation,取代方案三里 signal → event 那条无效路径。详见 changelog 2026-07-08 段 与 `mydocs/problems/2026-07-08-pt-raw-mode-swallows-sigint.md`。**残留 2 条 anyio shutdown warning 合并到下一条 backlog 处理**。
+
+- **anyio TaskGroup 并发化改造(合并 shutdown warning 治理)**：现状串行 start/stop 3 server ~3s;用户配 ≥5 server 感觉慢再改。**新增触发点(2026-07-08)**：shutdown 时每个 MCP client 独立 task 用 shield 隔离能天然消除方案三部分回滚后残留的 2 条 anyio "different task cancel scope" warning。触发条件明确后走 spec → plan → subagent 流程,估 1.5-2 天。详见 `mydocs/problems/2026-07-07-mcp-anyio-task-affinity.md`。
 
 - **wire overhead 显式建模**：2026-07-06 补齐 tool schema + system prompt 后 e2e 观测到剩余 ~800 tokens 偏差，来自 Anthropic wire 包装（tool 定义 provider-specific 编码、message envelope、metadata）。这是固定 overhead 不随对话放大，未纳入 calibration（乘法系数会在长对话下过头）。如未来引入 subagent（不同 tools 白名单、每 worker 一份 system prompt）导致 wire overhead 显著且波动 —— 考虑给 estimate 加 `wire_overhead_tokens: int = 0` 加法项，e2e 阈值可从 25% 收紧到 10% 以内。**(2026-07-07 更新)** 原文提到的"tools_schema_text 在 pick_split_point 内部还透传是 Task 1 遗留"已在 `424797e` 清掉；剩余 backlog 只剩 wire_overhead 显式加法项一件事。
 

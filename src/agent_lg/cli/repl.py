@@ -553,8 +553,18 @@ async def run_repl(args: argparse.Namespace) -> None:
         await repl.run()
     finally:
         if mcp_manager is not None:
-            # 方案三(2026-07-07)后:SIGINT 不再让 asyncio event loop cancel
-            # main task。await mcp_manager.stop() 与 anyio scope 处于同一 task,
-            # scope 关闭契约干净。历史 shield 补丁与 try/except CancelledError
-            # 已拆除(见 commit b77371f 的历史注释)。
-            await mcp_manager.stop()
+            # 2026-07-08 手测发现:方案三 shield 拆除是错的。即使不走 SIGINT
+            # 路径(比如 /exit),`await mcp_manager.stop()` 仍会撞
+            # `Attempted to exit a cancel scope that isn't the current tasks's
+            # current cancel scope` —— 根因是 MCP stdio_client 里 anyio
+            # TaskGroup 与 subprocess 生命周期在 shutdown 阶段自身的 scope
+            # cancel 传播,与 SIGINT 无关。方案三 e2e 4 条全绿是因为 e2e 用
+            # 空 _NoOpApp driver 不启 MCP,盲点。
+            #
+            # 恢复 shield 补丁(commit b77371f 时代):shield 内部起独立 task
+            # 跑 stop(),anyio scope 关闭时与外层 cancel 传播隔离。CancelledError
+            # 是正常路径的终态,吞掉。
+            try:
+                await asyncio.shield(mcp_manager.stop())
+            except asyncio.CancelledError:
+                pass

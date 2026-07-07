@@ -1,17 +1,21 @@
 """StdinInputSource: prompt_toolkit + SIGINT guard 的 CLI 实现。
 
-方案三(2026-07-07)后:
-- SIGINT handler 去分支,一律 `cancel_event.set()` —— 不再调
-  `signal.default_int_handler`(后者会让 Python 3.11+ 的 asyncio event
-  loop 给 main task 打 cancel 标记,污染 anyio scope 契约)。
-- `read_line` 内部 `asyncio.wait([prompt_task, cancel_task], FIRST_COMPLETED)`
-  双等;cancel_event 先到 → `self._session.app.exit()` 让 pt 干净还原
-  raw mode → `raise KeyboardInterrupt` 翻译到与旧契约一致的上层入口。
+方式 E(2026-07-08)后:
+- pt raw mode 下 Ctrl+C 是 stdin 字节 \\x03,被 pt key binding 捕获 ——
+  **不产生 SIGINT signal**。空闲期通过 override pt 默认的 @handle("c-c")
+  binding 走 pt native cancellation:
+    pt 默认: event.app.exit(exception=KeyboardInterrupt())  ← 抛 KI
+    我们:    cancel_event.set() + event.app.exit()  ← 干净返回 None
+  prompt_async 返回 None → read_line 翻译 KeyboardInterrupt。
+- 任务期(pt 已退出,raw mode 关闭)Ctrl+C 走真 SIGINT signal,
+  由 _install_sigint_guard_unix 装的 handler 处理,REPL 主循环消费 event。
+- 两路都 set 同一个 cancel_event:逻辑单入口,物理分两路。
 
 关联文档:
 - 前身设计 `mydocs/specs/2026-05-28-sigint-guard-design.md` 三件套完全保留
   (`signal.signal` + `signal.set_wakeup_fd` + `loop.add_reader`)
 - 方案三设计 `mydocs/specs/2026-07-07-sigint-guard-cancel-event-design.md`
+- 根因笔记 `mydocs/problems/2026-07-08-pt-raw-mode-swallows-sigint.md`
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ import types
 from collections.abc import Callable
 
 from prompt_toolkit import PromptSession
+from prompt_toolkit.key_binding import KeyBindings
 
 
 class StdinInputSource:
@@ -41,76 +46,82 @@ class StdinInputSource:
         # bottom_toolbar 是 prompt_toolkit 的同步 callable, 每次 redraw 调一次,
         # 返回 str / FormattedText / list[(style, text)]; None 时 pt 不渲染底栏.
         # 取值要 SYNC: 不能 await —— 调用方需在 turn 结束时把数据塞进闭包能读的位置.
-        self._session: PromptSession[str] = PromptSession(bottom_toolbar=bottom_toolbar)
         self._cancel_event = asyncio.Event()
+
+        # 方式 E(2026-07-08 手测修正)后:
+        # pt 的 raw mode 下 Ctrl+C 是 stdin 字节 \x03,被 pt key binding 捕获 ——
+        # **不产生 SIGINT signal**。我们装的 signal.signal handler 只在任务期
+        # (pt 已退出、raw mode 关闭)才被调。空闲期 Ctrl+C 通过 override pt
+        # 默认的 @handle("c-c") binding 走 pt native cancellation:
+        #   pt 默认: event.app.exit(exception=KeyboardInterrupt())  ← 抛 KI
+        #   我们:    cancel_event.set() + event.app.exit()  ← 干净返回 None
+        kb = KeyBindings()
+
+        @kb.add("c-c")
+        def _handle_ctrl_c(event: object) -> None:
+            # 空闲期 Ctrl+C:set cancel_event + 让 pt 干净退出(无 exception)。
+            # read_line 观察到 prompt_async 返回 None 后翻译 KeyboardInterrupt。
+            #
+            # 防重入:双击 Ctrl+C 时,pt 第一次 app.exit() 后 shutdown 是异步的
+            # (多个 tick),第二次 Ctrl+C 会再次触发本 binding。若对已在 exit
+            # 中的 app 再调 app.exit(),会做一次 cancel scope pop —— 但那个
+            # scope 已被第一次 exit pop 过 → anyio "Attempted to exit a cancel
+            # scope that isn't the current tasks's current cancel scope"。
+            # 用 cancel_event.is_set() 做幂等哨:第一次未 set,走完整路径;
+            # 第二次已 set,只 set(no-op)不再调 app.exit()。
+            if self._cancel_event.is_set():
+                return
+            self._cancel_event.set()
+            event.app.exit()  # type: ignore[attr-defined]
+
+        self._session: PromptSession[str] = PromptSession(
+            bottom_toolbar=bottom_toolbar,
+            key_bindings=kb,
+        )
         self._reinstall, self._cleanup = _install_sigint_guard(
             loop=loop,
             cancel_event=self._cancel_event,
+            get_pt_app_exit=self._try_exit_pt_app,
         )
 
     async def read_line(self) -> str:
-        """读一行用户输入,双等 prompt vs cancel_event。
+        """读一行用户输入。
 
-        cancel_event 先到 → self._session.app.exit() 干净还原 pt 的终端 raw
-        mode → raise KeyboardInterrupt(与旧契约一致,上层 REPL 主循环仍走
-        `except KeyboardInterrupt` 分支)。
+        方式 E(2026-07-08)后:空闲期 Ctrl+C 由 pt 自定义 key binding 处理 ——
+        binding 内 set cancel_event + app.exit() 干净退出(不带 exception),
+        prompt_async 返回 None。本方法看到 None 后 clear event + 翻译 KI。
 
-        谁消费谁 clear:cancel_event 在本方法内 clear,避免下一轮 read_line
-        误吃残留。
+        任务期 Ctrl+C(pt 已退出、raw mode 关闭)走真 SIGINT signal,
+        由 _install_sigint_guard_unix 装的 handler 处理,REPL 主循环消费 event。
 
         Raises:
             EOFError: prompt_async 遇 Ctrl+D。
-            KeyboardInterrupt: cancel_event 先到(SIGINT / 未来 Web 取消按钮)。
+            KeyboardInterrupt: 空闲期 Ctrl+C(via pt key binding)。
         """
-        prompt_task = asyncio.create_task(
-            self._session.prompt_async("> "),
-            name="stdin-prompt",
-        )
-        cancel_task = asyncio.create_task(
-            self._cancel_event.wait(),
-            name="stdin-cancel-waiter",
-        )
-        try:
-            done, _pending = await asyncio.wait(
-                [prompt_task, cancel_task],
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-        finally:
-            # 无论如何都要重装 sigint handler(prompt_toolkit pop 时会抹掉
-            # wakeup_fd 链)。放 finally 里保证异常路径也重装。
-            self._reinstall()
-
-        if cancel_task in done:
-            # cancel_event 先到 —— 空闲期 SIGINT / Web 取消按钮。
-            # 顺序:先 clear event(即使 app.exit 抛异常,event 也不残留)
-            #      → app.exit() 走 pt 公开退出入口 → prompt_task.cancel 兜底
-            #      → 翻译 KI 给上层。
+        line = await self._session.prompt_async("> ")
+        # prompt_toolkit pop 自己的 SIGINT handler 时不还原 wakeup_fd 链,
+        # 必须每次 prompt 退出后重装一遍(前身 spec 2026-05-28 遗产)。
+        self._reinstall()
+        if line is None:
+            # 空闲期 Ctrl+C — pt key binding 已 set cancel_event,pt 干净退出。
+            # 谁消费谁 clear:本方法作为空闲期的消费点,负责 clear。
             self._cancel_event.clear()
-            try:
-                self._session.app.exit()
-            except Exception:
-                # pt.app.exit 极端情况下(app 尚未 run)可能抛;吞掉,
-                # 下面 prompt_task.cancel 兜底。
-                pass
-            if not prompt_task.done():
-                prompt_task.cancel()
-            # 等 prompt_task 收尾;收尾里任何异常(含 CancelledError)一律吞 ——
-            # 我们只关心终端 raw mode 已还原。
-            try:
-                await prompt_task
-            except BaseException:
-                pass
             raise KeyboardInterrupt
+        return line
 
-        # prompt 正常完成(含 EOFError)—— cancel_task 挂着,取消它。
-        cancel_task.cancel()
+    def _try_exit_pt_app(self) -> None:
+        """真 SIGINT signal 到达时,若 pt app 正在运行则干净退出。
+
+        由信号 handler 经 loop.call_soon_threadsafe 调用(线程安全)。
+        任务期 pt 已不在运行,app.exit() 会抛异常 → 静默吞掉,不影响信号路径。
+        空闲期 pt 正在等待 read_line → app.exit() 使 prompt_async 返回 None →
+        read_line 翻译为 KeyboardInterrupt(与 pt key binding 路径相同的出口)。
+        """
         try:
-            await cancel_task
-        except asyncio.CancelledError:
+            self._session.app.exit()
+        except Exception:
+            # pt.app.exit() 在 app 未运行时可能抛;任务期正常情况,静默忽略。
             pass
-        # prompt_task.result() 会重抛 EOFError(如果是 EOF)或返回字符串。
-        # EOFError 自然冒到 REPL 主循环的 except EOFError 分支。
-        return prompt_task.result()
 
     @property
     def cancel_event(self) -> asyncio.Event:
@@ -128,24 +139,33 @@ cleanup 在 close() 调。"""
 def _install_sigint_guard(
     loop: asyncio.AbstractEventLoop | None,
     cancel_event: asyncio.Event,
+    get_pt_app_exit: Callable[[], None] | None = None,
 ) -> SigintGuard:
     """装 SIGINT 哨兵。Windows stub / Unix 真实现分派。"""
     if sys.platform == "win32":
         return _install_sigint_guard_windows_stub()
     assert loop is not None, "unix path requires a running loop"
-    return _install_sigint_guard_unix(loop, cancel_event)
+    return _install_sigint_guard_unix(loop, cancel_event, get_pt_app_exit=get_pt_app_exit)
 
 
 def _install_sigint_guard_unix(
     loop: asyncio.AbstractEventLoop,
     cancel_event: asyncio.Event,
+    *,
+    get_pt_app_exit: Callable[[], None] | None = None,
 ) -> SigintGuard:
     """Unix 实现:signal.signal + set_wakeup_fd + loop.add_reader 三件套。
 
     方案三(2026-07-07)后:handler 去分支,一律 `cancel_event.set()`。
     谁在等 event 就是谁的事(任务期:REPL 主循环 asyncio.wait;空闲期:
-    read_line 双等)。**不再** 调 `signal.default_int_handler` —— 后者
+    pt key binding 路径)。**不再** 调 `signal.default_int_handler` —— 后者
     会让 Python 3.11+ asyncio 底层 cancel main task,污染 anyio scope 契约。
+
+    方式 E(2026-07-08)后:get_pt_app_exit 是 StdinInputSource._try_exit_pt_app
+    的引用。真 SIGINT signal 到达时(e.g. `os.kill(pid, SIGINT)` 或 shell 外杀),
+    handler 额外 call_soon_threadsafe(get_pt_app_exit) 让 prompt_async 也能被
+    打断 —— 与 pt key binding 路径(stdin \x03)出口对齐,空闲期两路都能干净
+    翻译为 KeyboardInterrupt。
     """
     rfd, wfd = os.pipe()
     os.set_blocking(rfd, False)
@@ -157,6 +177,10 @@ def _install_sigint_guard_unix(
         # 一律 set cancel_event。call_soon_threadsafe 保证跨线程 / 信号
         # 上下文安全(handler 在信号栈里跑,不能直接摸 loop)。
         loop.call_soon_threadsafe(cancel_event.set)
+        # 若有 pt app exit 回调(空闲期 prompt_async 还在跑),也一并调 —— 让
+        # prompt_async 从 await 里退出,read_line 看到 None 翻译 KI。
+        if get_pt_app_exit is not None:
+            loop.call_soon_threadsafe(get_pt_app_exit)
 
     def reinstall() -> None:
         signal.signal(signal.SIGINT, handler)
