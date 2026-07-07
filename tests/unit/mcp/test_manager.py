@@ -233,3 +233,143 @@ async def test_manager_progress_cb_receives_failed_event(monkeypatch, tmp_path):
     assert failed_event[1] == "bad"
     assert "error" in failed_event[2]
     assert failed_event[2]["error"]  # non-empty string
+
+
+# ---------- list_tools / list_servers ----------
+
+
+async def test_manager_list_tools_aggregates_from_connected(monkeypatch, tmp_path):
+    """list_tools() 聚合所有 client 的 tool 列表。"""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    import json
+    from langchain_core.tools import StructuredTool
+
+    def _mk_tool(name: str) -> StructuredTool:
+        async def _run(**kw):
+            return "ok"
+        return StructuredTool.from_function(
+            coroutine=_run, name=name, description="fake",
+            args_schema={"type": "object", "properties": {}},
+        )
+
+    class TrackingClientWithTools(TrackingClient):
+        def __init__(self, name, tool_names):
+            super().__init__(name)
+            self._tools = [_mk_tool(f"mcp__{name}__{tn}") for tn in tool_names]
+
+        def list_tools(self):
+            return list(self._tools) if self.connected else []
+
+    cfg_dir = tmp_path / ".agent-lg"
+    cfg_dir.mkdir()
+    (cfg_dir / "mcp.json").write_text(json.dumps({
+        "mcpServers": {
+            "a": {"type": "stdio", "command": "npx"},
+            "b": {"type": "stdio", "command": "npx"},
+        }
+    }), encoding="utf-8")
+
+    def _factory(name, config, timeout_default, **kw):
+        tools = ["read", "write"] if name == "a" else ["ping"]
+        return TrackingClientWithTools(name, tools)
+
+    manager = McpManager(
+        settings=_fake_settings(),
+        client_factory=_factory,
+    )
+    await manager.start()
+
+    all_tools = manager.list_tools()
+    names = sorted(t.name for t in all_tools)
+    assert names == [
+        "mcp__a__read", "mcp__a__write", "mcp__b__ping"
+    ]
+    await manager.stop()
+
+
+async def test_manager_list_tools_skips_failed(monkeypatch, tmp_path):
+    """failed server 的 tool 不应出现在 list_tools()。"""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    import json
+    from langchain_core.tools import StructuredTool
+
+    class ClientWithMaybeTools(TrackingClient):
+        def __init__(self, name, should_fail):
+            super().__init__(name, should_fail=should_fail)
+
+        def list_tools(self):
+            if not self.connected:
+                return []
+            async def _r(**kw): return "x"
+            return [StructuredTool.from_function(
+                coroutine=_r, name=f"mcp__{self.name}__t",
+                description="fake",
+                args_schema={"type": "object", "properties": {}},
+            )]
+
+    cfg_dir = tmp_path / ".agent-lg"
+    cfg_dir.mkdir()
+    (cfg_dir / "mcp.json").write_text(json.dumps({
+        "mcpServers": {
+            "ok": {"type": "stdio", "command": "npx"},
+            "bad": {"type": "stdio", "command": "npx"},
+        }
+    }), encoding="utf-8")
+
+    def _factory(name, config, timeout_default, **kw):
+        return ClientWithMaybeTools(name, should_fail=(name == "bad"))
+
+    manager = McpManager(settings=_fake_settings(), client_factory=_factory)
+    await manager.start()
+    names = sorted(t.name for t in manager.list_tools())
+    assert names == ["mcp__ok__t"]
+    await manager.stop()
+
+
+async def test_manager_list_servers_returns_snapshots(monkeypatch, tmp_path):
+    """list_servers() 返回每个 client 的 ServerStateSnapshot。"""
+    from datetime import datetime, timezone
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    import json
+    cfg_dir = tmp_path / ".agent-lg"
+    cfg_dir.mkdir()
+    (cfg_dir / "mcp.json").write_text(json.dumps({
+        "mcpServers": {
+            "srv": {"type": "stdio", "command": "npx"},
+        }
+    }), encoding="utf-8")
+
+    from agent_lg.mcp.types import (
+        McpServerStatus, ServerStateSnapshot, TransportKind,
+    )
+
+    class SnapshotClient(TrackingClient):
+        def list_tools(self):
+            return []
+
+        def status_snapshot(self) -> ServerStateSnapshot:
+            return ServerStateSnapshot(
+                name=self.name,
+                kind=TransportKind.stdio,
+                status=McpServerStatus.connected if self.connected else McpServerStatus.failed,
+                tool_count=0,
+                error=None,
+                started_at=datetime.now(tz=timezone.utc) if self.connected else None,
+            )
+
+    def _factory(name, config, timeout_default, **kw):
+        return SnapshotClient(name)
+
+    manager = McpManager(settings=_fake_settings(), client_factory=_factory)
+    await manager.start()
+
+    snapshots = manager.list_servers()
+    assert len(snapshots) == 1
+    assert snapshots[0].name == "srv"
+    assert snapshots[0].kind is TransportKind.stdio
+    assert snapshots[0].status is McpServerStatus.connected
+    await manager.stop()

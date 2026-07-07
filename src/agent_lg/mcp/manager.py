@@ -17,9 +17,12 @@ import logging
 from pathlib import Path
 from typing import Callable, Protocol
 
+from langchain_core.tools import BaseTool
+
 from agent_lg.config.settings import Settings
 from agent_lg.mcp.client import McpClient
 from agent_lg.mcp.config import McpServerConfig, load_mcp_config
+from agent_lg.mcp.types import ServerStateSnapshot
 
 _logger = logging.getLogger(__name__)
 
@@ -159,3 +162,24 @@ class McpManager:
         ]
         await asyncio.gather(*tasks, return_exceptions=True)
         self._clients.clear()
+
+    def list_tools(self) -> list[BaseTool]:
+        """所有 connected client 的 tool 聚合。
+
+        - failed / connecting / disabled 状态的 client 走 list_tools() 返 [],
+          所以自然被过滤(依赖 Plan A McpClient.list_tools 的"未连接返空"契约)。
+        - 顺序:按 self._clients 的插入顺序(等价于 configs 的迭代顺序)。
+        """
+        out: list[BaseTool] = []
+        for client in self._clients.values():
+            out.extend(client.list_tools())
+        return out
+
+    def list_servers(self) -> list[ServerStateSnapshot]:
+        """所有已建 client 的 status_snapshot。
+
+        - 只覆盖 self._clients 里的 client。运行时被 disable 的
+          (在 self._disabled 但没 client 实例的)不返回,因为它们没 client
+          实例 —— slash 命令要展示这些的话另外拼。
+        """
+        return [client.status_snapshot() for client in self._clients.values()]
