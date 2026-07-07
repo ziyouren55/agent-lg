@@ -373,3 +373,159 @@ async def test_manager_list_servers_returns_snapshots(monkeypatch, tmp_path):
     assert snapshots[0].kind is TransportKind.stdio
     assert snapshots[0].status is McpServerStatus.connected
     await manager.stop()
+
+
+# ---------- disable / enable / reload ----------
+
+
+async def test_manager_disable_disconnects_and_marks(monkeypatch, tmp_path):
+    """disable('a') 后:client 被 disconnect;_disabled 集合含 a;list_tools 少 a 的部分。"""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    import json
+    cfg_dir = tmp_path / ".agent-lg"
+    cfg_dir.mkdir()
+    (cfg_dir / "mcp.json").write_text(json.dumps({
+        "mcpServers": {
+            "a": {"type": "stdio", "command": "npx"},
+            "b": {"type": "stdio", "command": "npx"},
+        }
+    }), encoding="utf-8")
+
+    created: dict[str, TrackingClient] = {}
+
+    def _factory(name, config, timeout_default, **kw):
+        c = TrackingClient(name)
+        created[name] = c
+        return c
+
+    manager = McpManager(settings=_fake_settings(), client_factory=_factory)
+    await manager.start()
+    assert created["a"].connected
+
+    await manager.disable("a")
+    assert created["a"].disconnected
+    # 客户端字典里可能删除,也可能保留但标记 disabled 状态 —— 具体见实现;
+    # 但对外 list_tools() 一定不再包括 a 的
+    all_tools = manager.list_tools()
+    assert all(not t.name.startswith("mcp__a__") for t in all_tools)
+
+    await manager.stop()
+
+
+async def test_manager_disable_idempotent(monkeypatch, tmp_path):
+    """已经 disable 的再 disable 不抛。"""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    import json
+    cfg_dir = tmp_path / ".agent-lg"
+    cfg_dir.mkdir()
+    (cfg_dir / "mcp.json").write_text(json.dumps({
+        "mcpServers": {"a": {"type": "stdio", "command": "npx"}}
+    }), encoding="utf-8")
+
+    def _factory(name, config, timeout_default, **kw):
+        return TrackingClient(name)
+
+    manager = McpManager(settings=_fake_settings(), client_factory=_factory)
+    await manager.start()
+    await manager.disable("a")
+    await manager.disable("a")  # 第二次 no-op,不抛
+    await manager.stop()
+
+
+async def test_manager_enable_removes_from_disabled(monkeypatch, tmp_path):
+    """enable('a') 后 _disabled 不再含 a;但不自动重连(用户需显式 reload)。"""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    import json
+    cfg_dir = tmp_path / ".agent-lg"
+    cfg_dir.mkdir()
+    (cfg_dir / "mcp.json").write_text(json.dumps({
+        "mcpServers": {"a": {"type": "stdio", "command": "npx"}}
+    }), encoding="utf-8")
+
+    connect_count = 0
+
+    class CountingClient(TrackingClient):
+        async def connect(self):
+            nonlocal connect_count
+            connect_count += 1
+            await super().connect()
+
+    def _factory(name, config, timeout_default, **kw):
+        return CountingClient(name)
+
+    manager = McpManager(settings=_fake_settings(), client_factory=_factory)
+    await manager.start()
+    assert connect_count == 1
+
+    await manager.disable("a")
+    await manager.enable("a")
+    # enable 不主动 connect
+    assert connect_count == 1, "enable 不应触发新 connect"
+
+    await manager.stop()
+
+
+async def test_manager_reload_all_recycles(monkeypatch, tmp_path):
+    """reload(None) 应 stop + start,所有 client 重建。"""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    import json
+    cfg_dir = tmp_path / ".agent-lg"
+    cfg_dir.mkdir()
+    (cfg_dir / "mcp.json").write_text(json.dumps({
+        "mcpServers": {"a": {"type": "stdio", "command": "npx"}}
+    }), encoding="utf-8")
+
+    factory_calls: list[str] = []
+
+    def _factory(name, config, timeout_default, **kw):
+        factory_calls.append(name)
+        return TrackingClient(name)
+
+    manager = McpManager(settings=_fake_settings(), client_factory=_factory)
+    await manager.start()
+    assert factory_calls == ["a"]
+
+    await manager.reload()
+    # reload 应重新建 client
+    assert factory_calls == ["a", "a"], "reload 应重新走 factory"
+    await manager.stop()
+
+
+async def test_manager_reload_single_server(monkeypatch, tmp_path):
+    """reload('a') 只重启 a,不动 b。"""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    import json
+    cfg_dir = tmp_path / ".agent-lg"
+    cfg_dir.mkdir()
+    (cfg_dir / "mcp.json").write_text(json.dumps({
+        "mcpServers": {
+            "a": {"type": "stdio", "command": "npx"},
+            "b": {"type": "stdio", "command": "npx"},
+        }
+    }), encoding="utf-8")
+
+    factory_calls: list[str] = []
+
+    def _factory(name, config, timeout_default, **kw):
+        factory_calls.append(name)
+        return TrackingClient(name)
+
+    manager = McpManager(settings=_fake_settings(), client_factory=_factory)
+    await manager.start()
+    # start 建了 a + b
+    assert factory_calls == ["a", "b"] or factory_calls == ["b", "a"]
+
+    initial_a_calls = factory_calls.count("a")
+    initial_b_calls = factory_calls.count("b")
+
+    await manager.reload("a")
+    # a 被重建,b 不变
+    assert factory_calls.count("a") == initial_a_calls + 1
+    assert factory_calls.count("b") == initial_b_calls
+
+    await manager.stop()

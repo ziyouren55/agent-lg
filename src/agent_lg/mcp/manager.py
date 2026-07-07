@@ -183,3 +183,87 @@ class McpManager:
           实例 —— slash 命令要展示这些的话另外拼。
         """
         return [client.status_snapshot() for client in self._clients.values()]
+
+    # ---------- runtime control ----------
+
+    async def disable(self, name: str) -> None:
+        """本 session 临时禁用 server。
+
+        - 若 client 存在:disconnect + 从 _clients 移除
+        - 加进 _disabled 集合,下次 start/reload 时跳过
+        - 已 disabled 且无 client → no-op(幂等)
+        """
+        if name in self._disabled and name not in self._clients:
+            return  # 已经 disable 且没有 client 实例
+        client = self._clients.pop(name, None)
+        self._disabled.add(name)
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception as exc:
+                _logger.warning(
+                    "mcp manager: disable %r disconnect error: %s", name, exc,
+                )
+
+    async def enable(self, name: str) -> None:
+        """撤销 disable。不自动 connect —— 用户需显式 reload。
+
+        - 未 disabled → no-op(幂等)
+        """
+        self._disabled.discard(name)
+
+    async def reload(self, name: str | None = None) -> None:
+        """重启 server。
+
+        - name=None:全 stop + start(全部重建)
+        - name 指定:disconnect 该 client + 从配置重新建 + connect
+        - name 不存在于配置 → log warning + 无动作(不抛,避免 slash 命令难用)
+        """
+        if name is None:
+            await self.stop()
+            await self.start()
+            return
+
+        # 从配置重新加载(用户可能改了 .agent-lg/mcp.json)
+        configs = load_mcp_config(self._config_path)
+        if name not in configs:
+            _logger.warning(
+                "mcp manager: reload(%r) but not found in config", name,
+            )
+            return
+
+        cfg = configs[name]
+        if not cfg.enabled:
+            _logger.warning(
+                "mcp manager: reload(%r) but enabled=False in config", name,
+            )
+            return
+        if name in self._disabled:
+            _logger.warning(
+                "mcp manager: reload(%r) but runtime-disabled; call enable first",
+                name,
+            )
+            return
+
+        # 老 client 拆掉
+        old = self._clients.pop(name, None)
+        if old is not None:
+            try:
+                await old.disconnect()
+            except Exception as exc:
+                _logger.warning(
+                    "mcp manager: reload old client %r disconnect error: %s",
+                    name, exc,
+                )
+
+        # 新 client 建 + connect
+        new_client = self._client_factory(
+            name, cfg, self._settings.mcp_timeout_default_sec,
+        )
+        self._clients[name] = new_client
+        try:
+            await new_client.connect()
+        except Exception as exc:
+            _logger.warning(
+                "mcp manager: reload %r new connect error: %s", name, exc,
+            )
