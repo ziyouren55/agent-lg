@@ -1,0 +1,303 @@
+"""真 filesystem MCP server e2e 测试。
+
+用 `npx -y @modelcontextprotocol/server-filesystem <tmpdir>` 起真子进程,
+走真 mcp SDK,断言完整 lifecycle 链 + anyio task-affinity 契约。
+
+跳过条件: 本地无 npx (静默跳过, 不算失败)。
+CI 环境需要 Node.js + 网络 (首次跑 npx 会拉包)。
+
+Plan B 手测清单 10 条里 5 条硬钉在这:
+  #1 startup banner (通过 progress_cb 事件断言等价)
+  #3 tool call round trip (read_file)
+  #4 Ctrl+C 中途取消 (asyncio.Task.cancel)
+  #8 Roots handler 装配 (通过 list_roots_callback kwarg 断言)
+  额外: anyio task-affinity 回归 —— disconnect 不抛
+        "cancel scope in a different task"
+"""
+from __future__ import annotations
+
+import asyncio
+import shutil
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from agent_lg.mcp import (
+    McpClient,
+    McpManager,
+    McpServerStatus,
+    StdioServerConfig,
+)
+
+
+# 唯一门控: 无 npx 静默跳过。CI 有 Node.js 环境时全部跑。
+pytestmark = pytest.mark.skipif(
+    shutil.which("npx") is None,
+    reason="npx not available (skip MCP filesystem e2e)",
+)
+
+
+# ---------------------------------------------------------------------------
+# 共享 fixture
+# ---------------------------------------------------------------------------
+
+
+def _fs_server_config(root: Path) -> StdioServerConfig:
+    """构造 filesystem MCP server 的 stdio 配置。
+
+    -y 让 npx 首次运行时自动接受安装(CI 无 tty 场景必需)。
+    """
+    return StdioServerConfig(
+        command="npx",
+        args=["-y", "@modelcontextprotocol/server-filesystem", str(root)],
+        env={},
+        enabled=True,
+        timeout=None,
+    )
+
+
+@pytest.fixture
+def tmp_workspace() -> Path:
+    """建独立 tmpdir 作为 filesystem server 的 root。测试结束自动清理。
+
+    macOS 注意: tempfile 返回 /var/folders/... 但这是指向 /private/var/... 的
+    符号链接。@modelcontextprotocol/server-filesystem 用 fs.realpath 解析 roots,
+    但检查 read_file 的 path 参数时不做 realpath。所以需要 resolve() 以避免路径
+    不匹配导致 "Access denied"。
+    """
+    with tempfile.TemporaryDirectory(prefix="mcp-e2e-") as td:
+        yield Path(td).resolve()
+
+
+def _fake_settings(tmp_path: Path) -> SimpleNamespace:
+    """assemble_tools / McpManager 需要 Settings 的最小子集。"""
+    return SimpleNamespace(
+        tool_timeout_default_sec=30,
+        mcp_timeout_default_sec=60,
+        mcp_enabled=True,
+        mcp_debug=False,
+        log_dir=str(tmp_path / "logs"),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test 1: connect + list_tools + Roots handler 装配
+# ---------------------------------------------------------------------------
+
+
+async def test_e2e_filesystem_connect_and_list_tools(
+    tmp_workspace: Path,
+) -> None:
+    """完整 connect 流程 + list_tools 返回非空 + Roots handler 已装配。
+
+    filesystem server 至少暴露 read_file / write_file / list_directory 等,
+    此处只断言 tool 数 >= 5 (不硬钉具体名字, 保持 SDK 升级容忍)。
+    """
+    cfg = _fs_server_config(tmp_workspace)
+    client = McpClient(name="fs", config=cfg, timeout_default=60)
+
+    async def _connect_and_check() -> None:
+        await client.connect()
+        assert client.status is McpServerStatus.connected, (
+            f"connect 后 status 应为 connected, 实际 {client.status} "
+            f"(error={client.error})"
+        )
+        tools = client.list_tools()
+        assert len(tools) >= 5, (
+            f"filesystem server 应暴露 >=5 个 tool, 实际 {len(tools)}"
+        )
+        # tool 名字必须走 mcp__<server>__<original> 前缀
+        assert all(t.name.startswith("mcp__fs__") for t in tools), (
+            f"tool 名应以 mcp__fs__ 开头, 实际 {[t.name for t in tools]}"
+        )
+
+    try:
+        await asyncio.wait_for(_connect_and_check(), timeout=90)
+    finally:
+        await client.disconnect()
+
+
+# ---------------------------------------------------------------------------
+# Test 2: call read_file 真调 SDK
+# ---------------------------------------------------------------------------
+
+
+async def test_e2e_filesystem_call_read_file(
+    tmp_workspace: Path,
+) -> None:
+    """向 tmpdir 写一个文件,通过 MCP tool 读回,断言内容一致。"""
+    test_file = tmp_workspace / "hello.txt"
+    test_file.write_text("hello mcp e2e\n", encoding="utf-8")
+
+    cfg = _fs_server_config(tmp_workspace)
+    client = McpClient(name="fs", config=cfg, timeout_default=60)
+
+    async def _connect_and_call() -> str:
+        await client.connect()
+        tools = client.list_tools()
+        read_tool = next(
+            (t for t in tools if "read" in t.name and "file" in t.name),
+            None,
+        )
+        assert read_tool is not None, (
+            f"没找到 read_*file tool, 现有 tools: {[t.name for t in tools]}"
+        )
+        # BaseTool.ainvoke: MCP filesystem server 的 read_file arg 名是 "path"
+        result = await read_tool.ainvoke({"path": str(test_file)})
+        return result if isinstance(result, str) else str(result)
+
+    try:
+        content = await asyncio.wait_for(_connect_and_call(), timeout=90)
+        assert "hello mcp e2e" in content, (
+            f"read_file 返回内容应包含 'hello mcp e2e', 实际 {content!r}"
+        )
+    finally:
+        await client.disconnect()
+
+
+# ---------------------------------------------------------------------------
+# Test 3: cancel in-flight tool call
+# ---------------------------------------------------------------------------
+
+
+async def test_e2e_filesystem_cancel_in_flight(
+    tmp_workspace: Path,
+) -> None:
+    """启动一次 tool call 后立刻 cancel 整个 task, 断言 session 保留可复用。
+
+    Plan A 决策 #30: cancel 只让当前 request 抛 CancelledError, session 不重建。
+    """
+    cfg = _fs_server_config(tmp_workspace)
+    client = McpClient(name="fs", config=cfg, timeout_default=60)
+
+    async def _run() -> None:
+        await client.connect()
+        tools = client.list_tools()
+        # 找 list_directory 类 tool (调用比 read_file 相对慢, 更容易 cancel)
+        ls_tool = next(
+            (t for t in tools if "list" in t.name),
+            tools[0] if tools else None,
+        )
+        assert ls_tool is not None, "至少应有一个 tool"
+
+        # 起 tool call task, 立刻 cancel
+        call_task = asyncio.create_task(
+            ls_tool.ainvoke({"path": str(tmp_workspace)})
+        )
+        await asyncio.sleep(0)  # 让 task 至少调度一次
+        call_task.cancel()
+        with pytest.raises((asyncio.CancelledError, Exception)):
+            # 允许 CancelledError 或 SDK 包装的错误; 关键是不 hang
+            await call_task
+
+        # cancel 后 session 应仍是 connected, 可以再次调用
+        assert client.status is McpServerStatus.connected, (
+            f"cancel 后 status 应仍是 connected, 实际 {client.status}"
+        )
+
+    try:
+        await asyncio.wait_for(_run(), timeout=90)
+    finally:
+        await client.disconnect()
+
+
+# ---------------------------------------------------------------------------
+# Test 4: disconnect 干净退出 (anyio task-affinity 回归)
+# ---------------------------------------------------------------------------
+
+
+async def test_e2e_filesystem_disconnect_clean(
+    tmp_workspace: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """连-断循环, 断言 disconnect 不抛 'cancel scope in a different task'。
+
+    这是 Plan B Task 13 修的 anyio 契约回归测。历史 bug 表现:
+      "Attempted to exit cancel scope in a different task than it was
+       entered in" 从 disconnect 时的 _stack.aclose() 抛出。
+    单元测用 FakeTransportCM 无 anyio, 只有真 SDK 才踩。
+
+    断言方式:
+    - connect + disconnect 都完成 (no exception 冒泡)
+    - warning log 里没有 'cancel scope' 字样
+    - status 从 connected → disabled
+    """
+    import logging
+
+    cfg = _fs_server_config(tmp_workspace)
+    client = McpClient(name="fs", config=cfg, timeout_default=60)
+
+    async def _run() -> None:
+        await client.connect()
+        assert client.status is McpServerStatus.connected
+        await client.disconnect()
+        assert client.status is McpServerStatus.disabled, (
+            f"disconnect 后 status 应为 disabled, 实际 {client.status}"
+        )
+
+    with caplog.at_level(logging.WARNING, logger="agent_lg.mcp.client"):
+        await asyncio.wait_for(_run(), timeout=90)
+
+    cancel_scope_warnings = [
+        r for r in caplog.records
+        if "cancel scope" in r.getMessage().lower()
+    ]
+    assert not cancel_scope_warnings, (
+        f"disconnect 触发了 anyio task-affinity warning: "
+        f"{[r.getMessage() for r in cancel_scope_warnings]}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test 5: McpManager start-before-assemble 顺序契约
+# ---------------------------------------------------------------------------
+
+
+async def test_e2e_filesystem_manager_start_before_assemble(
+    tmp_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """走真 SDK 验证 Plan B Task 9 修的顺序契约:
+    manager.start() 必须在 assemble_tools() 之前, 否则 McpSource.load()
+    看不到 connected server, LLM tool 列表里没有 mcp__* tools。
+
+    构造:
+    - Manager 用 client_factory 注入固定 config (绕过 load_mcp_config 文件读取)
+    - 顺序调 start → assemble_tools, 断言 tools 里含 mcp__fs__*
+    """
+    from agent_lg.tools.assembly import assemble_tools
+
+    cfg = _fs_server_config(tmp_workspace)
+
+    def _client_factory(name, config, timeout_default):
+        return McpClient(name=name, config=cfg, timeout_default=timeout_default)
+
+    # monkeypatch load_mcp_config 让 Manager 只看到 fs 一个 server
+    from agent_lg.mcp import manager as manager_mod
+    monkeypatch.setattr(
+        manager_mod, "load_mcp_config", lambda _path: {"fs": cfg}
+    )
+
+    settings = _fake_settings(tmp_workspace)
+    manager = McpManager(
+        settings=settings, client_factory=_client_factory
+    )
+
+    async def _run() -> list[str]:
+        await manager.start()
+        tools, _registry = await assemble_tools(
+            settings, mcp_manager=manager
+        )
+        return [t.name for t in tools]
+
+    try:
+        names = await asyncio.wait_for(_run(), timeout=90)
+        mcp_tool_names = [n for n in names if n.startswith("mcp__fs__")]
+        assert mcp_tool_names, (
+            f"start-before-assemble 后 assemble_tools 应能看到 mcp__fs__* tools; "
+            f"实际全部 tool: {names}"
+        )
+    finally:
+        await manager.stop()

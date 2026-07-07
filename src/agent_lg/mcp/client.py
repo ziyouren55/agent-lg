@@ -165,7 +165,11 @@ class McpClient:
         """Return an async callable matching the SDK's list_roots_callback signature.
 
         Protocol: async (context: RequestContext) -> ListRootsResult | ErrorData.
-        Uses [file://<cwd>] as the single workspace root, matching the plan decision.
+        根目录集合:cwd(符号链接解析后的真实路径)+ stdio server args 里的绝对路径。
+
+        注意:cwd 用 resolve() 取真实路径,避免 macOS 上 /var/folders 符号链接
+        引起路径不匹配(Node.js fs.realpath 存 allowed dirs,但 path.resolve 不
+        解析链接,导致检查失败)。
 
         Import `Root` and `ListRootsResult` lazily to tolerate SDK versions that
         expose them under different names or not at all.  If import fails, return
@@ -177,10 +181,23 @@ class McpClient:
         except ImportError:
             return None
 
-        cwd_uri = f"file://{Path.cwd()}"
+        from agent_lg.mcp.config import StdioServerConfig as _StdioServerConfig
+
+        # cwd 用 resolve() 取真实路径(避免 macOS 符号链接问题)
+        cwd_real = str(Path.cwd().resolve())
+        uris: list[tuple[str, str]] = [(f"file://{cwd_real}", "workspace")]
+
+        # stdio server: 将 args 里的绝对路径追加为额外 root
+        # 典型场景: npx @modelcontextprotocol/server-filesystem /some/dir
+        if isinstance(self._config, _StdioServerConfig):
+            for arg in self._config.args:
+                if arg.startswith("/") and arg != cwd_real:
+                    uris.append((f"file://{arg}", Path(arg).name))
+
+        roots = [Root(uri=uri, name=name) for uri, name in uris]
 
         async def _cb(_context: Any) -> Any:
-            return ListRootsResult(roots=[Root(uri=cwd_uri, name="workspace")])
+            return ListRootsResult(roots=roots)
 
         return _cb
 
