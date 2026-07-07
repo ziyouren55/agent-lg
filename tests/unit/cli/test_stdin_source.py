@@ -91,68 +91,14 @@ async def test_stdin_source_construct_and_close() -> None:
 
 
 # ─────────────────────────────────────────────────────────────────
-# read_line 双等分支覆盖(方案三)
+# read_line + pt key binding 覆盖(方式 E, 2026-07-08)
 # ─────────────────────────────────────────────────────────────────
 
 
-async def test_read_line_cancel_event_translates_to_ki(
+async def test_read_line_returns_line_normally(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """cancel_event 先到 → read_line 抛 KeyboardInterrupt + 消费 event 后 clear。
-
-    仿真:pt prompt_async 挂起(等一个永不到的 Event),外部 set cancel_event。
-    """
-    loop = asyncio.get_running_loop()
-    src = StdinInputSource(loop=loop)
-
-    # pt prompt_async 用一个永挂的 Event 模拟
-    pending = asyncio.Event()
-
-    async def fake_prompt_async(self: object, *_a: object, **_kw: object) -> str:
-        await pending.wait()   # 永远不会 set,除非外部 cancel prompt_task
-        return "unreached"
-
-    # app.exit 用可观测的 mock;不真调 pt 内部
-    exit_called: list[bool] = [False]
-
-    def fake_app_exit(self: object) -> None:
-        exit_called[0] = True
-
-    monkeypatch.setattr(
-        "prompt_toolkit.PromptSession.prompt_async",
-        fake_prompt_async,
-    )
-    monkeypatch.setattr(
-        "prompt_toolkit.application.application.Application.exit",
-        fake_app_exit,
-    )
-
-    async def trigger_cancel() -> None:
-        await asyncio.sleep(0.02)   # 让 read_line 先进 asyncio.wait
-        src.cancel_event.set()
-
-    try:
-        # asyncio.gather 不能用于捕获协程内部 raise KeyboardInterrupt ——
-        # KI 是 BaseException,task 里抛出会直接杀 event loop。
-        # 正确做法:trigger 作后台 task,直接 await read_line() 让 pytest.raises 捕获。
-        trigger_task = asyncio.create_task(trigger_cancel())
-        with pytest.raises(KeyboardInterrupt):
-            await src.read_line()
-        await trigger_task
-        # 谁消费谁 clear —— read_line 应已 clear
-        assert not src.cancel_event.is_set(), (
-            "read_line 消费 cancel_event 后应 clear"
-        )
-        # pt 公开退出 API 应被调
-        assert exit_called[0], "app.exit() 应被调用以干净还原终端"
-    finally:
-        await src.close()
-
-
-async def test_read_line_prompt_completes_normally(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """prompt_async 正常返回字符串 → read_line 返回该字符串;cancel_task 清理无残留。"""
+    """prompt_async 返回 str → read_line 返回该 str。"""
     loop = asyncio.get_running_loop()
     src = StdinInputSource(loop=loop)
 
@@ -167,20 +113,45 @@ async def test_read_line_prompt_completes_normally(
     try:
         line = await src.read_line()
         assert line == "hello"
-        # 确认没有 pending task 残留(cancel_task 应已被 cancel + await 完)
-        pending = [
-            t for t in asyncio.all_tasks(loop)
-            if t.get_name() == "stdin-cancel-waiter" and not t.done()
-        ]
-        assert not pending, f"cancel_task 未清理: {pending}"
     finally:
         await src.close()
 
 
-async def test_read_line_eof_still_raises_eoferror(
+async def test_read_line_pt_returns_none_translates_to_ki_and_clears_event(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """prompt_async 抛 EOFError → read_line 抛 EOFError(不误翻译为 KI)。"""
+    """空闲期 Ctrl+C:pt key binding 内 set event + app.exit() → prompt_async
+    返回 None → read_line 抛 KI + 消费 event。
+    """
+    loop = asyncio.get_running_loop()
+    src = StdinInputSource(loop=loop)
+
+    async def fake_prompt_async(self: object, *_a: object, **_kw: object) -> None:
+        # 仿真 key binding 已经 set 过 event 并调 app.exit(),
+        # pt 收尾后 prompt_async 干净返回 None。
+        src.cancel_event.set()
+        return None
+
+    monkeypatch.setattr(
+        "prompt_toolkit.PromptSession.prompt_async",
+        fake_prompt_async,
+    )
+
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            await src.read_line()
+        # 谁消费谁 clear —— read_line 应已 clear
+        assert not src.cancel_event.is_set(), (
+            "read_line 消费空闲期 cancel_event 后应 clear"
+        )
+    finally:
+        await src.close()
+
+
+async def test_read_line_eof_raises_eoferror(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """prompt_async 抛 EOFError → read_line 冒出(不翻译为 KI)。"""
     loop = asyncio.get_running_loop()
     src = StdinInputSource(loop=loop)
 
@@ -199,44 +170,22 @@ async def test_read_line_eof_still_raises_eoferror(
         await src.close()
 
 
-async def test_read_line_app_exit_failure_falls_back_to_task_cancel(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """app.exit() 抛异常 → read_line 仍抛 KI(通过 prompt_task.cancel 兜底)。"""
+async def test_stdin_source_installs_ctrl_c_key_binding() -> None:
+    """构造 StdinInputSource 后,PromptSession 应有 c-c 自定义 binding。
+
+    这是方式 E 的核心装配点 —— 若 binding 未装,空闲期 Ctrl+C 会走 pt 默认
+    行为(抛 KI),方式 E 通路失效。用结构检查作为回归网。
+    """
     loop = asyncio.get_running_loop()
     src = StdinInputSource(loop=loop)
-
-    pending = asyncio.Event()
-
-    async def fake_prompt_async(self: object, *_a: object, **_kw: object) -> str:
-        try:
-            await pending.wait()   # 挂着,等 task.cancel 打断
-            return "unreached"
-        except asyncio.CancelledError:
-            raise   # 让 cancel 干净冒出去
-
-    def fake_app_exit_raises(self: object) -> None:
-        raise RuntimeError("pt app not running")
-
-    monkeypatch.setattr(
-        "prompt_toolkit.PromptSession.prompt_async",
-        fake_prompt_async,
-    )
-    monkeypatch.setattr(
-        "prompt_toolkit.application.application.Application.exit",
-        fake_app_exit_raises,
-    )
-
-    async def trigger_cancel() -> None:
-        await asyncio.sleep(0.02)
-        src.cancel_event.set()
-
     try:
-        # 同 test_read_line_cancel_event_translates_to_ki:
-        # trigger 作后台 task,直接 await read_line() 让 pytest.raises 捕获 KI。
-        trigger_task = asyncio.create_task(trigger_cancel())
-        with pytest.raises(KeyboardInterrupt):
-            await src.read_line()
-        await trigger_task
+        bindings = src._session.key_bindings
+        assert bindings is not None, "PromptSession 应装了自定义 key_bindings"
+        # bindings 是 KeyBindings/MergedKeyBindings/... 具体类型看 pt 版本;
+        # 用 get_bindings_for_keys 语义化查而非依赖内部结构
+        from prompt_toolkit.keys import Keys
+        # pt 里 c-c 用 Keys.ControlC 表示;get_bindings_for_keys 期望 tuple
+        matches = bindings.get_bindings_for_keys((Keys.ControlC,))
+        assert matches, "应至少有 1 条 c-c 绑定"
     finally:
         await src.close()
