@@ -267,3 +267,21 @@ class McpManager:
             _logger.warning(
                 "mcp manager: reload %r new connect error: %s", name, exc,
             )
+
+    def tail_logs(self, name: str, lines: int = 200) -> str:
+        """读 <log_dir>/mcp/<name>.log 最后 N 行。文件不存在 → 空串。
+
+        用 collections.deque(maxlen) 内存安全,不整个 slurp 大文件。
+        跟 Plan A logs.StderrCollector.tail 用同一模式。
+        """
+        from collections import deque
+        from pathlib import Path
+
+        log_path = Path(self._settings.log_dir) / "mcp" / f"{name}.log"
+        if not log_path.exists():
+            return ""
+        buf: deque[str] = deque(maxlen=lines)
+        with log_path.open("r", encoding="utf-8", errors="replace") as fh:
+            for ln in fh:
+                buf.append(ln)
+        return "".join(buf)

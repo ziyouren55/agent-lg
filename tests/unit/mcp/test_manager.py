@@ -529,3 +529,59 @@ async def test_manager_reload_single_server(monkeypatch, tmp_path):
     assert factory_calls.count("b") == initial_b_calls
 
     await manager.stop()
+
+
+# ---------- tail_logs ----------
+
+
+async def test_manager_tail_logs_reads_file(monkeypatch, tmp_path):
+    """tail_logs 读 logs/mcp/<name>.log 最后 N 行。"""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+
+    log_dir = tmp_path / "logs" / "mcp"
+    log_dir.mkdir(parents=True)
+    (log_dir / "fs.log").write_text(
+        "\n".join(f"line {i}" for i in range(50)) + "\n",
+        encoding="utf-8",
+    )
+
+    manager = McpManager(settings=_fake_settings())
+    tail = manager.tail_logs("fs", lines=3)
+    assert "line 47" in tail
+    assert "line 48" in tail
+    assert "line 49" in tail
+    assert "line 46" not in tail
+
+
+async def test_manager_tail_logs_missing_file_returns_empty(monkeypatch, tmp_path):
+    """log 文件不存在 → 空串,不抛。"""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+
+    manager = McpManager(settings=_fake_settings())
+    assert manager.tail_logs("never-attached", lines=100) == ""
+
+
+async def test_manager_tail_logs_respects_log_dir_setting(monkeypatch, tmp_path):
+    """tail_logs 读的目录应跟随 settings.log_dir(不硬编 'logs/')。
+
+    Settings.log_dir='custom-logs' → 读 <cwd>/custom-logs/mcp/<name>.log。
+    """
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("LOG_DIR", "custom-logs")
+    monkeypatch.chdir(tmp_path)
+
+    # 清 Settings 的 lru_cache(get_settings 有 @lru_cache;这里不用它就绕开了)
+    log_dir = tmp_path / "custom-logs" / "mcp"
+    log_dir.mkdir(parents=True)
+    (log_dir / "srv.log").write_text("hello\n", encoding="utf-8")
+
+    import os
+    os.environ["LLM_API_KEY"] = "test"
+    from agent_lg.config.settings import Settings
+    settings = Settings()  # type: ignore[call-arg]
+    assert settings.log_dir == "custom-logs"
+
+    manager = McpManager(settings=settings)
+    assert "hello" in manager.tail_logs("srv", lines=10)
