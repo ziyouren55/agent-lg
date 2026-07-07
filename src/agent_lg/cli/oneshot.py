@@ -12,7 +12,7 @@ from rich.console import Console
 
 from agent_lg.cli.render import PanelRenderer, Renderer
 from agent_lg.config.settings import Settings, get_settings
-from agent_lg.mcp.manager import McpManager
+from agent_lg.mcp import McpManager
 from agent_lg.runtime import run_turn
 from agent_lg.runtime.recursion import RuntimeRecursionConfig
 from agent_lg.graphs import build_react_graph

@@ -15,11 +15,7 @@ import logging
 
 from langchain_core.tools import BaseTool
 
-try:
-    from agent_lg.mcp import McpManager
-except ImportError:
-    # Fallback: McpManager not yet in __all__, load from submodule
-    from agent_lg.mcp.manager import McpManager  # type: ignore[attr-defined]
+from agent_lg.mcp import McpManager
 
 _logger = logging.getLogger(__name__)
 

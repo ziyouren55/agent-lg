@@ -16,7 +16,7 @@ import logging
 from langchain_core.tools import BaseTool
 
 from agent_lg.config.settings import Settings
-from agent_lg.mcp.manager import McpManager
+from agent_lg.mcp import McpManager
 from agent_lg.tools.mcp_source import McpSource
 from agent_lg.tools.registry import BuiltinSource, RagSource, ToolRegistry
 from agent_lg.tools.wrap import wrap_tool, wrap_tools

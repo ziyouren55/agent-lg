@@ -111,11 +111,12 @@ async def _print_sequential(
     manager: "McpManager",
     debug: bool,
 ) -> None:
-    """非 tty 时,每个事件直接 console.print 一行。"""
-    triggered: list[bool] = [False]  # 用 list 绕过 nonlocal 在内层函数的限制
+    """非 tty 时,每个事件直接 console.print 一行。
+
+    零 server 场景: manager.start 不触发任何 progress_cb, 函数静默退出。
+    """
 
     def _cb(event: str, name: str, payload: dict[str, object]) -> None:
-        triggered[0] = True
         if event == "start":
             console.print(f"[dim]⏳ {name}[/dim]  connecting...")
         elif event == "connected":
@@ -130,7 +131,6 @@ async def _print_sequential(
             console.print(f"[red]✗ {name}[/red]  {short}")
 
     await manager.start(progress_cb=_cb)
-    # 零 server:triggered 仍为 False,静默退出
 
 
 # ---------------------------------------------------------------------------

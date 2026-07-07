@@ -7,16 +7,19 @@
 CI 环境需要 Node.js + 网络 (首次跑 npx 会拉包)。
 
 Plan B 手测清单 10 条里 5 条硬钉在这:
-  #1 startup banner (通过 progress_cb 事件断言等价)
-  #3 tool call round trip (read_file)
-  #4 Ctrl+C 中途取消 (asyncio.Task.cancel)
-  #8 Roots handler 装配 (通过 list_roots_callback kwarg 断言)
+  #3 tool call round trip (read_file — test 2)
+  #4 Ctrl+C 中途取消 (asyncio.Task.cancel — test 3)
   额外: anyio task-affinity 回归 —— disconnect 不抛
-        "cancel scope in a different task"
+        "cancel scope in a different task" (test 4)
+
+手测清单 #1 / #8 的等价性由行为断言覆盖:
+  - server 接受 tmp_workspace 为 root → Roots 已装配 (connect 成功即证明)
+  - connect 成功 + tool 列表非空 → lifecycle / banner 路径 green
 """
 from __future__ import annotations
 
 import asyncio
+import logging
 import shutil
 import tempfile
 from pathlib import Path
@@ -71,24 +74,23 @@ def tmp_workspace() -> Path:
 
     路径 resolve() 消除符号链接不确定性 (macOS /tmp → /private/tmp)。
     """
-    import shutil as _sh
     base = (Path.cwd() / ".pytest-mcp-e2e").resolve()
     base.mkdir(exist_ok=True)
     td = Path(tempfile.mkdtemp(prefix="ws-", dir=str(base))).resolve()
     try:
         yield td
     finally:
-        _sh.rmtree(td, ignore_errors=True)
+        shutil.rmtree(td, ignore_errors=True)
 
 
-def _fake_settings(tmp_path: Path) -> SimpleNamespace:
+def _fake_settings(workspace: Path) -> SimpleNamespace:
     """assemble_tools / McpManager 需要 Settings 的最小子集。"""
     return SimpleNamespace(
         tool_timeout_default_sec=30,
         mcp_timeout_default_sec=60,
         mcp_enabled=True,
         mcp_debug=False,
-        log_dir=str(tmp_path / "logs"),
+        log_dir=str(workspace / "logs"),
     )
 
 
@@ -234,8 +236,6 @@ async def test_e2e_filesystem_disconnect_clean(
     - warning log 里没有 'cancel scope' 字样
     - status 从 connected → disabled
     """
-    import logging
-
     cfg = _fs_server_config(tmp_workspace)
     client = McpClient(name="fs", config=cfg, timeout_default=60)
 
@@ -281,7 +281,8 @@ async def test_e2e_filesystem_manager_start_before_assemble(
 
     cfg = _fs_server_config(tmp_workspace)
 
-    def _client_factory(name, config, timeout_default):
+    def _client_factory(name, _config, timeout_default):
+        del _config  # 意图未用:工厂用外层闭包 cfg 固定注入 fs config
         return McpClient(name=name, config=cfg, timeout_default=timeout_default)
 
     # monkeypatch load_mcp_config 让 Manager 只看到 fs 一个 server

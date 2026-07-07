@@ -40,7 +40,7 @@ from agent_lg.llm import create_chat_model
 from agent_lg.llm.client import DefaultLLMClient
 from agent_lg.llm.factory import resolve_client_protocol
 from agent_lg.runtime import CancellationToken, run_turn
-from agent_lg.mcp.manager import McpManager
+from agent_lg.mcp import McpManager
 from agent_lg.tools.assembly import assemble_tools
 from agent_lg.compaction import compact_transcript
 from agent_lg.compaction.estimate import build_tools_schema_text, estimate_tokens

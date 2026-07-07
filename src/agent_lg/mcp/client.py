@@ -161,20 +161,16 @@ class McpClient:
                 pass
             raise
 
-    def _build_roots_callback(self):  # type: ignore[return]
+    def _build_roots_callback(self) -> Callable[[object], Awaitable[object]] | None:
         """Return an async callable matching the SDK's list_roots_callback signature.
 
         Protocol: async (context: RequestContext) -> ListRootsResult | ErrorData.
-        根目录集合:cwd(符号链接解析后的真实路径)。
-
-        注意:cwd 用 resolve() 取真实路径,避免 macOS 上 /var/folders、/tmp 等
-        符号链接引起路径不匹配(Node.js fs.realpath 存 allowed dirs,但
-        path.resolve 不解析符号链接,导致 server 侧比较失败)。
+        Uses [file://<cwd>] as the single workspace root, matching the plan decision.
 
         Import `Root` and `ListRootsResult` lazily to tolerate SDK versions that
-        expose them under different names or not at all.  If import fails, return
-        None so _default_session_factory drops the parameter and behavior falls back
-        to the FakeSession post-construction path (test only).
+        expose them under different names or not at all. If import fails, return
+        None so `_default_session_factory` drops the parameter and behavior falls
+        back to the FakeSession post-construction path (test only).
         """
         try:
             from mcp.types import ListRootsResult, Root

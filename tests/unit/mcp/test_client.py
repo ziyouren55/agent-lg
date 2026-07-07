@@ -482,18 +482,22 @@ async def test_client_connect_passes_list_roots_callback_to_session_factory(
     )
     await client.connect()
 
-    # Real SDK path: list_roots_callback should be present and produce
-    # exactly one Root with file:// uri
+    # Real SDK path: list_roots_callback MUST be present. mcp.types is a
+    # hard dep (pyproject: mcp>=1.0), so the "SDK not importable" fallback
+    # in _build_roots_callback should never fire in-repo. Keep this strict
+    # so a future SDK repackaging that hides ListRootsResult / Root fails
+    # loudly instead of vacuously passing.
     cb = captured_kwargs.get("list_roots_callback")
-    # SDK may not be importable; if callback is None (Root unavailable),
-    # that's the documented degraded path
-    if cb is not None:
-        result = await cb(None)  # context arg not used by our handler
-        # result is ListRootsResult; .roots is list[Root]
-        roots = result.roots
-        assert len(roots) == 1
-        # Root.uri is pydantic FileUrl; str() gives the string form
-        uri = str(roots[0].uri)
-        assert uri.startswith("file://")
+    assert cb is not None, (
+        "list_roots_callback missing; _build_roots_callback returned None. "
+        "mcp.types.ListRootsResult / Root import likely failed."
+    )
+    result = await cb(None)  # context arg not used by our handler
+    # result is ListRootsResult; .roots is list[Root]
+    roots = result.roots
+    assert len(roots) == 1
+    # Root.uri is pydantic FileUrl; str() gives the string form
+    uri = str(roots[0].uri)
+    assert uri.startswith("file://")
 
     await client.disconnect()

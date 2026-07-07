@@ -77,7 +77,7 @@ async def test_assemble_tools_mcp_uses_per_server_timeout() -> None:
         return [_spy_wrap_tool(t, timeout=timeout) for t in lst]
 
     # monkeypatch wrap_tool + wrap_tools
-    original_wrap_tool = assembly_module.wrap_tools
+    original_wrap_tools = assembly_module.wrap_tools
     monkeypatch_target = getattr(assembly_module, "wrap_tool", None)
     assembly_module.wrap_tools = _spy_wrap_tools
     if monkeypatch_target is not None:
@@ -93,7 +93,7 @@ async def test_assemble_tools_mcp_uses_per_server_timeout() -> None:
             settings, mcp_manager=fake_manager,
         )
     finally:
-        assembly_module.wrap_tools = original_wrap_tool
+        assembly_module.wrap_tools = original_wrap_tools
         if monkeypatch_target is not None:
             assembly_module.wrap_tool = monkeypatch_target
 
