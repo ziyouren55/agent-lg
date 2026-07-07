@@ -50,6 +50,93 @@ step 都秒穿 budget → 全部 `tail_too_large` noop。
 
 全量 801 unit + integration 通过。
 
+### MCP 集成 Plan A —— 底层通路（`feat/mcp-integration` 分支，14 commits，未合并）
+
+**里程碑**：`src/agent_lg/mcp/` 子系统内核就位。能用 `McpClient` 走完 connect →
+list_tools → call_tool → disconnect 全链路（mock SDK 单元测过），Plan B 只需
+在装配层拼一个 `McpManager` + `McpSource` 就能接入主图。**不含**：McpManager、
+`tools/mcp_source.py`、CLI 接入（`--no-mcp` / banner / `/mcp` slash）、Roots
+handler、真实 filesystem server 集成测试、README/changelog 用户可见段。这些
+在 Plan B / Plan C。
+
+**架构骨骼**（`mcp/` 内单向依赖）：`types → config → adapter / transport /
+lifecycle / logs / reconnect → client`。所有内部模块只从 `agent_lg.mcp` 顶层
+（Plan B / C 消费）走 9 个符号：`McpClient`、四个 config 类、`load_mcp_config`、
+`McpServerStatus` / `TransportKind` / `ServerStateSnapshot`。
+
+**逐 task 交付**（Task 0-12，subagent-driven-development 每 task 一 subagent
++ spec/quality 双段 review）：
+
+- Task 0 (`3b64d58`)：分支从 `main` 拉起 + `pyproject.toml` 加 `mcp>=1.0`
+  和 `psutil>=6.0` + 建 9 个 `mcp/` 空模块 + `tests/unit/mcp/` 目录
+- Task 1 (`dad25d7`)：`mcp/types.py` — `McpServerStatus` / `TransportKind`
+  enum + `ServerStateSnapshot` frozen dataclass；`errors/types.py` 加
+  `McpError(AgentError)` + `errors/__init__.py` 重导出
+- Task 2 (`9687110`)：`mcp/config.py` pydantic 单 server 模型（Stdio/Http/Sse
+  discriminator union）+ `expand_env_vars` 支持 `${VAR}` 与 `${VAR:-default}`
+  语法（未定义变量硬报错）+ `_load_single_file` 内部辅助
+- Task 3 (`82f396d`)：`load_mcp_config()` 3 层合并（CLI > project > user，
+  覆盖式）+ server 名含 `__` 拒绝（避免与 `mcp__<server>__<tool>` 前缀冲突）
+- Task 4 (`2ee58e3`)：`mcp/adapter.py` `mcp_tool_to_base_tool` — MCP Tool →
+  LangChain StructuredTool，name 前缀 `mcp__<server>__<tool>`，args_schema
+  直接透传 JSON Schema dict（LangChain 1.4 原生支持）
+- Task 5 (`dab8fc8`)：`format_tool_result(result) → (text, is_error)` —
+  text 内容用 `\n` 连接；image / resource 等其他类型 → `[unsupported content
+  type: {type}]` 占位；`isError=True` 由 caller 决定包 ToolError
+- Task 6 (`8d3f059`)：`mcp/transport.py` `create_transport(config)` 工厂
+  按 config.type 分派到 SDK 的 `stdio_client` / `streamablehttp_client` /
+  `sse_client`；env 空 dict 走 SDK 继承（`dict(env) or None`）
+- Task 7 (`855ddc7`)：`mcp/lifecycle.py` `shutdown_stdio_process` POSIX
+  信号阶梯 SIGINT→100ms→SIGTERM→400ms→SIGKILL + `psutil` 递归杀子孙进程；
+  实测发现 macOS 两处必要偏离：`_is_alive` 过滤 `STATUS_ZOMBIE`（否则
+  `psutil.pid_exists` 对 zombie 返 True 让 wait 循环白转）+ snapshot-family-
+  once（不 per-step 重走 —— shell wrapper zombie-exit 后 Python 孙进程
+  reparent 到 PID 1，per-step 走不到）
+- Task 8 (`5742957`)：`mcp/logs.py` `StderrCollector` 后台 pump `stderr`
+  → `logs/mcp/<name>.log` + 按 `max_bytes`（默认 10MB）rotate 保留 3 个 +
+  `tail(n)` API 用 `deque(maxlen)` 内存安全
+- Task 9 (`29dee5a`)：`mcp/reconnect.py` `reconnect_with_backoff` 纯函数
+  默认 [1s, 2s, 4s]；`CancelledError` 透传；`sleep_fn` 可注入方便测试
+- Task 10 (`3e70ce7` + fix `3eb710c`)：`mcp/client.py` `McpClient` 单
+  server 完整生命周期 —— `connect` / `list_tools` / `disconnect` 用
+  `AsyncExitStack` 管理 transport + session 两层 CM；`_call_tool_impl`
+  留 stub 待 Task 11 补
+  - **round 1 finding（Important）**：`connect()` 重入时不 close 旧
+    `_stack` → 泄漏 subprocess/HTTP 连接
+  - **round 2 fix**：`connect()` 顶部加 `if self._stack is not None: await
+    self.disconnect()` 排空旧栈；加回归测试
+    `test_client_reconnect_closes_previous_stack`
+- Task 11 (`00956f4`)：`_call_tool_impl` 真实实现 —— unavailable 抛
+  `ToolError("[MCP <name>] server unavailable")`；session 异常 wrap 成
+  `ToolError`；`format_tool_result` 拿 `(text, is_error)`，`is_error=True`
+  → `ToolError`。`status_snapshot()` 打包 `ServerStateSnapshot`
+- Task 12 (`354129b`)：`mcp/__init__.py` public API 收口 —— `__all__`
+  精确 9 个符号，无 `_` 前缀内部辅助泄漏；`test_public_api.py` 守护
+
+**测试**：76 个 mcp/ 单元测试全绿；全项目 877 passed / 6 skipped，无回归。
+
+**Final whole-branch review**：Ready to merge。3 个跨文件集成 seam
+（adapter.CallFn ↔ client.\_call\_tool\_impl 签名 / format\_tool\_result 元组解
+↔ client 解包 / AsyncExitStack transport-first + session-second 生命周期）
+全部验证正确。0 Critical / 0 Important。6 Minor findings 归到 Plan B 里手：
+
+- `lifecycle.py:84,86` — `get_event_loop().time()` 应改 `get_running_loop().time()`
+- `lifecycle.py:85` — `_wait_until_gone(timeout_ms=0)` 仍会 sleep 一次 20ms
+- `lifecycle.py:49` — `_is_alive` 只 catch `NoSuchProcess`，`AccessDenied` 未兜
+- `config.py:106` — `_expand_env_in_config_dict` 用裸 `dict` 注解（私有辅助）
+- `config.py:32-38` — `_USER_CONFIG_PATH` 从常量改成函数（为 test monkeypatch，
+  语义等价）
+- `test_adapter.py:130` — test 侧 `dict[str, Any]` 与生产 `dict[str, object]`
+  不一致（cosmetic）
+- `transport.py` — `dict(config.env) or None` 让空 dict 变继承父环境（默认合理，
+  Plan B 视需要显式化）
+
+Plan B 装配点（明确延期）：`reconnect_with_backoff` 尚未在 `McpClient.connect`
+里装配；Roots/list capability handler 未注册；`McpManager` 层若要"clean
+disconnect"独立状态需自己扩。
+
+**分支处置**：暂不合入 main、不 push；等 Plan B 也施工完再一起合。
+
 ---
 
 ## 2026-07-06

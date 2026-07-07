@@ -2,7 +2,40 @@
 
 > 进行中的任务。完成的条目移到 `changelog.md`。
 
-## 当前 —— Phase 2B 准备：Subagent / Task 委派
+## 当前 —— MCP 集成（Plan A 已完，B/C 待做）
+
+Spec：`mydocs/specs/2026-07-06-mcp-integration-design.md`（31 条决策收口）
+Plan A：`docs/superpowers/plans/2026-07-06-mcp-integration-plan-A.md`（已交付，14 commits 在 `feat/mcp-integration` 分支，未合并）
+
+**Plan A 已完（2026-07-07 changelog）**：`src/agent_lg/mcp/` 子系统内核就绪 —— types / config / adapter / transport / lifecycle / logs / reconnect / client 全部到位，76 个单元测过，`mcp/__init__.py` 收口 9 个 public 符号。
+
+**下一步施工**：
+
+- [ ] **Plan B —— 装配 & CLI 接入**（对应 spec §8 Step 6-11，约 2-3 天）
+  - Step 6：`mcp/manager.py` — `McpManager` 聚合多 `McpClient`，并行 `start(progress_cb)` / `stop()` / `reload` / `disable` / `enable` / `list_servers` / `tail_logs`
+  - Step 7：`tools/mcp_source.py` + `tools/assembly.py` 分组 wrap timeout 改造（内置+RAG 一组，MCP 逐个按 per-server timeout）
+  - Step 8：CLI 集成 — `--no-mcp` / `--mcp-config` / `--mcp-debug` argparse flag、REPL banner Rich Live tick、oneshot try/finally 保证 `manager.stop()`
+  - Step 9：`cli/slash_mcp.py` — `/mcp` / `reload` / `enable` / `disable` / `logs` 命令
+  - Step 10：Renderer 集成 — `_format_tool_call_summary` 加 MCP 通用摘要分支 + `[MCP <server>]` 错误前缀
+  - Step 11：`Settings` 新增 `mcp_enabled` / `mcp_timeout_default_sec` / `mcp_debug` + `.env.example` 补对应说明
+- [ ] **Plan C —— 集成测试 & 文档**（对应 spec §8 Step 12-13，约 1 天）
+  - `tests/integration/mcp/test_filesystem_e2e.py` — 起真 `npx -y @modelcontextprotocol/server-filesystem`，`skipif(shutil.which("npx") is None)`；跑 connect → list_tools → call read_file → cancel → disconnect 完整链
+  - 手测清单 10 条（spec §6.3）
+  - README 加 MCP 使用段 + `docs/changelog.md` 补条目
+- [ ] **Plan A 遗留的 Minor findings**（Plan B 施工时顺手清）：
+  - `mcp/lifecycle.py:84,86` — `get_event_loop().time()` → `get_running_loop().time()`
+  - `mcp/lifecycle.py:85` — `_wait_until_gone(timeout_ms=0)` 仍会 sleep 20ms 一次（untested edge）
+  - `mcp/lifecycle.py:49` — `_is_alive` 只 catch `NoSuchProcess`，`psutil.AccessDenied` 未兜（破坏"不 raise"契约）
+  - `mcp/config.py:106` — `_expand_env_in_config_dict` 用裸 `dict` 注解
+  - `mcp/config.py:32-38` — `_USER_CONFIG_PATH` 从常量改成函数（为 test monkeypatch，语义等价，可保留）
+  - `tests/unit/mcp/test_adapter.py:130` — test 侧 `dict[str, Any]` 与生产 `dict[str, object]` 不一致（cosmetic）
+  - `mcp/transport.py` — `dict(config.env) or None` 让空 dict 变继承父环境（默认合理，如需 empty-env 显式化再改）
+- [ ] **Plan A 明确延期的装配项**（Plan B 消化）：
+  - `reconnect_with_backoff` 尚未在 `McpClient.connect` 里装配 —— Plan B 的 `McpManager` 或 client 侧决定何时驱动重连
+  - Roots/list capability handler 未注册（filesystem server 不用也能跑；若要做安全边界，在 client 或 manager 层加）
+  - `McpClient.disconnect()` 保留 `status` last-known 状态；Plan B 的 `McpManager` 若要区分"clean disconnect"独立态需自己扩
+
+## 上一 phase —— Phase 2B 准备：Subagent / Task 委派
 
 施工前要先有 spec。先列设计待办，不写施工任务。
 
