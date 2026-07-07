@@ -7,6 +7,7 @@ def test_public_api_exports_expected_symbols() -> None:
 
     expected = {
         "McpClient",
+        "McpManager",
         "McpServerConfig",
         "StdioServerConfig",
         "HttpServerConfig",
