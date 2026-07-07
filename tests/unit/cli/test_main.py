@@ -26,3 +26,31 @@ def test_decide_mode_empty_prompt_is_oneshot() -> None:
     """关键边界：空字符串是显式传值，按 oneshot 处理（不归 REPL）。"""
     args = build_parser().parse_args([""])
     assert decide_mode(args) == "oneshot"
+
+
+def test_parser_accepts_no_mcp() -> None:
+    parser = build_parser()
+    args = parser.parse_args(["--no-mcp"])
+    assert args.no_mcp is True
+
+
+def test_parser_accepts_mcp_config() -> None:
+    from pathlib import Path
+
+    parser = build_parser()
+    args = parser.parse_args(["--mcp-config", "/tmp/x.json"])
+    assert args.mcp_config == Path("/tmp/x.json")
+
+
+def test_parser_accepts_mcp_debug() -> None:
+    parser = build_parser()
+    args = parser.parse_args(["--mcp-debug"])
+    assert args.mcp_debug is True
+
+
+def test_parser_default_no_mcp_false() -> None:
+    parser = build_parser()
+    args = parser.parse_args([])
+    assert args.no_mcp is False
+    assert args.mcp_config is None
+    assert args.mcp_debug is False

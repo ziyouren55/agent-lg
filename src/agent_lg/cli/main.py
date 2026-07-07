@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import sys
 from collections.abc import Coroutine
+from pathlib import Path
 from typing import Any, Literal
 
 
@@ -49,6 +50,30 @@ def build_parser() -> argparse.ArgumentParser:
         "--debug",
         action="store_true",
         help="显示 reflection 内部独白等调试面板。",
+    )
+    parser.add_argument(
+        "--no-mcp",
+        action="store_true",
+        help=(
+            "跳过 MCP 子系统加载(oneshot 快速启动 / 纯本地任务用)。"
+            "等价 MCP_ENABLED=false。"
+        ),
+    )
+    parser.add_argument(
+        "--mcp-config",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help=(
+            "额外的 MCP 配置文件,覆盖 project / user 配置(层级 CLI > project > user)。"
+        ),
+    )
+    parser.add_argument(
+        "--mcp-debug",
+        action="store_true",
+        help=(
+            "MCP 详细日志。失败时台面展开 traceback,不只是 [red]✗ name[/red] 短消息。"
+        ),
     )
     parser.add_argument(
         "--version",
