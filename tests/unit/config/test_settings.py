@@ -432,3 +432,64 @@ def test_compact_failure_streak_max_min_1(
 ) -> None:
     with pytest.raises(ValidationError):
         _make_settings_kw(clean_llm_env, monkeypatch, compact_failure_streak_max=0)
+
+
+# ---------------------------------------------------------------------------
+# Plan B Task 7: MCP 集成字段测试
+# ---------------------------------------------------------------------------
+
+
+def test_settings_mcp_enabled_default_true(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.mcp_enabled is True
+
+
+def test_settings_mcp_timeout_default_60(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.mcp_timeout_default_sec == 60
+
+
+def test_settings_mcp_debug_default_false(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.mcp_debug is False
+
+
+def test_settings_mcp_env_overrides(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
+    monkeypatch.setenv("MCP_ENABLED", "false")
+    monkeypatch.setenv("MCP_TIMEOUT_DEFAULT_SEC", "120")
+    monkeypatch.setenv("MCP_DEBUG", "true")
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.mcp_enabled is False
+    assert s.mcp_timeout_default_sec == 120
+    assert s.mcp_debug is True
+
+
+def test_settings_mcp_timeout_rejects_zero_and_negative(
+    clean_llm_env: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LLM_API_KEY", "test")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
+    monkeypatch.setenv("MCP_TIMEOUT_DEFAULT_SEC", "0")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]

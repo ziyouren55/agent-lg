@@ -140,9 +140,28 @@ class Settings(BaseSettings):
         default=300.0, alias="TOOL_TIMEOUT_MAX_SEC"
     )
 
-    # Task 7 preview — full description lands in Plan B Task 7
+    # MCP 集成配置(Plan B)
+    mcp_enabled: bool = Field(
+        default=True, alias="MCP_ENABLED",
+        description=(
+            "是否启用 MCP 子系统。False = --no-mcp 等效(启动时不建 McpManager,"
+            "tools 装配不含 mcp__ 前缀工具)。"
+        ),
+    )
     mcp_timeout_default_sec: int = Field(
         default=60, alias="MCP_TIMEOUT_DEFAULT_SEC", gt=0,
+        description=(
+            "MCP tool 全局默认 timeout(秒)。mcp.json 每个 server 可 timeout 字段"
+            "覆盖。硬上限沿用 tool_timeout_max_sec。默认 60s(网络 tool 平均比"
+            "本地慢,内置 30s 不够用)。"
+        ),
+    )
+    mcp_debug: bool = Field(
+        default=False, alias="MCP_DEBUG",
+        description=(
+            "MCP 详细日志。等价 --mcp-debug flag(cli 优先)。True → banner"
+            "失败时展开 traceback 到台面,logs/mcp/*.log 保留完整 stderr 输出。"
+        ),
     )
 
     llm_http_capture_enabled: bool = Field(
