@@ -98,7 +98,76 @@ async def test_oneshot_runs_to_completion(monkeypatch: pytest.MonkeyPatch) -> No
     assert fake_renderer.finalize_calls == 1
 
 
-async def test_oneshot_propagates_agent_error_from_app_build(monkeypatch: pytest.MonkeyPatch) -> None:
+def _make_fake_settings_mcp_on() -> SimpleNamespace:
+    """fake settings with mcp_enabled=True to exercise manager construction."""
+    ns = _make_fake_settings()
+    ns.mcp_enabled = True
+    return ns
+
+
+async def test_run_oneshot_starts_manager_before_assemble(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: mcp_manager.start() must fire BEFORE assemble_tools.
+
+    If the order is reversed, McpSource.load() calls manager.list_tools()
+    on an unconnected manager and gets [], freezing the graph with no MCP
+    tools visible to the LLM.
+    """
+    calls: list[str] = []
+
+    class FakeManager:
+        async def start(self, progress_cb=None) -> None:
+            calls.append("start")
+
+        async def stop(self) -> None:
+            calls.append("stop")
+
+    fake_manager = FakeManager()
+
+    async def _fake_assemble(settings, mcp_manager=None):
+        calls.append("assemble")
+        return ([], [])
+
+    sentinel_app = object()
+
+    async def _fake_build_app(settings, tools):
+        return sentinel_app
+
+    async def _fake_run_turn(app, prompt, *, recursion_config=None):
+        calls.append("run_turn")
+        return
+        yield  # make it an async generator
+
+    monkeypatch.setattr(oneshot_mod, "McpManager", lambda *a, **kw: fake_manager)
+    monkeypatch.setattr(oneshot_mod, "assemble_tools", _fake_assemble)
+    monkeypatch.setattr(oneshot_mod, "get_settings", _make_fake_settings_mcp_on)
+    monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", _fake_build_app)
+    monkeypatch.setattr(oneshot_mod, "load_dotenv", lambda: None)
+    monkeypatch.setattr(oneshot_mod, "run_turn", _fake_run_turn)
+
+    fake_renderer = _FakeRenderer()
+    monkeypatch.setattr(
+        oneshot_mod, "_build_oneshot_renderer", lambda console, debug: fake_renderer
+    )
+
+    await oneshot_mod.run_oneshot(
+        Namespace(prompt="hello", debug=False, no_mcp=False, mcp_config=None, mcp_debug=False)
+    )
+
+    assert "start" in calls, f"manager.start() was never called: {calls}"
+    assert "assemble" in calls, f"assemble_tools was never called: {calls}"
+    assert "stop" in calls, f"manager.stop() was never called: {calls}"
+
+    start_i = calls.index("start")
+    assemble_i = calls.index("assemble")
+    stop_i = calls.index("stop")
+    assert start_i < assemble_i, (
+        f"start() must precede assemble_tools(); got order: {calls}"
+    )
+    assert stop_i > assemble_i, (
+        f"stop() must come after assemble_tools(); got order: {calls}"
+    )
     """决策 #12：app 组装阶段抛 ConfigError 必须冒泡（env 缺 key 等）。"""
 
     async def _boom(settings, tools) -> NoReturn:

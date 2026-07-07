@@ -64,16 +64,22 @@ async def run_oneshot(args: argparse.Namespace) -> None:
         cli_path = getattr(args, "mcp_config", None)
         mcp_manager = McpManager(settings=settings, cli_config_path=cli_path)
 
-    # 工具装配集中在顶层做一次(含 MCP tools)
-    tools, registry = await assemble_tools(settings, mcp_manager=mcp_manager)
-    _logger.info("loaded %d tools from %d sources", len(tools), len(registry))
-
-    app = await _build_oneshot_app(settings, tools)
+    # renderer 必须在 try 块前构造，才能在 finally 里安全调 finalize；
+    # 它不依赖 tools/app，提前构造没有副作用。
     renderer = _build_oneshot_renderer(console, debug=args.debug)
-    cfg = RuntimeRecursionConfig.from_settings(settings)
     try:
+        # MCP 服务器必须在 assemble_tools 之前 start：
+        # McpSource.load() 调用 manager.list_tools()，若 manager 未连接则返回
+        # []，导致 graph 以空 MCP 工具集冻结，LLM 看不到任何 mcp__* 工具。
         if mcp_manager is not None:
             await mcp_manager.start()
+
+        # 工具装配集中在顶层做一次(含 MCP tools)
+        tools, registry = await assemble_tools(settings, mcp_manager=mcp_manager)
+        _logger.info("loaded %d tools from %d sources", len(tools), len(registry))
+
+        app = await _build_oneshot_app(settings, tools)
+        cfg = RuntimeRecursionConfig.from_settings(settings)
         await renderer.render(run_turn(app, args.prompt, recursion_config=cfg))
     finally:
         await renderer.finalize()

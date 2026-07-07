@@ -197,10 +197,10 @@ class Repl:
             _logger.exception("刷新 context_status 失败 (toolbar 用旧值)")
 
     async def run(self) -> None:
-        # Plan B: MCP 生命周期 —— manager 由 caller(run_repl)构造并 stop 兜底,
-        # 我们在 run() 开头 start。banner 打印在 Task 10 补。
-        if self._mcp_manager is not None:
-            await self._mcp_manager.start()
+        # Plan B: MCP 生命周期由 caller(run_repl)拥有：manager 在 run_repl 里
+        # start()（必须在 assemble_tools 前），在 finally 里 stop()。
+        # Repl.run() 接收已启动的 manager，不重复 start()。
+        # banner 打印在 Task 10 补。
         self._print_banner()
         try:
             while True:
@@ -465,57 +465,65 @@ async def run_repl(args: argparse.Namespace) -> None:
         mcp_manager = McpManager(settings=settings, cli_config_path=cli_path)
 
     llm = create_chat_model()
-    tools, registry = await assemble_tools(settings, mcp_manager=mcp_manager)
-    console.print(
-        f"[dim]loaded {len(tools)} tools from {len(registry)} sources[/dim]"
-    )
 
-    # forward reference: repl 在下面才构造,但 snapshot sink 需要在 build_react_graph
-    # 时注入。用 dict 占位,sink lambda 闭包读 repl_holder,REPL 赋值后自然生效。
-    repl_holder: dict[str, "Repl | None"] = {"repl": None}
+    try:
+        # MCP 服务器必须在 assemble_tools 之前 start（Option A）：
+        # McpSource.load() 调用 manager.list_tools()，若 manager 未连接则返回
+        # []，导致 graph 以空 MCP 工具集冻结，LLM 看不到任何 mcp__* 工具。
+        # Repl 接收已启动的 manager，Repl.run() 不再重复 start()。
+        if mcp_manager is not None:
+            await mcp_manager.start()
 
-    def _call_snapshot_sink(msgs: list[Any]) -> None:
-        repl = repl_holder["repl"]
-        if repl is not None:
-            repl._last_call_snapshot = list(msgs)
-
-    def _reply_snapshot_sink(reply: Any) -> None:
-        repl = repl_holder["repl"]
-        if repl is not None:
-            repl._last_reply_snapshot = reply
-
-    app = build_react_graph(
-        llm=llm,
-        tools=tools,
-        checkpointer=InMemorySaver(serde=make_repl_serde()),
-        on_call_snapshot=_call_snapshot_sink,
-        on_reply_snapshot=_reply_snapshot_sink,
-    )
-    loop = asyncio.get_running_loop()
-
-    def has_current_turn() -> bool:
-        repl = repl_holder["repl"]
-        return (
-            repl is not None
-            and repl._current_turn_task is not None
-            and not repl._current_turn_task.done()
+        tools, registry = await assemble_tools(settings, mcp_manager=mcp_manager)
+        console.print(
+            f"[dim]loaded {len(tools)} tools from {len(registry)} sources[/dim]"
         )
 
-    def bottom_toolbar() -> list[tuple[str, str]]:
-        # pt 同步协议: 每次 redraw 调一次. repl 还没装好 (启动初的窄窗口) →
-        # 返空 list, pt 显示空底栏不报错. 装好后读 repl.context_status() +
-        # format_toolbar 走 commit 1 的纯函数.
-        repl = repl_holder["repl"]
-        if repl is None:
-            return []
-        return format_toolbar(repl.context_status())
+        # forward reference: repl 在下面才构造,但 snapshot sink 需要在 build_react_graph
+        # 时注入。用 dict 占位,sink lambda 闭包读 repl_holder,REPL 赋值后自然生效。
+        repl_holder: dict[str, "Repl | None"] = {"repl": None}
 
-    source = StdinInputSource(
-        loop=loop,
-        has_current_turn=has_current_turn,
-        bottom_toolbar=bottom_toolbar,
-    )
-    try:
+        def _call_snapshot_sink(msgs: list[Any]) -> None:
+            repl = repl_holder["repl"]
+            if repl is not None:
+                repl._last_call_snapshot = list(msgs)
+
+        def _reply_snapshot_sink(reply: Any) -> None:
+            repl = repl_holder["repl"]
+            if repl is not None:
+                repl._last_reply_snapshot = reply
+
+        app = build_react_graph(
+            llm=llm,
+            tools=tools,
+            checkpointer=InMemorySaver(serde=make_repl_serde()),
+            on_call_snapshot=_call_snapshot_sink,
+            on_reply_snapshot=_reply_snapshot_sink,
+        )
+        loop = asyncio.get_running_loop()
+
+        def has_current_turn() -> bool:
+            repl = repl_holder["repl"]
+            return (
+                repl is not None
+                and repl._current_turn_task is not None
+                and not repl._current_turn_task.done()
+            )
+
+        def bottom_toolbar() -> list[tuple[str, str]]:
+            # pt 同步协议: 每次 redraw 调一次. repl 还没装好 (启动初的窄窗口) →
+            # 返空 list, pt 显示空底栏不报错. 装好后读 repl.context_status() +
+            # format_toolbar 走 commit 1 的纯函数.
+            repl = repl_holder["repl"]
+            if repl is None:
+                return []
+            return format_toolbar(repl.context_status())
+
+        source = StdinInputSource(
+            loop=loop,
+            has_current_turn=has_current_turn,
+            bottom_toolbar=bottom_toolbar,
+        )
         repl = Repl(
             app=app,
             console=console,

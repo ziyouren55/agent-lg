@@ -499,6 +499,135 @@ async def test_cancel_event_triggers_request_cancel_during_turn(
     assert "任务已取消" in out.getvalue()
 
 
+async def test_repl_run_does_not_auto_start_mcp_manager(
+    scripted_input: Any,
+) -> None:
+    """Regression: Repl.run() no longer owns MCP start lifecycle — run_repl does.
+
+    Ensures no double-start when run_repl starts manager before assemble and
+    passes it to Repl. Repl.__init__ must not call start(), and Repl.run()
+    must not call start() either.
+    """
+    from unittest.mock import AsyncMock
+
+    fake_mgr = AsyncMock()
+    source = scripted_input(["/exit"])
+
+    out_buf = StringIO()
+    console = Console(file=out_buf, force_terminal=False, no_color=True)
+    repl = Repl(
+        app=_FakeApp(),
+        console=console,
+        renderer_factory=lambda: _FakeRenderer(),
+        source=source,
+        mcp_manager=fake_mgr,
+    )
+
+    # After construction: start must not have been called yet.
+    fake_mgr.start.assert_not_called()
+
+    # After running (with immediate /exit): start still must not be called.
+    await repl.run()
+    fake_mgr.start.assert_not_called()
+
+
+async def test_run_repl_starts_manager_before_assemble(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regression: run_repl() must call mcp_manager.start() before assemble_tools.
+
+    Same root-cause as oneshot: McpSource.load() reads manager.list_tools()
+    at call time, so manager must be connected first or the tool list is empty.
+    """
+    from types import SimpleNamespace as SN
+    import asyncio as _asyncio
+
+    from agent_lg.cli import repl as repl_mod_local
+
+    calls: list[str] = []
+
+    class FakeMgr:
+        async def start(self, progress_cb=None) -> None:
+            calls.append("start")
+
+        async def stop(self) -> None:
+            calls.append("stop")
+
+    fake_mgr = FakeMgr()
+
+    async def _fake_assemble(settings, mcp_manager=None):
+        calls.append("assemble")
+        return ([], [])
+
+    def _fake_create_chat_model():
+        return object()
+
+    def _fake_get_settings():
+        return SN(
+            react_soft_limit=50,
+            react_extension_grants=3,
+            react_extension_size=50,
+            react_hard_ceiling=500,
+            mcp_enabled=True,
+            mcp_debug=False,
+            log_dir=None,
+            log_enabled=False,
+            log_max_files=10,
+            debug_force_tokenizer_estimate=False,
+            token_estimate_calibration=1.0,
+            compact_threshold_tokens=100_000,
+            compact_failure_streak_max=3,
+            tail_candidate_turns=10,
+            compact_summary_max_chars=10_000,
+            tool_output_max_chars_for_llm=4_000,
+            protected_tools_for_llm=[],
+        )
+
+    def _fake_build_react_graph(llm, tools, **kw):
+        # Return a fake app stub that Repl can use without error
+        return _FakeApp()
+
+    def _fake_make_repl_serde():
+        return None
+
+    # StdinInputSource needs a running event loop; we'll patch it entirely
+    class _FakeStdinSource:
+        def __init__(self, **kw): ...
+        cancel_event = _asyncio.Event()
+        async def read_line(self) -> str: raise EOFError
+        async def close(self) -> None: ...
+
+    monkeypatch.setattr(repl_mod_local, "McpManager", lambda *a, **kw: fake_mgr)
+    monkeypatch.setattr(repl_mod_local, "assemble_tools", _fake_assemble)
+    monkeypatch.setattr(repl_mod_local, "create_chat_model", _fake_create_chat_model)
+    monkeypatch.setattr(repl_mod_local, "build_react_graph", _fake_build_react_graph)
+    monkeypatch.setattr(repl_mod_local, "StdinInputSource", _FakeStdinSource)
+    monkeypatch.setattr(repl_mod_local, "load_dotenv", lambda: None)
+    # Patch get_settings via the local import inside run_repl
+    import agent_lg.config.settings as settings_mod
+    monkeypatch.setattr(settings_mod, "get_settings", _fake_get_settings)
+    import agent_lg.runtime.checkpoint as checkpoint_mod
+    monkeypatch.setattr(checkpoint_mod, "make_repl_serde", _fake_make_repl_serde)
+
+    import argparse
+    args = argparse.Namespace(no_mcp=False, mcp_config=None, mcp_debug=False, debug=False)
+    await repl_mod_local.run_repl(args)
+
+    assert "start" in calls, f"manager.start() was never called: {calls}"
+    assert "assemble" in calls, f"assemble_tools was never called: {calls}"
+    assert "stop" in calls, f"manager.stop() was never called: {calls}"
+
+    start_i = calls.index("start")
+    assemble_i = calls.index("assemble")
+    stop_i = calls.index("stop")
+    assert start_i < assemble_i, (
+        f"start() must precede assemble_tools(); got order: {calls}"
+    )
+    assert stop_i > assemble_i, (
+        f"stop() must come after assemble_tools(); got order: {calls}"
+    )
+
+
 async def test_repl_clears_cancel_event_each_turn(
     scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
