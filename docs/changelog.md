@@ -137,6 +137,87 @@ disconnect"独立状态需自己扩。
 
 **分支处置**：暂不合入 main、不 push；等 Plan B 也施工完再一起合。
 
+### MCP 集成 Plan B —— 装配 & CLI 接入（`feat/mcp-integration` 分支续 Plan A，17 commits，未合并）
+
+**里程碑**：REPL 启动看见 MCP banner 逐 server tick、`/mcp` slash 命令可
+运行时控制、LLM 能调 `mcp__<server>__<tool>` 工具（面板走 `server: tool(arg=preview)`
+摘要、错误带 `[MCP <server>]` 前缀）。端到端手测在真 filesystem MCP server 上
+全绿。**不含**：`tests/integration/mcp/` 自动化集成测试、手测清单 10 条形式化、
+README MCP 使用段 —— 归 Plan C。
+
+**逐 task 交付**（Task 0-13，subagent-driven-development）：
+
+- Task 0 (`db81b39` + fix `1c0629d`)：Plan A 尾巴清扫（6 Minor findings 全清）+
+  Roots handler 装配（生产路径 `list_roots_callback` 走 SDK `ClientSession.__init__`，
+  返 `ListRootsResult(roots=[Root(uri=file://<cwd>, name="workspace")])`）+
+  remote transport reconnect 装配（exp backoff 3 次）+ `disconnect()` 语义化
+  `connected → disabled`（区分"运行时禁用"vs"failed"）。
+- Task 1 (`c19a5a6` + fix `60be962`)：`McpManager` 骨架 —— `start(progress_cb)` +
+  `stop()` + `servers()` accessors。fix round 补 failed progress 事件覆盖 +
+  `stop()` 清 `_clients` 避免 Task 3 reload 循环里累积重复。
+- Task 2 (`6a40f10`)：`list_tools()` 聚合 + `list_servers()` 快照。
+- Task 3 (`4ec931d`)：`disable(name)` / `enable(name)` / `reload(name=None)`
+  运行时控制（幂等 + 未知 name 走 warning）。
+- Task 4 (`c8efed0`)：`tail_logs(name, lines=200)` — 走 `<log_dir>/mcp/<name>.log`
+  用 `deque(maxlen)` 内存安全。
+- Task 5 (`48feb40`)：`tools/mcp_source.py` — `McpSource` 是 `ToolSource` 契约
+  第三个实现 + `get_tool_timeout(name, default)` 提供 per-server timeout 查询。
+- Task 6 (`2541dc4`)：`assemble_tools(settings, mcp_manager=None)` 改造 —
+  内置+RAG 一批走 `wrap_tools(timeout=settings.tool_timeout_default_sec)`，
+  MCP tool 逐个 `wrap_tool(timeout=mcp_source.get_tool_timeout(...))`。
+- Task 7 (`60f4903`)：`Settings` 加 `mcp_enabled` / `mcp_timeout_default_sec` /
+  `mcp_debug` 三字段 + `.env.example` 追加 MCP 段。
+- Task 8 (`089fb58`)：CLI argparse `--no-mcp` / `--mcp-config PATH` /
+  `--mcp-debug` 三 flag。
+- Task 9 (`4bf846d` + fix `9158939`)：`run_repl` / `run_oneshot` 顶层构造
+  McpManager + try/finally 保 stop；`Repl.__init__` 收 `mcp_manager` 可空参数。
+  **fix round 修 correctness bug**：原来 `assemble_tools` 在 `manager.start()` 之前调，
+  `McpSource.load()` 返 `[]` 让图冻在无 MCP 工具的状态 —— reorder 到 start 先，
+  Repl 只接一个已启动的 manager（Option A：Repl 不再拥有 MCP 生命周期）。
+- Task 10 (`eeab8b3`)：`cli/banner.py` — `rich.Live` 逐 server tick（tty 分支）
+  + 非 tty sequential fallback；替换 run_repl/run_oneshot 里的裸 `manager.start()`。
+- Task 11 (`9c392d5`)：`cli/slash_mcp.py` — `/mcp` 单命令内部分派 5 个子命令
+  （无参列表、reload、enable、disable、logs）+ `rich.Table` 状态颜色。
+- Task 12 (`d4787c2`)：`cli/render.py::_format_tool_call_summary` 加 `mcp__`
+  前缀通用分派 —— `_render_mcp_generic(name, args)` 走 `server: tool(arg=preview)`
+  格式，不硬编具体 server。
+- Task 13 (`cdf104a` + fix `b474712`)：`mcp/__init__.py` `__all__` 追加 McpManager
+  （9→10 符号，插在 McpClient 之后不打乱 Plan A 顺序）。**fix round 修手测暴露的
+  anyio cancel scope bug**：MCP SDK 的 `stdio_client` 用 anyio TaskGroup，要求
+  同一 asyncio task 内 enter/exit；`McpManager.start`/`stop` 用 `create_task` +
+  `gather` 让 push 和 aclose 分不同 task 违反契约。单元测用 `FakeTransportCM`
+  逃过，真 SDK 抛 `"cancel scope in a different task"` + `stop` 泄漏
+  `CancelledError`。修法：串行 `for c in ...: await c.disconnect()`，
+  牺牲并行度换正确性（3 个 server 启动 ~6s vs 并行 ~2s，可接受）。加 2 个
+  regression test 用 `asyncio.current_task()` 断言 same-task affinity。
+
+**测试**：MCP 相关单元测约 20（Plan A 76 → Plan B 后 ~100+，含 test_manager 19、
+test_mcp_source 7、test_assembly 4+existing、test_banner 4、test_slash_mcp 9、
+test_render 5+existing）；全项目 941 passed / 6 skipped。
+
+**端到端手测**（controller 层验证）：起真 filesystem MCP server：
+- banner 逐 server tick 输出 `⏳ fs connecting... → ✓ fs 14 tools`
+- Roots handler **生产路径工作**：filesystem server 打
+  `Updated allowed directories from MCP roots: 1 valid directories`（Plan A 时
+  日志是 `Client does not support MCP Roots`，Task 0 装配后消失）
+- assemble_tools 返 20 工具（6 内置 + 14 MCP，全部 `mcp__fs__*` 前缀正确）
+- disable / enable / reload / stop 语义正确 + 无 anyio 报错
+
+**Plan A 遗留清理**（Task 0 一次收干净）：
+- `lifecycle.py` deprecation `get_event_loop().time()` → `get_running_loop().time()`
+- `_wait_until_gone(timeout_ms=0)` 早退
+- `_is_alive` 加 `psutil.AccessDenied` catch
+- `_expand_env_in_config_dict` 用 `_JsonValue` type alias 替代裸 `dict`
+- `test_adapter.py` test 侧 `dict[str, Any]` → `dict[str, object]`
+- `transport.py` env `{} → None` 决策注释显式化
+
+**Fix round 累计**：4 个 task 走了 fix 循环（Task 0/1/9/13），每个都是先 review
+发现问题、派 fix subagent、re-review 通过。fix wave 命中 3 类:测试覆盖缺口
+(Task 1 failed 事件)、correctness bug (Task 9 assemble 顺序错、Task 13 anyio
+cancel scope)、Plan A 遗留装配 (Task 0 Roots real wiring)。
+
+**分支处置**：仍不合入 main、不 push；Plan C 施工完再一起合。
+
 ---
 
 ## 2026-07-06
