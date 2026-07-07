@@ -61,6 +61,16 @@ class StdinInputSource:
         def _handle_ctrl_c(event: object) -> None:
             # 空闲期 Ctrl+C:set cancel_event + 让 pt 干净退出(无 exception)。
             # read_line 观察到 prompt_async 返回 None 后翻译 KeyboardInterrupt。
+            #
+            # 防重入:双击 Ctrl+C 时,pt 第一次 app.exit() 后 shutdown 是异步的
+            # (多个 tick),第二次 Ctrl+C 会再次触发本 binding。若对已在 exit
+            # 中的 app 再调 app.exit(),会做一次 cancel scope pop —— 但那个
+            # scope 已被第一次 exit pop 过 → anyio "Attempted to exit a cancel
+            # scope that isn't the current tasks's current cancel scope"。
+            # 用 cancel_event.is_set() 做幂等哨:第一次未 set,走完整路径;
+            # 第二次已 set,只 set(no-op)不再调 app.exit()。
+            if self._cancel_event.is_set():
+                return
             self._cancel_event.set()
             event.app.exit()  # type: ignore[attr-defined]
 

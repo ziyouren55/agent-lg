@@ -1,5 +1,80 @@
 # 变更记录
 
+## 2026-07-08 —— 方式 E:pt key binding 接管 Ctrl+C + shield 恢复(方案三部分收回)
+
+**分支**:`fix/sigint-pt-keybinding`,基于 `feat/mcp-integration` 切出,合回同一分支。
+
+**背景**:方案三(2026-07-07)合入后手测发现空闲期单击 Ctrl+C 直接抛 traceback。
+根因诊断:pt 3.x 在 raw mode 下把 tty ISIG 关闭(`vt100.py:262`),用户手按
+Ctrl+C 只产生 stdin 字节 `\x03`,**不产生 SIGINT signal**;方案三改造的
+signal handler 空闲期从未被激活。方案三 e2e 4 条全绿是盲点 —— e2e 用
+`_NoOpApp` 不启 MCP + `os.kill(pid, SIGINT)` 走 syscall 直发绕过 raw mode。
+
+**修法(方式 E)**:
+
+- **`src/agent_lg/cli/stdin_source.py`**:构造 `PromptSession(key_bindings=kb)`
+  时注入自定义 `KeyBindings`,override pt 默认 `@handle("c-c")` binding。
+  pt 默认行为 `event.app.exit(exception=KeyboardInterrupt())` → 抛 KI;
+  我们改为 `cancel_event.set() + event.app.exit()`(无 exception)→
+  `prompt_async` 干净返回 None → `read_line` 观察到 None → clear event
+  → `raise KeyboardInterrupt`。双击防重入:`if cancel_event.is_set(): return`
+  避免 pt 已在 shutdown 中时重复 `app.exit()`。
+- **`src/agent_lg/cli/stdin_source.py::_install_sigint_guard_unix`**:新增
+  `get_pt_app_exit` 可选参数。真 SIGINT 到达时(`os.kill` / 外部杀 /
+  非 raw mode 场景)handler 除 `cancel_event.set()` 外也调
+  `loop.call_soon_threadsafe(session.app.exit)` 让 `prompt_async` 打断,
+  与 pt binding 路径出口对齐(都是 `prompt_async` 返回 None)。
+- **`src/agent_lg/cli/stdin_source.py::read_line`**:从方案三的 asyncio.wait
+  双等**大简化**为直接 `await prompt_async` + 判 None → 翻译 KI。空闲期
+  无 signal path,不再需要在同一层等 signal event。
+- **`src/agent_lg/cli/repl.py` + `src/agent_lg/cli/oneshot.py`**:**恢复**
+  方案三拆除的 `asyncio.shield(mcp_manager.stop())` + `try/except
+  CancelledError` 补丁。方案三假设 shield 是给 signal path 用的 —— 手测
+  证明**即使 `/exit`**(不走 SIGINT)也撞 anyio "different task cancel
+  scope",根因是 MCP stdio_client 的 anyio TaskGroup shutdown 阶段自身的
+  scope cancel 传播,与 signal 无关。shield 必要,方案三拆除是错的。
+- **单测**:`tests/unit/cli/test_stdin_source.py` 里 4 条方案三 asyncio.wait
+  双等分支测**删除**;新增 4 条方式 E 测(正常返回 / None→KI + clear /
+  EOF 冒泡 / key binding 装配检查)。922 unit tests 全绿。
+
+**方案三的净收益(不 revert)**:
+
+- 方式 E 让用户手按 Ctrl+C 单击提示、双击退出走通(方案三之前根本走不通)
+- `has_current_turn` closure 彻底删除 —— handler 逻辑收敛,`_request_cancel`
+  是唯一取消入口。Phase 2B subagent tree cascade 只需在集中点加一行
+  `token.cancel_tree()`,不用改 handler
+- pt 交互层与 signal 层解耦认知:前端 native cancellation(Web/TUI 未来
+  接入时)可照抄"binding/handler → set event → 主循环消费"这条 pattern
+- CancellationToken tree cascade 就绪:Layer 3 一字未改
+
+**残留(defer 到 backlog)**:
+
+- MCP shutdown 阶段 2 条 anyio "different task cancel scope" warning
+  (shield 独立 task 与 REPL main task 跨 task 关 AsyncExitStack)——
+  cosmetic 无害,与 `docs/todo.md` Backlog "anyio TaskGroup 并发化改造"
+  合并处理(每个 client 独立 task 用 shield 隔离能自然消除)
+- 方案三 spec(`mydocs/specs/2026-07-07-sigint-guard-cancel-event-design.md`)
+  的 "shield 可拆除"假设作废;根因笔记落 `mydocs/problems/2026-07-08-
+  pt-raw-mode-swallows-sigint.md`。方案三 spec **不删**,作为"假设错误
+  被手测推翻"的历史记录
+
+**Phase 2B subagent 施工前置洞察**:
+
+- **e2e 盲点**:方案三 e2e 用空 `_NoOpApp` 骗过了 opus final review。Phase 2B
+  必须有含真 subagent(至少最小 async task)的 e2e,不能纯 mock
+- **anyio scope task-affinity**:worker 若也用 anyio TaskGroup(比如跑真
+  MCP client),cleanup 路径要用 shield 或独立 task 隔离
+- **取消入口收敛**:signal / stdin byte / Web message / TUI event 都应
+  通向同一 `cancel_event` 或未来的 `token.cancel_tree()`。Layer 1 不再
+  判"任务期/空闲期",判断在 `_request_cancel` 集中点
+
+**关联**:
+- Spec: `mydocs/specs/2026-07-07-sigint-guard-cancel-event-design.md`(假设错误已在 problem 笔记标注)
+- Plan: `docs/superpowers/plans/2026-07-07-sigint-guard-cancel-event-plan.md`
+- 根因笔记: `mydocs/problems/2026-07-08-pt-raw-mode-swallows-sigint.md`(本地不追踪)
+
+---
+
 ## 2026-07-07 —— SIGINT 单入口重写 + shield 拆除(方案三)
 
 **分支**:`feat/sigint-cancel-event-single-entry`,已合回 `feat/mcp-integration`。
