@@ -71,8 +71,10 @@ async def run_oneshot(args: argparse.Namespace) -> None:
         # MCP 服务器必须在 assemble_tools 之前 start：
         # McpSource.load() 调用 manager.list_tools()，若 manager 未连接则返回
         # []，导致 graph 以空 MCP 工具集冻结，LLM 看不到任何 mcp__* 工具。
+        # Plan B Task 10: 走 banner，逐 server Rich Live tick。
         if mcp_manager is not None:
-            await mcp_manager.start()
+            from agent_lg.cli.banner import print_mcp_banner
+            await print_mcp_banner(console, mcp_manager, debug=settings.mcp_debug)
 
         # 工具装配集中在顶层做一次(含 MCP tools)
         tools, registry = await assemble_tools(settings, mcp_manager=mcp_manager)
