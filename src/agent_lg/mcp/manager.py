@@ -1,0 +1,156 @@
+"""McpManager: 聚合多 McpClient,对外暴露单 API。
+
+对内:遍历 load_mcp_config() 结果建 McpClient,并行 connect/disconnect。
+对外:tools/mcp_source.py + cli/slash_mcp.py 唯一入口。
+
+设计准则:
+- 单个 server 连接失败不阻断其他(遵循 Plan A McpClient.connect 已做的
+  "不 raise 语义";Manager 层 gather 用 return_exceptions=True 兜)。
+- progress_cb 是同步回调,payload 用 dict 保持向前兼容(未来加字段不改
+  签名)。
+- client_factory 参数允许测试注入 TrackingClient;默认走真 McpClient。
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+from typing import Callable, Protocol
+
+from agent_lg.config.settings import Settings
+from agent_lg.mcp.client import McpClient
+from agent_lg.mcp.config import McpServerConfig, load_mcp_config
+
+_logger = logging.getLogger(__name__)
+
+
+# progress_cb 签名:(event_type, server_name, payload_dict)
+# event_type ∈ {"start", "connected", "failed"}
+# payload:
+#   "start"     → {}
+#   "connected" → {"tool_count": int}
+#   "failed"    → {"error": str}
+ProgressCallback = Callable[[str, str, dict[str, object]], None]
+
+
+class _ClientFactory(Protocol):
+    def __call__(
+        self,
+        name: str,
+        config: McpServerConfig,
+        timeout_default: int,
+    ) -> McpClient:
+        ...
+
+
+def _default_client_factory(
+    name: str,
+    config: McpServerConfig,
+    timeout_default: int,
+) -> McpClient:
+    return McpClient(name=name, config=config, timeout_default=timeout_default)
+
+
+class McpManager:
+    """聚合多个 McpClient,提供生命周期编排 + 状态查询 + 运行时开关。
+
+    Task 1 交付:__init__ / start / stop / servers。
+    Task 2+ 追加:list_tools / list_servers / reload / disable / enable / tail_logs。
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        cli_config_path: Path | None = None,
+        *,
+        client_factory: _ClientFactory | None = None,
+    ) -> None:
+        self._settings = settings
+        self._config_path = cli_config_path
+        self._client_factory = client_factory or _default_client_factory
+
+        # 已建的 client 实例(含 enabled/disabled 状态由 client 自己维护;
+        # config.enabled=False 的 server 不进这个 dict)
+        self._clients: dict[str, McpClient] = {}
+        # 运行时被 `/mcp disable` 的 server 名。这些 server 有 config 但不
+        # 建 client;下次 reload 若还在集合里也跳过。用户重启进程后重置。
+        self._disabled: set[str] = set()
+
+    # ---------- read-only accessors ----------
+
+    def servers(self) -> dict[str, McpClient]:
+        """只读返回当前 client 字典的浅拷贝。给测试和 slash 命令用。"""
+        return dict(self._clients)
+
+    # ---------- lifecycle ----------
+
+    async def start(self, progress_cb: ProgressCallback | None = None) -> None:
+        """加载配置 + 并行连接所有 enabled 且未被运行时 disable 的 server。
+
+        - 单个 server connect 失败:client 内部标 failed,不 raise。
+          Manager 用 gather(return_exceptions=True) 双重兜底
+          (若 TrackingClient 之类的 fake 直接 raise 也不会拖垮 start)。
+        - progress_cb 每 server 触发 start/connected/failed 事件。
+        """
+        configs = load_mcp_config(self._config_path)
+
+        tasks: list[asyncio.Task] = []
+        for name, cfg in configs.items():
+            # 顶层 enabled=False:直接跳过,连 client 都不建
+            if not cfg.enabled:
+                continue
+            if name in self._disabled:
+                continue
+
+            client = self._client_factory(
+                name,
+                cfg,
+                self._settings.mcp_timeout_default_sec,
+            )
+            self._clients[name] = client
+
+            async def _connect_one(n=name, c=client):
+                if progress_cb is not None:
+                    progress_cb("start", n, {})
+                try:
+                    await c.connect()
+                except Exception as exc:
+                    # client.connect 本应吞 exc + 标 failed;这里是兜底
+                    # (TrackingClient 之类 fake 可能没走那条路径)
+                    _logger.warning(
+                        "mcp manager: unexpected exc from %r.connect: %s",
+                        n, exc,
+                    )
+                    if progress_cb is not None:
+                        progress_cb("failed", n, {"error": str(exc)})
+                    return
+
+                # 用 status 判定 connected 还是 failed
+                from agent_lg.mcp.types import McpServerStatus
+                if c.status is McpServerStatus.connected:
+                    if progress_cb is not None:
+                        progress_cb(
+                            "connected", n,
+                            {"tool_count": len(c.list_tools())},
+                        )
+                else:
+                    if progress_cb is not None:
+                        progress_cb(
+                            "failed", n,
+                            {"error": getattr(c, "error", None) or "unknown"},
+                        )
+
+            tasks.append(asyncio.create_task(_connect_one()))
+
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def stop(self) -> None:
+        """并行 disconnect 所有 client。graceful=True(不强杀,依赖 SDK 关子进程)。"""
+        if not self._clients:
+            return
+        tasks = [
+            asyncio.create_task(c.disconnect())
+            for c in self._clients.values()
+        ]
+        await asyncio.gather(*tasks, return_exceptions=True)

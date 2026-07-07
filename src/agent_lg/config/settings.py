@@ -140,6 +140,11 @@ class Settings(BaseSettings):
         default=300.0, alias="TOOL_TIMEOUT_MAX_SEC"
     )
 
+    # Task 7 preview — full description lands in Plan B Task 7
+    mcp_timeout_default_sec: int = Field(
+        default=60, alias="MCP_TIMEOUT_DEFAULT_SEC", gt=0,
+    )
+
     llm_http_capture_enabled: bool = Field(
         default=False, alias="LLM_HTTP_CAPTURE_ENABLED"
     )
