@@ -42,6 +42,8 @@ Plan C：`docs/superpowers/plans/2026-07-06-mcp-integration-plan-C.md`（~5 comm
 
 ## Backlog（不紧急，出现具体需求再做）
 
+- **sigint guard 统一到 cancel_event（治本方案，Phase 2B 一并做）**：现状是空闲期 SIGINT 走 `signal.default_int_handler` 抛 KI，同时 asyncio event loop 底层也 cancel main task（Python 3.11+ 内建行为）。双击 Ctrl+C 退出 REPL 时，main task 已被 cancel，`run_repl`/`run_oneshot` 的 `finally: await mcp_manager.stop()` 里 anyio stdio_client 关 AsyncExitStack 撞 "cancel scope isn't current task's current cancel scope"。**2026-07-07 已用 `asyncio.shield` 止血**（`cli/repl.py` + `cli/oneshot.py`）——外层 cancel 传播时 stop 仍能干净跑完 shutdown 阶梯。**治本方案**：改 `stdin_source._install_sigint_guard_unix` 让空闲期 SIGINT 也走 `cancel_event.set` 而非 `default_int_handler`，REPL 主循环空闲分支从 `except KeyboardInterrupt` 改成 `asyncio.wait([read_line, cancel_event.wait()])`，从根源上不让 asyncio 底层 cancel main task。**触发条件**：任一即启动 —— (1) Phase 2B subagent 落地（signal→token 树整合最干净）；(2) Web/TUI 前端接入（Web 无 SIGINT，只有"点取消按钮"，与 SIGINT 走同一 token 入口）；(3) 全局 turn/session timeout 加入；(4) shield/except CancelledError 数量涨到 3+ 处，需要整合。做时把 `cli/repl.py`+`cli/oneshot.py` 的 shield 拆掉、`_should_exit` 保留（正常 return 路径本来就该走）。
+
 - **wire overhead 显式建模**：2026-07-06 补齐 tool schema + system prompt 后 e2e 观测到剩余 ~800 tokens 偏差，来自 Anthropic wire 包装（tool 定义 provider-specific 编码、message envelope、metadata）。这是固定 overhead 不随对话放大，未纳入 calibration（乘法系数会在长对话下过头）。如未来引入 subagent（不同 tools 白名单、每 worker 一份 system prompt）导致 wire overhead 显著且波动 —— 考虑给 estimate 加 `wire_overhead_tokens: int = 0` 加法项，e2e 阈值可从 25% 收紧到 10% 以内。**(2026-07-07 更新)** 原文提到的"tools_schema_text 在 pick_split_point 内部还透传是 Task 1 遗留"已在 `424797e` 清掉；剩余 backlog 只剩 wire_overhead 显式加法项一件事。
 
 ## Phase 1（已完成，归档至 changelog / roadmap）

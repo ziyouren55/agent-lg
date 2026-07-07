@@ -560,4 +560,27 @@ async def run_repl(args: argparse.Namespace) -> None:
         await repl.run()
     finally:
         if mcp_manager is not None:
-            await mcp_manager.stop()
+            # asyncio.shield 保护 stop() 免受外层 cancel 传播影响。
+            #
+            # 背景:REPL 空闲期用户按 Ctrl+C 时,除了走 sigint_guard 的
+            # default_int_handler 抛 KI 到 read_line,asyncio event loop 底层
+            # (Python 3.11+ 内建行为) 也会给主 task 打 cancel。前者被 Repl.run
+            # 里的 _handle_idle_interrupt 双击窗口逻辑吃掉,后者会让 main task
+            # 到达此 finally 时已处于 cancelled 状态。若直接 await stop(),
+            # 里面的 anyio stdio_client AsyncExitStack.aclose() 会检查 cancel
+            # scope 与 push 时不一致 → 抛 "cancel scope isn't current tasks's
+            # current cancel scope"。
+            #
+            # shield 内部包一个独立 task 跑 stop(),不属于 main task cancel scope,
+            # anyio scope 关闭时无 cancel 干扰,能干净跑完 shutdown 阶梯。
+            # shield 只保护里面,不保护外面的 await 点 —— 所以还得 try/except
+            # CancelledError,把这个"外层 cancel 已经到" 的正常终态吃掉。
+            #
+            # 长远方案:Phase 2B subagent 落地时同步重写 sigint guard,让空闲期
+            # SIGINT 也走 cancel_event/token 而非 default_int_handler —— 从根源
+            # 上不让 asyncio 底层 cancel main task,shield 那时可拆掉。详见
+            # docs/todo.md Backlog "sigint guard 统一到 cancel_event"。
+            try:
+                await asyncio.shield(mcp_manager.stop())
+            except asyncio.CancelledError:
+                pass
