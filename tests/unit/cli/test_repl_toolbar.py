@@ -241,7 +241,6 @@ def test_stdin_source_accepts_bottom_toolbar_kwarg() -> None:
         ):
             source = StdinInputSource(
                 loop=loop,
-                has_current_turn=lambda: False,
                 bottom_toolbar=lambda: [("", "test")],
             )
             assert source._session.bottom_toolbar is not None

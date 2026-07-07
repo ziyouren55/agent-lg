@@ -103,8 +103,10 @@ class Repl:
             )
         else:
             self._sink = EventLogSink(enabled=False)
-        # 当前 turn 的 task。前端（StdinInputSource）的 sigint handler 通过
-        # has_current_turn closure 间接读这个引用。
+        # 当前 turn 的 task。方案三(2026-07-07)前 sigint handler 通过
+        # has_current_turn closure 读它区分空闲/任务期;方案三后 handler
+        # 一律 set cancel_event,该字段现在只给 _request_cancel 与 bottom_toolbar
+        # (读 context_status 那条链)用。
         self._current_turn_task: asyncio.Task[Any] | None = None
         self._current_token: CancellationToken | None = None
         # bottom_toolbar 数据快照: 每个 turn 结束后从 state 读 last_input_tokens
@@ -524,14 +526,6 @@ async def run_repl(args: argparse.Namespace) -> None:
         )
         loop = asyncio.get_running_loop()
 
-        def has_current_turn() -> bool:
-            repl = repl_holder["repl"]
-            return (
-                repl is not None
-                and repl._current_turn_task is not None
-                and not repl._current_turn_task.done()
-            )
-
         def bottom_toolbar() -> list[tuple[str, str]]:
             # pt 同步协议: 每次 redraw 调一次. repl 还没装好 (启动初的窄窗口) →
             # 返空 list, pt 显示空底栏不报错. 装好后读 repl.context_status() +
@@ -543,7 +537,6 @@ async def run_repl(args: argparse.Namespace) -> None:
 
         source = StdinInputSource(
             loop=loop,
-            has_current_turn=has_current_turn,
             bottom_toolbar=bottom_toolbar,
         )
         repl = Repl(
