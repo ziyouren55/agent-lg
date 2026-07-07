@@ -87,11 +87,7 @@ async def run_oneshot(args: argparse.Namespace) -> None:
     finally:
         await renderer.finalize()
         if mcp_manager is not None:
-            # asyncio.shield 保护 stop 免受外层 cancel 传播影响 —— 与 repl.py
-            # run_repl finally 同理。oneshot 场景更少见,主要覆盖用户中途
-            # Ctrl+C 打断的路径。详见 repl.py 里的长注释。
-            try:
-                await asyncio.shield(mcp_manager.stop())
-            except asyncio.CancelledError:
-                pass
+            # 方案三(2026-07-07)后:SIGINT 不再让 asyncio event loop cancel
+            # main task,shield 补丁拆除。详见 repl.py 里的说明。
+            await mcp_manager.stop()
 
