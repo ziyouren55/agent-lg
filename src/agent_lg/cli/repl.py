@@ -85,6 +85,15 @@ class Repl:
             # 测试场景兜底:settings=None 时给 default preset
             self.recursion_config = RuntimeRecursionConfig(**PRESETS["default"])
         self._last_interrupt_at = 0.0
+        # 双击 Ctrl+C 退出走 flag + return 路径,不 raise SystemExit。
+        # 历史原因:SystemExit 从 Repl.run 冒到 asyncio 顶层时会激活外层
+        # cancel scope,让 run_repl 的 `finally: await mcp_manager.stop()`
+        # 内部 AsyncExitStack.aclose() 撞 anyio task-affinity 契约
+        # ("cancel scope that isn't the current tasks's current cancel scope")。
+        # 改成 flag: _handle_idle_interrupt 双击时置 True,主循环检测后 return
+        # —— 与 Ctrl+D / /exit 已在用的正常 return 路径对齐,asyncio 无 cancel
+        # 传播,stop() 里 anyio scope 关得干净。
+        self._should_exit = False
         # 启动时建 sink，整个 session 共享（一次启动一个日志文件）
         if settings is not None:
             self._sink: EventLogSink = open_session(
@@ -214,6 +223,10 @@ class Repl:
                     # 空闲提示符按 Ctrl+C：避免误触，走双击窗口才真退出，
                     # 第一次只提示
                     self._handle_idle_interrupt()
+                    if self._should_exit:
+                        # 双击窗口触发 —— 走 return 路径 (等价 Ctrl+D / /exit),
+                        # 让 asyncio 无 cancel 传播地走到 run_repl finally
+                        return
                     continue
 
                 if not line.strip():
@@ -309,6 +322,12 @@ class Repl:
         """空闲提示符按 Ctrl+C：双击窗口内退出，否则只提示。
 
         防误触：单次 Ctrl+C 不应让用户丢掉 REPL 会话和跨轮记忆。
+
+        双击退出走 self._should_exit flag,不 raise SystemExit —— SystemExit
+        冒到 asyncio 顶层会触发 cancel scope 传播,让 run_repl 的
+        finally: await mcp_manager.stop() 里的 AsyncExitStack.aclose() 撞
+        anyio task-affinity 契约。走 flag 后主循环 return,与 Ctrl+D / /exit
+        对齐,stop() 内 anyio scope 关得干净。
         """
         now = time.monotonic()
         if (
@@ -317,7 +336,8 @@ class Repl:
         ):
             self.console.print("[bold red]bye[/bold red]")
             self._last_interrupt_at = 0.0
-            raise SystemExit(0)
+            self._should_exit = True
+            return
         self._last_interrupt_at = now
         self.console.print(
             "[yellow]再按一次 Ctrl+C 退出（或输入 /exit）。[/yellow]"
@@ -540,4 +560,27 @@ async def run_repl(args: argparse.Namespace) -> None:
         await repl.run()
     finally:
         if mcp_manager is not None:
-            await mcp_manager.stop()
+            # asyncio.shield 保护 stop() 免受外层 cancel 传播影响。
+            #
+            # 背景:REPL 空闲期用户按 Ctrl+C 时,除了走 sigint_guard 的
+            # default_int_handler 抛 KI 到 read_line,asyncio event loop 底层
+            # (Python 3.11+ 内建行为) 也会给主 task 打 cancel。前者被 Repl.run
+            # 里的 _handle_idle_interrupt 双击窗口逻辑吃掉,后者会让 main task
+            # 到达此 finally 时已处于 cancelled 状态。若直接 await stop(),
+            # 里面的 anyio stdio_client AsyncExitStack.aclose() 会检查 cancel
+            # scope 与 push 时不一致 → 抛 "cancel scope isn't current tasks's
+            # current cancel scope"。
+            #
+            # shield 内部包一个独立 task 跑 stop(),不属于 main task cancel scope,
+            # anyio scope 关闭时无 cancel 干扰,能干净跑完 shutdown 阶梯。
+            # shield 只保护里面,不保护外面的 await 点 —— 所以还得 try/except
+            # CancelledError,把这个"外层 cancel 已经到" 的正常终态吃掉。
+            #
+            # 长远方案:Phase 2B subagent 落地时同步重写 sigint guard,让空闲期
+            # SIGINT 也走 cancel_event/token 而非 default_int_handler —— 从根源
+            # 上不让 asyncio 底层 cancel main task,shield 那时可拆掉。详见
+            # docs/todo.md Backlog "sigint guard 统一到 cancel_event"。
+            try:
+                await asyncio.shield(mcp_manager.stop())
+            except asyncio.CancelledError:
+                pass

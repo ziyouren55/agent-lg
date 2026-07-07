@@ -313,12 +313,19 @@ async def test_repl_idle_first_ctrl_c_does_not_exit(
 async def test_repl_idle_double_ctrl_c_within_window_exits(
     scripted_input: Any,
 ) -> None:
-    """空闲提示符 1 秒内连按两次 Ctrl+C：退出。"""
+    """空闲提示符 1 秒内连按两次 Ctrl+C：退出。
+
+    历史修法: 原 _handle_idle_interrupt 双击时 raise SystemExit(0)。
+    fix/ctrl-c-double-exit-anyio 改成 set self._should_exit = True + return —— 让主
+    循环走正常 return 路径 (与 Ctrl+D / /exit 对齐),避免 SystemExit 冒到 asyncio
+    顶层激活外层 cancel scope 撞 MCP anyio task-affinity。
+    断言:run() 正常返回 + "bye" 输出 + _should_exit 标记为真。
+    """
     source = scripted_input([KeyboardInterrupt(), KeyboardInterrupt()])
     repl, out = _make_repl(_FakeApp(), source=source)
-    with pytest.raises(SystemExit):
-        await repl.run()
+    await repl.run()  # 不应抛 SystemExit
     assert "bye" in out.getvalue()
+    assert repl._should_exit is True
 
 
 async def test_repl_idle_double_ctrl_c_outside_window_does_not_exit() -> None:
