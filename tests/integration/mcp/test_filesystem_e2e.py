@@ -62,13 +62,23 @@ def _fs_server_config(root: Path) -> StdioServerConfig:
 def tmp_workspace() -> Path:
     """建独立 tmpdir 作为 filesystem server 的 root。测试结束自动清理。
 
-    macOS 注意: tempfile 返回 /var/folders/... 但这是指向 /private/var/... 的
-    符号链接。@modelcontextprotocol/server-filesystem 用 fs.realpath 解析 roots,
-    但检查 read_file 的 path 参数时不做 realpath。所以需要 resolve() 以避免路径
-    不匹配导致 "Access denied"。
+    关键决策: tmpdir 必须在 **cwd 内部**,原因:
+    - filesystem server 从 stdio args 拿到 root = <tmpdir>
+    - McpClient._build_roots_callback 告诉 server 允许 = cwd (spec 契约)
+    - server 取两者交集; 若 tmpdir 不在 cwd 下, 交集空 → "Access denied"
+    - 这匹配生产使用姿态: 用户在项目目录起 agent, mcp.json 里配的路径就
+      在项目下。e2e 测试也应遵守同一契约。
+
+    路径 resolve() 消除符号链接不确定性 (macOS /tmp → /private/tmp)。
     """
-    with tempfile.TemporaryDirectory(prefix="mcp-e2e-") as td:
-        yield Path(td).resolve()
+    import shutil as _sh
+    base = (Path.cwd() / ".pytest-mcp-e2e").resolve()
+    base.mkdir(exist_ok=True)
+    td = Path(tempfile.mkdtemp(prefix="ws-", dir=str(base))).resolve()
+    try:
+        yield td
+    finally:
+        _sh.rmtree(td, ignore_errors=True)
 
 
 def _fake_settings(tmp_path: Path) -> SimpleNamespace:
