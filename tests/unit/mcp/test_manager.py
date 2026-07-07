@@ -585,3 +585,85 @@ async def test_manager_tail_logs_respects_log_dir_setting(monkeypatch, tmp_path)
 
     manager = McpManager(settings=settings)
     assert "hello" in manager.tail_logs("srv", lines=10)
+
+
+# ---------- anyio task-affinity regression ----------
+
+
+async def test_manager_start_stop_serial_task_affinity(monkeypatch, tmp_path):
+    """Regression for anyio task-affinity bug.
+
+    Fake client records which asyncio task connect/disconnect run in.
+    connect and disconnect for the SAME client must run in the same task,
+    not in tasks launched via asyncio.create_task in Manager.
+    """
+    import asyncio
+    import json
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    cfg_dir = tmp_path / ".agent-lg"
+    cfg_dir.mkdir()
+    (cfg_dir / "mcp.json").write_text(json.dumps({
+        "mcpServers": {
+            "a": {"type": "stdio", "command": "npx"},
+        }
+    }), encoding="utf-8")
+
+    task_ids: dict[str, list] = {"connect": [], "disconnect": []}
+
+    class TaskAffinityClient(TrackingClient):
+        async def connect(self):
+            task_ids["connect"].append(asyncio.current_task())
+            await super().connect()
+
+        async def disconnect(self):
+            task_ids["disconnect"].append(asyncio.current_task())
+            await super().disconnect()
+
+    def _factory(name, config, timeout_default, **kw):
+        return TaskAffinityClient(name)
+
+    manager = McpManager(settings=_fake_settings(), client_factory=_factory)
+    await manager.start()
+    await manager.stop()
+
+    # KEY ASSERTION: connect and disconnect for the same server both ran in
+    # THE SAME asyncio task (the caller's task, not a create_task spawn)
+    assert len(task_ids["connect"]) == 1
+    assert len(task_ids["disconnect"]) == 1
+    assert task_ids["connect"][0] is task_ids["disconnect"][0], (
+        "connect and disconnect must run in the same asyncio task "
+        "(anyio cancel scope task-affinity requirement)"
+    )
+
+
+async def test_manager_stop_completes_without_cancelled_error(monkeypatch, tmp_path):
+    """Regression: stop() must never propagate CancelledError to caller.
+
+    Old code used asyncio.gather(return_exceptions=True), but if the tasks
+    were interrupted by cancel scope violations from anyio, the exception
+    would still surface (return_exceptions doesn't intercept CancelledError).
+    """
+    import json
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    cfg_dir = tmp_path / ".agent-lg"
+    cfg_dir.mkdir()
+    (cfg_dir / "mcp.json").write_text(json.dumps({
+        "mcpServers": {
+            "a": {"type": "stdio", "command": "npx"},
+            "b": {"type": "stdio", "command": "npx"},
+        }
+    }), encoding="utf-8")
+
+    def _factory(name, config, timeout_default, **kw):
+        return TrackingClient(name)
+
+    manager = McpManager(settings=_fake_settings(), client_factory=_factory)
+    await manager.start()
+    # Must complete without propagating exception
+    await manager.stop()
+    # All servers disconnected
+    assert len(manager.servers()) == 0

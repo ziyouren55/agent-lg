@@ -1,18 +1,21 @@
 """McpManager: 聚合多 McpClient,对外暴露单 API。
 
-对内:遍历 load_mcp_config() 结果建 McpClient,并行 connect/disconnect。
+对内:遍历 load_mcp_config() 结果建 McpClient,串行 connect/disconnect。
 对外:tools/mcp_source.py + cli/slash_mcp.py 唯一入口。
 
 设计准则:
 - 单个 server 连接失败不阻断其他(遵循 Plan A McpClient.connect 已做的
-  "不 raise 语义";Manager 层 gather 用 return_exceptions=True 兜)。
+  "不 raise 语义";Manager 层串行 try/except 兜)。
 - progress_cb 是同步回调,payload 用 dict 保持向前兼容(未来加字段不改
   签名)。
 - client_factory 参数允许测试注入 TrackingClient;默认走真 McpClient。
+- connect/disconnect 串行执行(非 asyncio.create_task 并行):MCP SDK 的
+  stdio_client 用 anyio TaskGroup,要求同一 asyncio task 内 enter/exit
+  AsyncExitStack CM。并行 create_task 会违反 anyio cancel scope 任务亲和性,
+  导致 "Attempted to exit cancel scope in a different task than it was entered in"。
 """
 from __future__ import annotations
 
-import asyncio
 import logging
 from pathlib import Path
 from typing import Callable, Protocol
@@ -22,7 +25,7 @@ from langchain_core.tools import BaseTool
 from agent_lg.config.settings import Settings
 from agent_lg.mcp.client import McpClient
 from agent_lg.mcp.config import McpServerConfig, load_mcp_config
-from agent_lg.mcp.types import ServerStateSnapshot
+from agent_lg.mcp.types import McpServerStatus, ServerStateSnapshot
 
 _logger = logging.getLogger(__name__)
 
@@ -88,16 +91,19 @@ class McpManager:
     # ---------- lifecycle ----------
 
     async def start(self, progress_cb: ProgressCallback | None = None) -> None:
-        """加载配置 + 并行连接所有 enabled 且未被运行时 disable 的 server。
+        """加载配置 + 串行连接所有 enabled 且未被运行时 disable 的 server。
+
+        串行(而非 asyncio.gather 并行)是因为 MCP SDK 的 stdio_client 用 anyio,
+        要求同一 async context manager 在同一 asyncio task 内 enter/exit。
+        并行 create_task 会导致 "cancel scope in a different task" 运行时错误。
 
         - 单个 server connect 失败:client 内部标 failed,不 raise。
-          Manager 用 gather(return_exceptions=True) 双重兜底
-          (若 TrackingClient 之类的 fake 直接 raise 也不会拖垮 start)。
-        - progress_cb 每 server 触发 start/connected/failed 事件。
+          try/except 兜底(若 TrackingClient 之类的 fake 直接 raise 也不会
+          拖垮 start)。
+        - progress_cb 每 server 顺序触发 start/connected/failed 事件。
         """
         configs = load_mcp_config(self._config_path)
 
-        tasks: list[asyncio.Task] = []
         for name, cfg in configs.items():
             # 顶层 enabled=False:直接跳过,连 client 都不建
             if not cfg.enabled:
@@ -112,55 +118,55 @@ class McpManager:
             )
             self._clients[name] = client
 
-            async def _connect_one(n=name, c=client):
+            if progress_cb is not None:
+                progress_cb("start", name, {})
+            try:
+                await client.connect()
+            except Exception as exc:
+                # client.connect 本应吞 exc + 标 failed;这里是兜底
+                # (TrackingClient 之类 fake 可能没走那条路径)
+                _logger.warning(
+                    "mcp manager: unexpected exc from %r.connect: %s",
+                    name, exc,
+                )
                 if progress_cb is not None:
-                    progress_cb("start", n, {})
-                try:
-                    await c.connect()
-                except Exception as exc:
-                    # client.connect 本应吞 exc + 标 failed;这里是兜底
-                    # (TrackingClient 之类 fake 可能没走那条路径)
-                    _logger.warning(
-                        "mcp manager: unexpected exc from %r.connect: %s",
-                        n, exc,
+                    progress_cb("failed", name, {"error": str(exc)})
+                continue
+
+            # 用 status 判定 connected 还是 failed
+            if client.status is McpServerStatus.connected:
+                if progress_cb is not None:
+                    progress_cb(
+                        "connected", name,
+                        {"tool_count": len(client.list_tools())},
                     )
-                    if progress_cb is not None:
-                        progress_cb("failed", n, {"error": str(exc)})
-                    return
-
-                # 用 status 判定 connected 还是 failed
-                from agent_lg.mcp.types import McpServerStatus
-                if c.status is McpServerStatus.connected:
-                    if progress_cb is not None:
-                        progress_cb(
-                            "connected", n,
-                            {"tool_count": len(c.list_tools())},
-                        )
-                else:
-                    if progress_cb is not None:
-                        progress_cb(
-                            "failed", n,
-                            {"error": getattr(c, "error", None) or "unknown"},
-                        )
-
-            tasks.append(asyncio.create_task(_connect_one()))
-
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            else:
+                if progress_cb is not None:
+                    progress_cb(
+                        "failed", name,
+                        {"error": getattr(client, "error", None) or "unknown"},
+                    )
 
     async def stop(self) -> None:
-        """并行 disconnect 所有 client,清空 _clients 字典。
+        """串行 disconnect 所有 client,清空 _clients 字典。
+
+        串行(而非 asyncio.gather 并行)是因为 MCP SDK 的 stdio_client 用 anyio,
+        要求同一 async context manager 在同一 asyncio task 内 enter/exit。
+        单元测试用 FakeTransportCM 逃过这个契约,但真 SDK 会抛
+        "cancel scope in a different task"。
 
         清 _clients 让下次 start() / reload() 从干净状态开始
         (避免累积重复实例)。graceful=True(不强杀,依赖 SDK 关子进程)。
         """
         if not self._clients:
             return
-        tasks = [
-            asyncio.create_task(c.disconnect())
-            for c in self._clients.values()
-        ]
-        await asyncio.gather(*tasks, return_exceptions=True)
+        for c in list(self._clients.values()):
+            try:
+                await c.disconnect()
+            except Exception as exc:
+                _logger.warning(
+                    "mcp manager: stop client error: %s", exc,
+                )
         self._clients.clear()
 
     def list_tools(self) -> list[BaseTool]:
