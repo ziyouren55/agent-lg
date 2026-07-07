@@ -975,3 +975,55 @@ async def test_render_recursion_limit_red_panel_with_reason() -> None:
     await renderer.render(gen())
     output = console.file.getvalue()
     assert "grants 已用尽" in output
+
+
+def test_mcp_tool_summary_shows_server_and_tool() -> None:
+    """mcp__filesystem__read_file → 摘要含 'filesystem: read_file' + arg 值。"""
+    from agent_lg.cli.render import _format_tool_call_summary
+
+    s = _format_tool_call_summary(
+        "mcp__filesystem__read_file",
+        {"path": "/tmp/x.txt"},
+    )
+    # 具体格式由 implementer 定,但两个关键信息必须在
+    assert "filesystem" in s
+    assert "read_file" in s
+    assert "/tmp/x.txt" in s
+
+
+def test_mcp_tool_summary_empty_args() -> None:
+    """无 args → 只显示 server:tool 也 OK,不抛。"""
+    from agent_lg.cli.render import _format_tool_call_summary
+
+    s = _format_tool_call_summary("mcp__gh__list_issues", {})
+    assert "gh" in s
+    assert "list_issues" in s
+
+
+def test_mcp_tool_summary_long_arg_truncated() -> None:
+    """arg 值过长 → 截断到 60 字。"""
+    from agent_lg.cli.render import _format_tool_call_summary
+
+    long_val = "x" * 200
+    s = _format_tool_call_summary("mcp__srv__do", {"query": long_val})
+    assert len(s) < 120  # 大致上限,给格式化留余量
+
+
+def test_mcp_tool_summary_falls_back_on_unusual_args() -> None:
+    """args 含嵌套 dict / list → fallback 不抛。"""
+    from agent_lg.cli.render import _format_tool_call_summary
+
+    s = _format_tool_call_summary(
+        "mcp__srv__do",
+        {"nested": {"a": [1, 2, 3]}},
+    )
+    assert "srv" in s
+    assert "do" in s
+
+
+def test_non_mcp_tool_uses_existing_renderer() -> None:
+    """回归:read_file 走原本的表分派(不因加了 MCP 分支破坏)。"""
+    from agent_lg.cli.render import _format_tool_call_summary
+
+    s = _format_tool_call_summary("read_file", {"path": "/tmp/x"})
+    assert s == "/tmp/x"

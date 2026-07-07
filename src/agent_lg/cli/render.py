@@ -109,19 +109,60 @@ def _fallback_summary(args: dict) -> str:
     return s if len(s) <= 60 else s[:57] + "..."
 
 
+def _render_mcp_generic(name: str, args: dict) -> str:
+    """MCP tool 通用摘要。name 是原始工具名(不含前缀),args 是入参 dict。
+
+    - 取 args 第一个 str/int/path-like 值作为 preview
+    - 值超过 60 字截断
+    - 空 args → 只显示 tool 名
+    """
+    if not args:
+        return name
+    try:
+        first_key, first_val = next(iter(args.items()))
+    except (TypeError, AttributeError, StopIteration):
+        return name
+    # 只取标量作 preview;嵌套 dict/list 用 <...> 占位
+    if isinstance(first_val, (str, int, float, bool)):
+        v_str = str(first_val)
+    else:
+        v_str = f"<{type(first_val).__name__}>"
+    if len(v_str) > 60:
+        v_str = v_str[:57] + "..."
+    return f"{name}({first_key}={v_str})"
+
+
 def _format_tool_call_summary(name: str, args: dict) -> str:
     """按工具名查表渲染单行摘要；未知工具或渲染器异常走 fallback。
+
+    分派规则:
+    1. mcp__<server>__<tool>  → "<server>: <mcp_generic_summary>"
+    2. 表里有 → 查表
+    3. 都不匹配 → _fallback_summary
 
     红线：表落在入口层（render.py），不污染 tools/。键是工具名字符串。
     未知工具不报错（fallback），加新工具不写表也能用。
     """
+    # (a) MCP 前缀分派 —— 覆盖所有 mcp__ 工具,不硬编具体 server
+    if name.startswith("mcp__"):
+        parts = name.split("__", 2)
+        if len(parts) >= 3:
+            server_name = parts[1]
+            original_tool = parts[2]
+            try:
+                inner = _render_mcp_generic(original_tool, args if isinstance(args, dict) else {})
+            except Exception:  # noqa: BLE001
+                inner = original_tool
+            return f"{server_name}: {inner}"
+        # 前缀异常(不应发生,Plan A adapter 保证) → fallback
+        return _fallback_summary(args if isinstance(args, dict) else {})
+
+    # (b) 现有表分派 (Plan A 之前的逻辑)
     fn = _TOOL_CALL_RENDERERS.get(name)
     if fn is not None:
         try:
             return fn(args)
         except (KeyError, TypeError, AttributeError):
-            # 只兜 args 形状不对的常见情况（缺字段 / 不是 dict / None）。
-            # 其它异常（ValueError 等）该崩就崩，不掩盖渲染器自身 bug。
             return _fallback_summary(args if isinstance(args, dict) else {})
     return _fallback_summary(args if isinstance(args, dict) else {})
 
