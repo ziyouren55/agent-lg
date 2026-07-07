@@ -13,10 +13,11 @@ from typing import Any, Callable
 
 from langchain_core.tools import BaseTool
 
-from agent_lg.mcp.adapter import mcp_tool_to_base_tool
+from agent_lg.errors.types import McpError, ToolError
+from agent_lg.mcp.adapter import format_tool_result, mcp_tool_to_base_tool
 from agent_lg.mcp.config import McpServerConfig
 from agent_lg.mcp.transport import create_transport as _default_transport_factory
-from agent_lg.mcp.types import McpServerStatus
+from agent_lg.mcp.types import McpServerStatus, ServerStateSnapshot, TransportKind
 
 _logger = logging.getLogger(__name__)
 
@@ -170,6 +171,47 @@ class McpClient:
             # Manager 层若要"disconnected" 状态可以自己覆盖。
 
     async def _call_tool_impl(self, tool_name: str, args: dict[str, Any]) -> str:
-        """给 adapter 用的回调。Task 11 补完整实现;Plan A 先留 stub 保证
-        connect 期间的 tool 翻译能装配。"""
-        raise NotImplementedError("call_tool implemented in Task 11")
+        """给 adapter 用的回调。BaseTool ainvoke → 这里 → SDK session.call_tool。
+
+        错误规约:
+        - 未连接 → ToolError("[MCP <name>] server unavailable")
+        - session.call_tool 抛 → ToolError("[MCP <name>] {exc}")
+        - CallToolResult.isError=True → ToolError("[MCP <name>] {text}")
+        """
+        if self._session is None or self._status is not McpServerStatus.connected:
+            raise ToolError(
+                f"[MCP {self._name}] server unavailable (status={self._status.value})"
+            )
+        try:
+            raw = await self._session.call_tool(tool_name, args)
+        except ToolError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ToolError(f"[MCP {self._name}] {exc}") from exc
+
+        text, is_error = format_tool_result(raw)
+        if is_error:
+            raise ToolError(f"[MCP {self._name}] {text}")
+        return text
+
+    def status_snapshot(self) -> ServerStateSnapshot:
+        """给 Plan B 的 /mcp list 用的只读快照。"""
+        kind_map = {
+            "stdio": TransportKind.stdio,
+            "http": TransportKind.http,
+            "sse": TransportKind.sse,
+        }
+        kind = kind_map.get(self._config.type)
+        if kind is None:
+            raise McpError(
+                f"internal: unknown transport type {self._config.type!r} "
+                f"in server {self._name!r}"
+            )
+        return ServerStateSnapshot(
+            name=self._name,
+            kind=kind,
+            status=self._status,
+            tool_count=len(self._tools),
+            error=self._error,
+            started_at=self._started_at,
+        )
