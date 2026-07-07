@@ -37,10 +37,17 @@ def create_transport(config: McpServerConfig) -> AbstractAsyncContextManager:
     ClientSession 只需要前两个 stream,多余元素调用方忽略即可。
     """
     if isinstance(config, StdioServerConfig):
+        # env semantics (SDK StdioServerParameters):
+        #   None  → inherit agent-lg parent-process env (default; most npx wrappers need PATH)
+        #   {}    → empty env (almost never desired)
+        #   dict  → explicit env (overrides parent-process env)
+        # Pydantic default_factory=dict → {}, which means "please inherit"; treat {} as None.
+        # There is no UI path that intentionally constructs an empty-env stdio server today.
+        resolved_env = dict(config.env) if config.env else None
         params = StdioServerParameters(
             command=config.command,
             args=list(config.args),
-            env=dict(config.env) or None,  # SDK 期望 None 表示继承,{} 表示清空
+            env=resolved_env,
         )
         return stdio_client(params)
     if isinstance(config, HttpServerConfig):

@@ -86,21 +86,28 @@ def expand_env_vars(value: str, source_desc: str) -> str:
     return _ENV_PATTERN.sub(_sub, value)
 
 
-def _expand_env_in_config_dict(cfg_dict: dict, source_desc: str) -> dict:
+_JsonValue = str | int | float | bool | None | list[object] | dict[str, object]
+
+
+def _expand_env_in_config_dict(
+    cfg_dict: dict[str, _JsonValue],
+    source_desc: str,
+) -> dict[str, _JsonValue]:
     """递归对 cfg_dict 里所有 str value 走 expand_env_vars。
 
     不修改原 dict;返回新 dict。dict/list 深度递归,其他类型原样保留。
+    参数类型 `dict[str, _JsonValue]`:JSON 语义精确,替代裸 `dict[Any, Any]`。
     """
-    def _recurse(node):  # type: ignore[no-untyped-def]
+    def _recurse(node: _JsonValue) -> _JsonValue:
         if isinstance(node, str):
             return expand_env_vars(node, source_desc)
         if isinstance(node, dict):
-            return {k: _recurse(v) for k, v in node.items()}
+            return {k: _recurse(v) for k, v in node.items()}  # type: ignore[arg-type]
         if isinstance(node, list):
-            return [_recurse(v) for v in node]
+            return [_recurse(v) for v in node]  # type: ignore[arg-type]
         return node
 
-    return _recurse(cfg_dict)  # type: ignore[no-any-return]
+    return _recurse(cfg_dict)  # type: ignore[return-value]
 
 
 # ---------- 单文件加载 ----------

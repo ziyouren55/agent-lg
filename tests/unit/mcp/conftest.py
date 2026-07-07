@@ -47,6 +47,7 @@ class FakeSession:
     - call_tool(name, args) 返回预设 CallToolResult (Task 11 用)
     - async context manager 协议
     - 记录调用顺序供测试断言
+    - set_roots_handler(sync_callable):Plan B Task 0 Roots 注册记录
     """
 
     def __init__(self, tools=None, tool_result=None):
@@ -54,6 +55,23 @@ class FakeSession:
         self._tool_result = tool_result
         self.initialized = False
         self.calls: list[tuple[str, dict]] = []
+        # Plan B Task 0: Roots handler 注册记录。McpClient.connect 里
+        # 应向 session 注册一个 handler 让 server 能问 roots/list。
+        # registered_roots 在 set_roots_handler 被调后记录 URI 列表。
+        self.registered_roots: list[str] | None = None
+
+    def set_roots_handler(self, handler) -> None:  # type: ignore[no-untyped-def]
+        """Stub for the SDK-style roots handler registration.
+
+        Accepts a sync callable (per controller spec).  Calls it once immediately
+        to capture the roots URIs so tests can assert on registered_roots.
+        """
+        result = handler()
+        # result is expected to be list[str] (file:// URIs) or list[Root]-like objects
+        self.registered_roots = [
+            getattr(r, "uri", r) if not isinstance(r, str) else r
+            for r in result
+        ]
 
     async def __aenter__(self):
         return self

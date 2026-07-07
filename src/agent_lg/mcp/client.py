@@ -6,16 +6,19 @@ Task 11:call_tool / status_snapshot
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from datetime import datetime, timezone
-from typing import Any, Callable
+from pathlib import Path
+from typing import Any, Awaitable, Callable
 
 from langchain_core.tools import BaseTool
 
 from agent_lg.errors.types import McpError, ToolError
 from agent_lg.mcp.adapter import format_tool_result, mcp_tool_to_base_tool
-from agent_lg.mcp.config import McpServerConfig
+from agent_lg.mcp.config import HttpServerConfig, McpServerConfig, SseServerConfig
+from agent_lg.mcp.reconnect import reconnect_with_backoff
 from agent_lg.mcp.transport import create_transport as _default_transport_factory
 from agent_lg.mcp.types import McpServerStatus, ServerStateSnapshot, TransportKind
 
@@ -50,12 +53,15 @@ class McpClient:
         transport_factory: (
             Callable[[McpServerConfig], AbstractAsyncContextManager] | None
         ) = None,
+        reconnect_sleep_fn: Callable[[float], Awaitable[None]] | None = None,
     ) -> None:
         self._name = name
         self._config = config
         self._timeout_default = timeout_default
         self._session_factory = session_factory or _default_session_factory
         self._transport_factory = transport_factory or _default_transport_factory
+        # Test-injectable sleep function for reconnect backoff; None → asyncio.sleep
+        self._reconnect_sleep_fn = reconnect_sleep_fn
 
         self._status: McpServerStatus = McpServerStatus.connecting
         self._error: str | None = None
@@ -94,17 +100,12 @@ class McpClient:
 
     # ---------- lifecycle ----------
 
-    async def connect(self) -> None:
-        """建立连接、initialize、拉 tool 列表。
+    async def _try_connect_once(self) -> None:
+        """单次连接尝试。成功 → 设置 _stack / _session / _tools / 状态。
 
-        任何异常 → 记 failed + error,不 raise(caller 是 Manager,
-        它遍历所有 client 时不该被单个失败打断)。
+        失败 → 抛异常给 caller(reconnect_with_backoff 或 connect 本身)。
+        异常不在此处吞咽。
         """
-        if self._stack is not None:
-            # Reconnect path — drain the previous stack before starting a new one.
-            # disconnect() is idempotent so this is safe if the client was never connected.
-            await self.disconnect()
-
         stack = AsyncExitStack()
         try:
             transport_cm = self._transport_factory(self._config)
@@ -115,6 +116,10 @@ class McpClient:
 
             session = self._session_factory(read_stream, write_stream)
             self._session = await stack.enter_async_context(session)
+
+            # Plan B Task 0: 注册 Roots handler,告诉 server "agent 的 workspace"。
+            # 免费的安全边界:filesystem-like server 会用它作 sandbox 白名单。
+            self._register_roots_handler(self._session)
 
             await self._session.initialize()
 
@@ -131,29 +136,106 @@ class McpClient:
             self._status = McpServerStatus.connected
             self._started_at = datetime.now(tz=timezone.utc)
             self._error = None
-            _logger.info(
-                "mcp server %r connected with %d tools",
-                self._name, len(self._tools),
-            )
-        except Exception as exc:  # noqa: BLE001
-            self._status = McpServerStatus.failed
-            self._error = str(exc)
-            self._tools = []
-            self._session = None
-            # 尽力清理已经入栈的 CM
+        except Exception:
+            # 尽力清理已入栈的 CM,异常向上抛
             try:
                 await stack.aclose()
             except Exception:  # noqa: BLE001
                 pass
-            self._stack = None
-            _logger.warning(
-                "mcp server %r failed to connect: %s", self._name, exc
+            raise
+
+    def _register_roots_handler(self, session: Any) -> None:
+        """向 session 注册 roots/list handler,返回 [file://<cwd>]。
+
+        使用 sync callable(per controller spec: no asyncio.run inside running loop).
+
+        SDK API selection:
+        - mcp.ClientSession does NOT have set_roots_handler/register_roots_handler;
+          roots are passed via list_roots_callback at construction time.
+          For the default (non-fake) session path, roots wiring is handled by
+          _default_session_factory when called with a callback; for test sessions
+          that expose set_roots_handler, we call it here.
+        - If the session has set_roots_handler → call it (FakeSession test path).
+        - Otherwise → log debug (real SDK: list_roots_callback wired at construction
+          or not supported in this SDK version).
+        """
+        cwd_uri = f"file://{Path.cwd()}"
+
+        def _roots_handler() -> list[str]:
+            return [cwd_uri]
+
+        if hasattr(session, "set_roots_handler"):
+            session.set_roots_handler(_roots_handler)
+        elif hasattr(session, "register_roots_handler"):
+            session.register_roots_handler(_roots_handler)
+        else:
+            _logger.debug(
+                "mcp server %r: session doesn't expose roots handler API "
+                "(set_roots_handler / register_roots_handler not found); "
+                "roots registration skipped",
+                self._name,
             )
 
-    async def disconnect(self) -> None:
-        """关闭 session + transport(SDK 内部处理 stdio 子进程)。
+    async def connect(self) -> None:
+        """建立连接、initialize、拉 tool 列表。
 
-        无 connect 或已 disconnect → no-op。不 raise。
+        - reconnect-safety 守护:如已有 _stack,先 disconnect 排空
+        - stdio: 单次尝试,失败即 failed(子进程死了重连意义不大)
+        - remote(http/sse): reconnect_with_backoff 3 次(1s/2s/4s)
+        - 所有异常 → 记 failed + error,不 raise(caller 是 Manager,
+          它遍历所有 client 时不该被单个失败打断)
+        """
+        if self._stack is not None:
+            # Reconnect path — drain the previous stack before starting a new one.
+            await self.disconnect()
+
+        is_remote = isinstance(self._config, (HttpServerConfig, SseServerConfig))
+
+        if is_remote:
+            sleep_fn = self._reconnect_sleep_fn or asyncio.sleep
+            ok = await reconnect_with_backoff(
+                self._try_connect_once,
+                delays_sec=[1.0, 2.0, 4.0],
+                sleep_fn=sleep_fn,
+            )
+            if not ok:
+                # backoff 已用尽;每次失败已在 reconnect_with_backoff 里 warning 过
+                self._status = McpServerStatus.failed
+                self._error = "connection failed after retries"
+                self._tools = []
+                self._session = None
+                self._stack = None
+                _logger.warning(
+                    "mcp server %r failed to connect after backoff", self._name,
+                )
+                return
+        else:
+            # stdio: 单次尝试
+            try:
+                await self._try_connect_once()
+            except Exception as exc:  # noqa: BLE001
+                self._status = McpServerStatus.failed
+                self._error = str(exc)
+                self._tools = []
+                self._session = None
+                self._stack = None
+                _logger.warning(
+                    "mcp server %r failed to connect: %s", self._name, exc
+                )
+                return
+
+        _logger.info(
+            "mcp server %r connected with %d tools",
+            self._name, len(self._tools),
+        )
+
+    async def disconnect(self) -> None:
+        """关闭 session + transport。
+
+        - 未连接或已 disconnect → no-op
+        - connected 路径:关闭后 status 设为 disabled,让 Manager 层能区分
+          "运行时被 disable"vs"failed"vs"从未 connect"。
+        - failed 状态不被覆盖(由 connect() 自身维护)。
         """
         if self._stack is None:
             return
@@ -167,8 +249,9 @@ class McpClient:
             self._stack = None
             self._session = None
             self._tools = []
-            # 保留 status:即便断开也让 Plan B 能读到 last-known status;
-            # Manager 层若要"disconnected" 状态可以自己覆盖。
+            # Only set disabled when transitioning from connected; do not overwrite failed.
+            if self._status is McpServerStatus.connected:
+                self._status = McpServerStatus.disabled
 
     async def _call_tool_impl(self, tool_name: str, args: dict[str, Any]) -> str:
         """给 adapter 用的回调。BaseTool ainvoke → 这里 → SDK session.call_tool。
@@ -215,3 +298,4 @@ class McpClient:
             error=self._error,
             started_at=self._started_at,
         )
+

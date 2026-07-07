@@ -12,9 +12,9 @@ from agent_lg.mcp.adapter import mcp_tool_to_base_tool
 @pytest.fixture
 def call_recorder():
     """记录 call_fn 被调用的 (tool_name, args),返回固定字符串结果。"""
-    calls: list[tuple[str, dict[str, Any]]] = []
+    calls: list[tuple[str, dict[str, object]]] = []
 
-    async def _fn(tool_name: str, args: dict[str, Any]) -> str:
+    async def _fn(tool_name: str, args: dict[str, object]) -> str:
         calls.append((tool_name, args))
         return "ok:" + tool_name
 

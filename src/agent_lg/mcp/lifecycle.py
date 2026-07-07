@@ -27,11 +27,21 @@ def _is_alive(pid: int) -> bool:
 
     Zombie processes are reaped by their parent but still occupy a pid slot;
     they cannot receive signals and hold no resources — treat them as gone.
+
+    On some hardened OS configurations querying a system process status raises
+    AccessDenied.  We conservatively treat those pids as alive: the signal
+    ladder will still attempt to send, and _send_signal absorbs PermissionError.
     """
     try:
-        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+        p = psutil.Process(pid)
     except psutil.NoSuchProcess:
         return False
+    try:
+        return p.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.AccessDenied:
+        return True   # cannot determine → conservatively alive
 
 
 def _collect_family(root_pid: int) -> list[int]:
@@ -62,11 +72,15 @@ def _send_signal(pid: int, sig: signal.Signals) -> None:
 async def _wait_until_gone(pids: list[int], timeout_ms: int) -> list[int]:
     """轮询 pid 是否消失(zombie 视为已消失),最多等 timeout_ms ms。
 
+    timeout_ms=0 → 只做一次同步 alive 判定,不 sleep,不进入 loop。
     返回仍存活(非 zombie)的 pid 列表。
     """
-    deadline = asyncio.get_event_loop().time() + (timeout_ms / 1000.0)
-    poll_interval = min(0.02, timeout_ms / 1000.0 / 5) if timeout_ms > 0 else 0.02
-    while asyncio.get_event_loop().time() < deadline:
+    if timeout_ms <= 0:
+        return [pid for pid in pids if _is_alive(pid)]
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + (timeout_ms / 1000.0)
+    poll_interval = min(0.02, timeout_ms / 1000.0 / 5)
+    while loop.time() < deadline:
         alive = [pid for pid in pids if _is_alive(pid)]
         if not alive:
             return []

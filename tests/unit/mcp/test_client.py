@@ -306,15 +306,152 @@ async def test_status_snapshot_when_failed() -> None:
             return False
 
     cfg = HttpServerConfig(url="https://x.example/mcp")
+
+    async def _no_sleep(_sec: float) -> None:
+        return None
+
     client = McpClient(
         name="remote",
         config=cfg,
         timeout_default=60,
         transport_factory=lambda _c: DummyCM(),
         session_factory=lambda *a, **kw: BombSession(),
+        reconnect_sleep_fn=_no_sleep,
     )
     await client.connect()
     snap = client.status_snapshot()
     assert snap.status is McpServerStatus.failed
     assert snap.kind is TransportKind.http
-    assert snap.error is not None and "dns fail" in snap.error
+    # After backoff, error is a generic "connection failed after retries" summary;
+    # the specific "dns fail" text appears in the warning log but not in snap.error.
+    assert snap.error is not None
+
+
+# ---------- Roots handler 装配(Plan B Task 0) ----------
+
+async def test_client_connect_registers_roots_handler(make_mcp_tool) -> None:
+    """connect() 应向 session 注册 roots/list handler,返回 [file://<cwd>]。
+
+    FakeSession.set_roots_handler 接受 sync callable,立刻调一次,
+    把结果存到 registered_roots — 测试在这里断言。
+    """
+    from tests.unit.mcp.conftest import FakeSession, FakeTransportCM
+    from agent_lg.mcp.config import StdioServerConfig
+
+    session = FakeSession(tools=[make_mcp_tool()])
+    cm = FakeTransportCM()
+    cfg = StdioServerConfig(command="npx")
+    client = McpClient(
+        name="fs",
+        config=cfg,
+        timeout_default=60,
+        transport_factory=lambda _c: cm,
+        session_factory=lambda *a, **kw: session,
+    )
+    await client.connect()
+
+    assert getattr(session, "registered_roots", None) is not None, (
+        "connect() 应向 session 注册 roots handler"
+    )
+    roots = session.registered_roots  # list[str],file:// URI 格式
+    assert len(roots) == 1
+    assert roots[0].startswith("file://")
+    await client.disconnect()
+
+
+async def test_client_connect_remote_uses_reconnect_backoff(make_mcp_tool) -> None:
+    """Remote transport(http)首连失败时应走 reconnect_with_backoff 3 次重试。
+
+    FlakyCM 第 1/2 次 __aenter__ 抛 ConnectionError,第 3 次成功。
+    验证 client.status 最终 connected。
+    """
+    from tests.unit.mcp.conftest import FakeSession
+    from agent_lg.mcp.config import HttpServerConfig
+
+    attempt = {"n": 0}
+
+    class FlakyCM:
+        async def __aenter__(self):
+            attempt["n"] += 1
+            if attempt["n"] <= 2:
+                raise ConnectionError(f"flaky attempt {attempt['n']}")
+            return ("r", "w")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    cfg = HttpServerConfig(url="https://x.example/mcp")
+    fake_session = FakeSession(tools=[make_mcp_tool()])
+
+    async def _no_sleep(_sec: float) -> None:
+        return None
+
+    client = McpClient(
+        name="remote",
+        config=cfg,
+        timeout_default=60,
+        transport_factory=lambda _c: FlakyCM(),
+        session_factory=lambda *a, **kw: fake_session,
+        reconnect_sleep_fn=_no_sleep,
+    )
+    await client.connect()
+    assert client.status is McpServerStatus.connected
+    assert attempt["n"] == 3, f"应重试到第 3 次成功,实际 {attempt['n']}"
+    await client.disconnect()
+
+
+async def test_client_stdio_transport_no_reconnect(make_mcp_tool) -> None:
+    """stdio transport 首连失败 → 直接 failed,不走 backoff。"""
+    from agent_lg.mcp.config import StdioServerConfig
+
+    attempt = {"n": 0}
+
+    class DeadCM:
+        async def __aenter__(self):
+            attempt["n"] += 1
+            raise FileNotFoundError("no such command")
+
+        async def __aexit__(self, *exc):
+            return False
+
+    cfg = StdioServerConfig(command="does-not-exist")
+
+    async def _no_sleep(_sec: float) -> None:
+        return None
+
+    client = McpClient(
+        name="fs",
+        config=cfg,
+        timeout_default=60,
+        transport_factory=lambda _c: DeadCM(),
+        session_factory=lambda *a, **kw: None,
+        reconnect_sleep_fn=_no_sleep,
+    )
+    await client.connect()
+    assert client.status is McpServerStatus.failed
+    assert attempt["n"] == 1, f"stdio 不应重试,实际尝试 {attempt['n']} 次"
+    await client.disconnect()
+
+
+async def test_client_disconnect_sets_status_disabled(make_mcp_tool) -> None:
+    """clean disconnect 后 status 应语义化为 disabled。
+
+    这样 /mcp list 能区分"运行时被 disable"和"failed"和"从未 connect"。
+    """
+    from tests.unit.mcp.conftest import FakeSession, FakeTransportCM
+    from agent_lg.mcp.config import StdioServerConfig
+
+    cfg = StdioServerConfig(command="npx")
+    client = McpClient(
+        name="fs",
+        config=cfg,
+        timeout_default=60,
+        transport_factory=lambda _c: FakeTransportCM(),
+        session_factory=lambda *a, **kw: FakeSession(tools=[make_mcp_tool()]),
+    )
+    await client.connect()
+    assert client.status is McpServerStatus.connected
+    await client.disconnect()
+    assert client.status is McpServerStatus.disabled, (
+        f"disconnect 后 status 应为 disabled,实际 {client.status}"
+    )
