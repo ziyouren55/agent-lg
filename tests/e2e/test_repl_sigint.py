@@ -213,3 +213,50 @@ def test_three_sigints_during_tasks_no_traceback() -> None:
     assert proc.returncode in (0, -signal.SIGINT), (
         f"unexpected returncode: {proc.returncode}"
     )
+
+
+@pytest.mark.e2e
+def test_double_sigint_shutdown_no_anyio_scope_error() -> None:
+    """双击 SIGINT 退出 REPL,stderr 无 anyio 'different task cancel scope' warning。
+
+    方案三(2026-07-07)后 shield 补丁拆除,SIGINT 不再让 asyncio 底层
+    cancel main task,anyio scope 契约在 shutdown 阶段干净。
+
+    - 本测不启 MCP(driver 用 _NoOpApp,不牵入 MCP 依赖) —— 只压 REPL
+      本体的 SIGINT + 退出路径;anyio scope 问题源在 asyncio task 亲和,
+      与 MCP 与否无关(MCP 只是最先暴露它的调用点)。
+    - 关键断言:stderr 无 "different task cancel scope"、"Attempted to
+      exit cancel scope"、"Traceback"。
+    """
+    proc = _start_driver()
+    pre_stdout = b""
+    try:
+        pre_stdout = _wait_for_banner(proc)
+        os.kill(proc.pid, signal.SIGINT)
+        time.sleep(0.3)
+        if proc.poll() is None:
+            os.kill(proc.pid, signal.SIGINT)
+        rest_stdout, stderr_b = proc.communicate(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate(timeout=2)
+
+    stdout = (pre_stdout + rest_stdout).decode("utf-8", errors="replace")
+    stderr = stderr_b.decode("utf-8", errors="replace")
+
+    # 方案三验收核心:anyio scope 不该在 shutdown 阶段抱怨
+    assert "different task cancel scope" not in stderr, (
+        f"anyio scope 契约在 shutdown 阶段被打破。\nstderr:\n{stderr}\n"
+        f"stdout:\n{stdout}"
+    )
+    assert "Attempted to exit cancel scope" not in stderr, (
+        f"anyio scope task 亲和性被打破。\nstderr:\n{stderr}"
+    )
+    assert "Traceback" not in stderr, (
+        f"stderr 应干净无 traceback。\nstderr:\n{stderr}"
+    )
+    # 退出干净(0 或 -SIGINT 都可接受)
+    assert proc.returncode in (0, -signal.SIGINT), (
+        f"unexpected returncode: {proc.returncode}"
+    )

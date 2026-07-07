@@ -42,6 +42,11 @@ class _NoOpApp:
         snap.values = {"transcript": []}
         return snap
 
+    async def aget_state(self, config: dict) -> Any:
+        # repl.py::_refresh_context_status 读 aget_state (async 版本),
+        # 与 get_state 保持同构返回。
+        return self.get_state(config)
+
     def update_state(self, config: dict, values: dict) -> None:
         return None
 
@@ -62,6 +67,10 @@ class _FakeSlowApp:
         from types import SimpleNamespace
 
         return SimpleNamespace(values={"transcript": []})
+
+    async def aget_state(self, *_args, **_kwargs):
+        # 与 get_state 同构;repl.py::_refresh_context_status 读 async 版本。
+        return self.get_state(*_args, **_kwargs)
 
     def update_state(self, *_args, **_kwargs):
         return None
