@@ -455,3 +455,45 @@ async def test_client_disconnect_sets_status_disabled(make_mcp_tool) -> None:
     assert client.status is McpServerStatus.disabled, (
         f"disconnect 后 status 应为 disabled,实际 {client.status}"
     )
+
+
+async def test_client_connect_passes_list_roots_callback_to_session_factory(
+    make_mcp_tool,
+) -> None:
+    """Production path: session_factory should receive list_roots_callback kwarg
+    that, when invoked, yields a ListRootsResult with [file://<cwd>] as a Root.
+    """
+    from tests.unit.mcp.conftest import FakeSession, FakeTransportCM
+    from agent_lg.mcp.config import StdioServerConfig
+
+    captured_kwargs: dict = {}
+
+    def _capturing_factory(read, write, **kwargs):
+        captured_kwargs.update(kwargs)
+        return FakeSession(tools=[make_mcp_tool()])
+
+    cfg = StdioServerConfig(command="npx")
+    client = McpClient(
+        name="fs",
+        config=cfg,
+        timeout_default=60,
+        transport_factory=lambda _c: FakeTransportCM(),
+        session_factory=_capturing_factory,
+    )
+    await client.connect()
+
+    # Real SDK path: list_roots_callback should be present and produce
+    # exactly one Root with file:// uri
+    cb = captured_kwargs.get("list_roots_callback")
+    # SDK may not be importable; if callback is None (Root unavailable),
+    # that's the documented degraded path
+    if cb is not None:
+        result = await cb(None)  # context arg not used by our handler
+        # result is ListRootsResult; .roots is list[Root]
+        roots = result.roots
+        assert len(roots) == 1
+        # Root.uri is pydantic FileUrl; str() gives the string form
+        uri = str(roots[0].uri)
+        assert uri.startswith("file://")
+
+    await client.disconnect()

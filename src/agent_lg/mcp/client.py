@@ -25,14 +25,23 @@ from agent_lg.mcp.types import McpServerStatus, ServerStateSnapshot, TransportKi
 _logger = logging.getLogger(__name__)
 
 
-def _default_session_factory(read, write):  # type: ignore[no-untyped-def]
+def _default_session_factory(read, write, list_roots_callback=None):  # type: ignore[no-untyped-def]
     """默认 session 工厂: 用 mcp.ClientSession。
 
     延迟 import 避免 mcp/ 模块顶级 import 让整个模块加载贵。
+
+    session_factory contract:
+      (read_stream, write_stream, *, list_roots_callback=None) → session
+    Default (mcp.ClientSession) accepts this signature; FakeSession
+    in tests ignores list_roots_callback and uses set_roots_handler
+    for verification.
     """
     from mcp import ClientSession
 
-    return ClientSession(read, write)
+    kwargs = {}
+    if list_roots_callback is not None:
+        kwargs["list_roots_callback"] = list_roots_callback
+    return ClientSession(read, write, **kwargs)
 
 
 class McpClient:
@@ -114,11 +123,19 @@ class McpClient:
             read_stream = streams[0]
             write_stream = streams[1]
 
-            session = self._session_factory(read_stream, write_stream)
+            # Build the SDK-shaped list_roots_callback for real ClientSession.
+            # This is the production wiring path (mcp.ClientSession accepts
+            # list_roots_callback at __init__ time, not post-construction).
+            list_roots_callback = self._build_roots_callback()
+
+            session = self._session_factory(
+                read_stream, write_stream,
+                list_roots_callback=list_roots_callback,
+            )
             self._session = await stack.enter_async_context(session)
 
-            # Plan B Task 0: 注册 Roots handler,告诉 server "agent 的 workspace"。
-            # 免费的安全边界:filesystem-like server 会用它作 sandbox 白名单。
+            # Keep the FakeSession-compatible post-construction path too —
+            # it's what the tests exercise via set_roots_handler.
             self._register_roots_handler(self._session)
 
             await self._session.initialize()
@@ -144,20 +161,38 @@ class McpClient:
                 pass
             raise
 
+    def _build_roots_callback(self):  # type: ignore[return]
+        """Return an async callable matching the SDK's list_roots_callback signature.
+
+        Protocol: async (context: RequestContext) -> ListRootsResult | ErrorData.
+        Uses [file://<cwd>] as the single workspace root, matching the plan decision.
+
+        Import `Root` and `ListRootsResult` lazily to tolerate SDK versions that
+        expose them under different names or not at all.  If import fails, return
+        None so _default_session_factory drops the parameter and behavior falls back
+        to the FakeSession post-construction path (test only).
+        """
+        try:
+            from mcp.types import ListRootsResult, Root
+        except ImportError:
+            return None
+
+        cwd_uri = f"file://{Path.cwd()}"
+
+        async def _cb(_context: Any) -> Any:
+            return ListRootsResult(roots=[Root(uri=cwd_uri, name="workspace")])
+
+        return _cb
+
     def _register_roots_handler(self, session: Any) -> None:
-        """向 session 注册 roots/list handler,返回 [file://<cwd>]。
+        """向 session 注册 roots/list handler (post-construction path)。
 
-        使用 sync callable(per controller spec: no asyncio.run inside running loop).
-
-        SDK API selection:
-        - mcp.ClientSession does NOT have set_roots_handler/register_roots_handler;
-          roots are passed via list_roots_callback at construction time.
-          For the default (non-fake) session path, roots wiring is handled by
-          _default_session_factory when called with a callback; for test sessions
-          that expose set_roots_handler, we call it here.
+        mcp.ClientSession does NOT expose set_roots_handler post-construction;
+        roots are wired via list_roots_callback in _default_session_factory.
+        This method handles the FakeSession / legacy test path only:
         - If the session has set_roots_handler → call it (FakeSession test path).
-        - Otherwise → log debug (real SDK: list_roots_callback wired at construction
-          or not supported in this SDK version).
+        - If the session has register_roots_handler → call it (legacy).
+        - Otherwise → log debug (real SDK: already wired at construction time).
         """
         cwd_uri = f"file://{Path.cwd()}"
 
