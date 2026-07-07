@@ -42,6 +42,11 @@ class _NoOpApp:
         snap.values = {"transcript": []}
         return snap
 
+    async def aget_state(self, config: dict) -> Any:
+        # repl.py::_refresh_context_status 读 aget_state (async 版本),
+        # 与 get_state 保持同构返回。
+        return self.get_state(config)
+
     def update_state(self, config: dict, values: dict) -> None:
         return None
 
@@ -63,6 +68,10 @@ class _FakeSlowApp:
 
         return SimpleNamespace(values={"transcript": []})
 
+    async def aget_state(self, *_args, **_kwargs):
+        # 与 get_state 同构;repl.py::_refresh_context_status 读 async 版本。
+        return self.get_state(*_args, **_kwargs)
+
     def update_state(self, *_args, **_kwargs):
         return None
 
@@ -78,27 +87,16 @@ async def _main() -> None:
 
     loop = asyncio.get_running_loop()
 
-    # forward reference：StdinInputSource 构造时要 has_current_turn callable，
-    # 但 has_current_turn 要读 repl._current_turn_task。用 closure + dict
-    # 占位解决（与 run_repl 工厂同构）。
-    repl_holder: dict[str, "Repl | None"] = {"repl": None}
-
-    def has_current_turn() -> bool:
-        r = repl_holder["repl"]
-        return (
-            r is not None
-            and r._current_turn_task is not None
-            and not r._current_turn_task.done()
-        )
-
-    source = StdinInputSource(loop=loop, has_current_turn=has_current_turn)
+    # 方案三(2026-07-07)后:StdinInputSource 不再需要 has_current_turn。
+    # driver 与生产代码 run_repl 签名保持一致,不再构造 forward-reference
+    # 闭包。
+    source = StdinInputSource(loop=loop)
     repl = Repl(
         app=app,  # type: ignore[arg-type]
         console=console,
         renderer_factory=default_renderer_factory(console),
         source=source,
     )
-    repl_holder["repl"] = repl
     await repl.run()
 
 

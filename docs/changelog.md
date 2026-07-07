@@ -1,5 +1,52 @@
 # 变更记录
 
+## 2026-07-07 —— SIGINT 单入口重写 + shield 拆除(方案三)
+
+**分支**:`feat/sigint-cancel-event-single-entry`,已合回 `feat/mcp-integration`。
+
+**变更**:
+
+- `src/agent_lg/cli/stdin_source.py`:SIGINT handler 去分支,一律
+  `cancel_event.set()`;不再调 `signal.default_int_handler`(后者让
+  Python 3.11+ asyncio 底层 cancel main task,污染 anyio scope 契约)。
+  `read_line` 重写为 `asyncio.wait([prompt_task, cancel_task], FIRST_COMPLETED)`
+  双等;cancel 先到 → `self._session.app.exit()` 干净还原 pt raw mode
+  → `raise KeyboardInterrupt`。`_install_sigint_guard_unix` /
+  `_install_sigint_guard` / `StdinInputSource.__init__` 三处签名删
+  `has_current_turn` 参数。
+- `src/agent_lg/cli/repl.py` + `src/agent_lg/cli/oneshot.py`:finally
+  拆 `asyncio.shield(mcp_manager.stop())` + `try/except CancelledError`
+  补丁(见历史 commit b77371f);直接 `await stop()`,与 anyio scope
+  同 main task,契约干净。
+- `tests/unit/cli/test_stdin_source.py`:改写空闲期测(断言 cancel_event
+  被 set,不再 raises KI);新增 4 条 read_line 双等分支测(cancel→KI +
+  clear 检查、正常 prompt + task 清理、EOF 冒泡不误翻、app.exit 异常兜底)。
+- `tests/e2e/test_repl_sigint.py`:新增 `test_double_sigint_shutdown_no_anyio_scope_error`
+  作为方案三验收锚点(stderr 断言无 "different task cancel scope" /
+  "Attempted to exit cancel scope" / "Traceback")。
+- `tests/e2e/_repl_driver.py`:与生产代码签名对齐,去 `has_current_turn`
+  forward-reference 闭包。
+- `mydocs/manual-tests/sigint-cancel-event.md`:5 条手测清单(本地不追踪)。
+- `mydocs/architecture.md`:取消机制章节 Layer 1 描述从"两条分派"改成
+  "单入口 cancel_event"。
+
+**未动**:CancellationToken API(Layer 3);`_request_cancel` 集中点
+(Layer 2);ToolWrapper `raise_if_cancelled` + `wait_for`(Layer 4);
+MCP 生产代码;Windows stub 行为(退化到 prompt_async 直等);
+`tools/shell.py` 的 shield(无关领域);`_should_exit` flag(仍服务于
+双击退出的正常 return 路径)。
+
+**Phase 2B 联动**:未来 subagent 落地时,`_request_cancel` 内加一行
+`root_token.cancel_tree()` 即可级联所有 child token —— SIGINT 单入口已就位,
+不再需要多路对齐。
+
+**关联**:
+- Spec: `mydocs/specs/2026-07-07-sigint-guard-cancel-event-design.md`
+- Plan: `docs/superpowers/plans/2026-07-07-sigint-guard-cancel-event-plan.md`
+- 前身 Spec(三件套保留): `mydocs/specs/2026-05-28-sigint-guard-design.md`
+
+---
+
 ## 2026-07-07 —— Plan C (MCP 集成收尾：e2e 测试 + 文档 + Minor 清扫)
 
 Spec: `mydocs/specs/2026-07-06-mcp-integration-design.md` §8 Step 12-13

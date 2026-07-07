@@ -103,8 +103,10 @@ class Repl:
             )
         else:
             self._sink = EventLogSink(enabled=False)
-        # 当前 turn 的 task。前端（StdinInputSource）的 sigint handler 通过
-        # has_current_turn closure 间接读这个引用。
+        # 当前 turn 的 task。方案三(2026-07-07)前 sigint handler 通过
+        # has_current_turn closure 读它区分空闲/任务期;方案三后 handler
+        # 一律 set cancel_event,该字段现在只给 _request_cancel 与 bottom_toolbar
+        # (读 context_status 那条链)用。
         self._current_turn_task: asyncio.Task[Any] | None = None
         self._current_token: CancellationToken | None = None
         # bottom_toolbar 数据快照: 每个 turn 结束后从 state 读 last_input_tokens
@@ -524,14 +526,6 @@ async def run_repl(args: argparse.Namespace) -> None:
         )
         loop = asyncio.get_running_loop()
 
-        def has_current_turn() -> bool:
-            repl = repl_holder["repl"]
-            return (
-                repl is not None
-                and repl._current_turn_task is not None
-                and not repl._current_turn_task.done()
-            )
-
         def bottom_toolbar() -> list[tuple[str, str]]:
             # pt 同步协议: 每次 redraw 调一次. repl 还没装好 (启动初的窄窗口) →
             # 返空 list, pt 显示空底栏不报错. 装好后读 repl.context_status() +
@@ -543,7 +537,6 @@ async def run_repl(args: argparse.Namespace) -> None:
 
         source = StdinInputSource(
             loop=loop,
-            has_current_turn=has_current_turn,
             bottom_toolbar=bottom_toolbar,
         )
         repl = Repl(
@@ -560,27 +553,8 @@ async def run_repl(args: argparse.Namespace) -> None:
         await repl.run()
     finally:
         if mcp_manager is not None:
-            # asyncio.shield 保护 stop() 免受外层 cancel 传播影响。
-            #
-            # 背景:REPL 空闲期用户按 Ctrl+C 时,除了走 sigint_guard 的
-            # default_int_handler 抛 KI 到 read_line,asyncio event loop 底层
-            # (Python 3.11+ 内建行为) 也会给主 task 打 cancel。前者被 Repl.run
-            # 里的 _handle_idle_interrupt 双击窗口逻辑吃掉,后者会让 main task
-            # 到达此 finally 时已处于 cancelled 状态。若直接 await stop(),
-            # 里面的 anyio stdio_client AsyncExitStack.aclose() 会检查 cancel
-            # scope 与 push 时不一致 → 抛 "cancel scope isn't current tasks's
-            # current cancel scope"。
-            #
-            # shield 内部包一个独立 task 跑 stop(),不属于 main task cancel scope,
-            # anyio scope 关闭时无 cancel 干扰,能干净跑完 shutdown 阶梯。
-            # shield 只保护里面,不保护外面的 await 点 —— 所以还得 try/except
-            # CancelledError,把这个"外层 cancel 已经到" 的正常终态吃掉。
-            #
-            # 长远方案:Phase 2B subagent 落地时同步重写 sigint guard,让空闲期
-            # SIGINT 也走 cancel_event/token 而非 default_int_handler —— 从根源
-            # 上不让 asyncio 底层 cancel main task,shield 那时可拆掉。详见
-            # docs/todo.md Backlog "sigint guard 统一到 cancel_event"。
-            try:
-                await asyncio.shield(mcp_manager.stop())
-            except asyncio.CancelledError:
-                pass
+            # 方案三(2026-07-07)后:SIGINT 不再让 asyncio event loop cancel
+            # main task。await mcp_manager.stop() 与 anyio scope 处于同一 task,
+            # scope 关闭契约干净。历史 shield 补丁与 try/except CancelledError
+            # 已拆除(见 commit b77371f 的历史注释)。
+            await mcp_manager.stop()
