@@ -366,6 +366,11 @@ async def _cmd_recursion(repl: "Repl", args: list[str]) -> bool:
     return False
 
 
+# 触发 slash_mcp 里的 @_register 副作用(装饰器往 _COMMANDS 塞项)
+# 放在最后是为了保证前面 slash.py 自身的命令注册先完成。
+import agent_lg.cli.slash_mcp  # noqa: F401
+
+
 async def dispatch(line: str, repl: "Repl") -> bool:
     """解析 `/name [args...]` 并调用注册的命令。
 
