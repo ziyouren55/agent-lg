@@ -195,3 +195,41 @@ async def test_manager_disabled_flag_skips_connect(monkeypatch, tmp_path):
     await manager.start()
     assert set(manager.servers().keys()) == {"yes"}
     await manager.stop()
+
+
+async def test_manager_progress_cb_receives_failed_event(monkeypatch, tmp_path):
+    """failed server 走 connect 异常路径,progress_cb 应收到 failed 事件 + error payload。"""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    import json
+    cfg_dir = tmp_path / ".agent-lg"
+    cfg_dir.mkdir()
+    (cfg_dir / "mcp.json").write_text(json.dumps({
+        "mcpServers": {
+            "bad": {"type": "stdio", "command": "npx"},
+        }
+    }), encoding="utf-8")
+
+    def _factory(name, config, timeout_default, **kw):
+        return TrackingClient(name, should_fail=True)
+
+    events: list[tuple[str, str, dict]] = []
+
+    def _cb(ev_type: str, server_name: str, payload: dict) -> None:
+        events.append((ev_type, server_name, payload))
+
+    manager = McpManager(
+        settings=_fake_settings(),
+        client_factory=_factory,
+    )
+    await manager.start(progress_cb=_cb)
+    await manager.stop()
+
+    ev_types = [ev[0] for ev in events]
+    assert "start" in ev_types
+    assert "failed" in ev_types
+    # failed payload 应含 error 字段
+    failed_event = next(ev for ev in events if ev[0] == "failed")
+    assert failed_event[1] == "bad"
+    assert "error" in failed_event[2]
+    assert failed_event[2]["error"]  # non-empty string

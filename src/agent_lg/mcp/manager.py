@@ -146,7 +146,11 @@ class McpManager:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def stop(self) -> None:
-        """并行 disconnect 所有 client。graceful=True(不强杀,依赖 SDK 关子进程)。"""
+        """并行 disconnect 所有 client,清空 _clients 字典。
+
+        清 _clients 让下次 start() / reload() 从干净状态开始
+        (避免累积重复实例)。graceful=True(不强杀,依赖 SDK 关子进程)。
+        """
         if not self._clients:
             return
         tasks = [
@@ -154,3 +158,4 @@ class McpManager:
             for c in self._clients.values()
         ]
         await asyncio.gather(*tasks, return_exceptions=True)
+        self._clients.clear()
