@@ -37,3 +37,5 @@ workspace/
 htmlcov/
 test_dir
 .pytest-mcp-e2e/
+
+.playwright*
