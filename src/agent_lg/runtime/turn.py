@@ -22,7 +22,8 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, AsyncIterator, Literal
+from functools import partial
+from typing import Any, AsyncIterator, Literal, Protocol, cast
 
 from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
@@ -55,6 +56,71 @@ from agent_lg.runtime.recursion import RuntimeRecursionConfig
 _ARCHIVE_NODE_NAMES = frozenset(
     {"call_llm", "tools", "reflect", "compact", "LangGraph"}
 )
+
+
+class RecursionCompensator(Protocol):
+    """递归撞顶补偿回调协议(spec §2.1)。
+
+    实现方(默认在 run_turn 里注入 `_emit_recursion_compensation` 的 partial)
+    负责:
+    - 若 thread_id 非 None:从 checkpoint 抽当前 transcript,补写 orphan
+      ToolResult + AssistantText(友好文案)+ TurnEnd(reason=recursion_limit)
+    - 返回一个 `on_recursion_limit` 合成事件 dict,供 run_agent_stream yield
+      给下游 renderer
+
+    Args:
+        app: 已编译的 graph
+        config: astream_events 的 config(含 configurable.thread_id 与
+            recursion_limit)
+        thread_id: 可选;None 时不做 aupdate_state(oneshot 语义)
+        reason: `grants_exhausted` 或 `hard_ceiling`
+        step: 当前 checkpoint step(从 aget_state metadata 拿;拿不到传 0)
+        soft_limit: 原始 soft_limit(用于友好文案)
+
+    Returns:
+        `{"event": "on_recursion_limit", "data": {...}}` 合成事件
+    """
+
+    async def __call__(
+        self,
+        *,
+        app: CompiledStateGraph,
+        config: dict[str, object],
+        thread_id: str | None,
+        reason: Literal["grants_exhausted", "hard_ceiling"],
+        step: int,
+        soft_limit: int,
+    ) -> dict[str, object]:
+        ...
+
+
+class CancelCompensator(Protocol):
+    """取消补偿回调协议(spec §2.1)。
+
+    实现方(默认在 run_turn 里注入 `_emit_cancel_compensation` 的 partial)
+    负责:
+    - 从 checkpoint 抽当前 transcript,补写 orphan ToolResult
+      (`[CANCELLED] ...`)+ Cancelled(reason)+ TurnEnd(reason=cancelled)
+    - 无返回值(run_agent_stream 用固定的 `on_cancelled` 合成事件通知
+      下游,不由 compensator 提供)
+
+    必须从 except / finally 分支调用 —— asyncio cancel 信号只投递一次,
+    补偿 await 不会被二次中断。
+
+    Args:
+        app: 已编译的 graph
+        config: astream_events 的 config
+        reason: 取消原因字符串(默认 `user_interrupt`)
+    """
+
+    async def __call__(
+        self,
+        *,
+        app: CompiledStateGraph,
+        config: dict[str, object],
+        reason: str,
+    ) -> None:
+        ...
 
 
 async def _archive_from_event(
@@ -184,6 +250,174 @@ async def _emit_recursion_compensation(
     }
 
 
+async def run_agent_stream(
+    app: CompiledStateGraph,
+    inputs: dict[str, object] | None,
+    config: dict[str, object],
+    *,
+    token: CancellationToken | None = None,
+    recursion_config: RuntimeRecursionConfig | None = None,
+    on_recursion_compensate: RecursionCompensator | None = None,
+    on_cancel_compensate: CancelCompensator | None = None,
+) -> AsyncIterator[dict[str, Any]]:
+    """跑一个 CompiledStateGraph,吐 astream_events(v2) 事件流。支持续杯。
+
+    与 run_turn 的关系: run_turn 是"外壳"(archive + sink + InputSource
+    联动),run_agent_stream 是"内核"(纯 graph 事件流 + 续杯 + 取消补偿)。
+    Phase 2B subagent executor(mydocs/specs/2026-07-08-subagent-design.md
+    §2.6)直接调本函数,避免与 run_turn 长两套 recursion/cancel 补偿代码。
+
+    Args:
+        app: 已编译的 graph(来自 build_react_graph 等工厂)。
+        inputs: 首段 astream_events 的 input;续杯路径 caller 若用 None
+            则 resume from checkpoint。**caller 负责把用户输入转成
+            initial_react_state 或类似结构**;本函数不做输入包装。
+        config: astream_events 的 config dict。**caller 负责设置
+            recursion_limit / configurable.thread_id**;本函数不 mutate
+            config 的顶层字段(续杯时会临时改 `config["recursion_limit"]`
+            为 `extension_size`,这是原 run_turn 的既有行为)。
+        token: 可选 CancellationToken。None 时用 _SENTINEL(永不 cancel)。
+            通过 _set_current_token 注入 ContextVar,工具入口 current_token()
+            拿到。
+        recursion_config: 可选续杯配置。None 时从 settings 构造即用即弃实例
+            (与 run_turn 语义一致)。**caller 负责决定生命周期**(REPL 由
+            Repl 实例持有跨轮共享;oneshot 每次即用即弃)。
+        on_recursion_compensate: 递归撞顶补偿回调。None 时撞顶直接冒泡
+            (调用方负责兜底 —— 主 turn 用 partial(_emit_recursion_compensation,
+            archive_writer=writer),subagent 用同款但写子 transcript)。
+        on_cancel_compensate: 取消补偿回调。None 时 CancelledError 直接
+            向上抛,不写补偿 transcript。
+
+    Yields:
+        astream_events(v2) 的事件 dict,及合成事件 on_extension_granted /
+        on_recursion_limit / on_cancelled。
+
+    续杯语义(spec §4.2 / §8): 与 run_turn 完全一致。grants_used 在函数
+    入口通过 recursion_config.reset_grants() 重置(caller 若共享
+    recursion_config 需注意跨调用 semantic:run_turn 一直是这个做法)。
+
+    设计见 mydocs/specs/2026-07-08-subagent-design.md §2.1。
+    """
+    _set_current_token(token if token is not None else _SENTINEL)
+    cfg = recursion_config or RuntimeRecursionConfig.from_settings(get_settings())
+    cfg.reset_grants()
+
+    thread_id: str | None = None
+    configurable = config.get("configurable")
+    if isinstance(configurable, dict):
+        raw_thread_id = configurable.get("thread_id")
+        if isinstance(raw_thread_id, str):
+            thread_id = raw_thread_id
+
+    input_arg: Any = inputs  # 首段=完整 inputs;续杯=None(resume from checkpoint)
+    try:
+        while True:
+            try:
+                async for ev in app.astream_events(
+                    input_arg, config=config, version="v2"
+                ):
+                    yield ev
+                break  # 正常跑完
+            except GraphRecursionError:
+                # oneshot 模式无 checkpointer:resume 物理上不可能,直接红面板退。
+                # spec §2.5: oneshot 跑完就退,不参与续杯。
+                if thread_id is None:
+                    if on_recursion_compensate is not None:
+                        synthetic = await on_recursion_compensate(
+                            app=app, config=config,
+                            thread_id=None,
+                            reason="grants_exhausted",
+                            step=0,
+                            soft_limit=cfg.soft_limit,
+                        )
+                        yield synthetic
+                    break
+                # 取当前 step (checkpoint metadata)
+                current_step = 0
+                try:
+                    snap: Any = await app.aget_state(config)
+                    if hasattr(snap, "metadata") and snap.metadata is not None:
+                        current_step = snap.metadata.get("step", 0)
+                except Exception:  # noqa: BLE001
+                    pass
+
+                # 决策 1: grants 用尽
+                if cfg.grants_used >= cfg.extension_grants:
+                    if on_recursion_compensate is not None:
+                        synthetic = await on_recursion_compensate(
+                            app=app, config=config,
+                            thread_id=thread_id,
+                            reason="grants_exhausted",
+                            step=current_step,
+                            soft_limit=cfg.soft_limit,
+                        )
+                        yield synthetic
+                    break
+
+                # 决策 2: 下一窗超 hard_ceiling
+                if current_step + cfg.extension_size > cfg.hard_ceiling:
+                    if on_recursion_compensate is not None:
+                        synthetic = await on_recursion_compensate(
+                            app=app, config=config,
+                            thread_id=thread_id,
+                            reason="hard_ceiling",
+                            step=current_step,
+                            soft_limit=cfg.soft_limit,
+                        )
+                        yield synthetic
+                    break
+
+                # 续杯: 不写 transcript, 只 yield synthetic
+                cfg.grants_used += 1
+                input_arg = None
+                config["recursion_limit"] = cfg.extension_size
+                granted = {
+                    "event": "on_extension_granted",
+                    "data": {
+                        "grant_no": cfg.grants_used,
+                        "grants_total": cfg.extension_grants,
+                        "new_limit": cfg.extension_size,
+                        "step": current_step,
+                        "hard_ceiling": cfg.hard_ceiling,
+                    },
+                }
+                yield granted
+                continue
+    except asyncio.CancelledError:
+        # 用户 ^C 触发(asyncio task cancel 路径)。补偿 transcript 让下一轮 LLM
+        # 知道上一轮被中止,消除跨轮孤儿 UserText 上下文污染。
+        # 设计见 mydocs/specs/2026-06-04-cancel-compensation-design.md。
+        if thread_id is not None and on_cancel_compensate is not None:
+            try:
+                await on_cancel_compensate(
+                    app=app, config=config, reason="user_interrupt"
+                )
+            except Exception as comp_exc:  # noqa: BLE001
+                import logging
+                logging.getLogger(__name__).warning(
+                    "cancel compensation failed: %s", comp_exc
+                )
+        synthetic = {
+            "event": "on_cancelled",
+            "data": {"reason": "user_interrupt"},
+        }
+        try:
+            yield synthetic
+        except (asyncio.CancelledError, GeneratorExit):
+            pass
+        raise
+    except GeneratorExit:
+        # 外部 caller `await gen.aclose()` 触发。CPython 通过 asyncgen finalizer
+        # 异步调度到本 `aclose()`,但外壳 `run_turn` 的 `except GeneratorExit`
+        # 已经同步完成过补偿 —— 若此处再调 on_cancel_compensate,会造成 transcript
+        # 双写(2 条 Cancelled + 2 条 TurnEnd)+ archive 双写。
+        #
+        # 因此:GeneratorExit 路径下**只 raise**,由外壳独占补偿职责。
+        # CancelledError 路径下仍在内核补偿(该路径无双写风险 —— 内核是 CancelledError
+        # 的唯一处理点,run_turn 外壳没有对应的 except CancelledError 分支)。
+        raise
+
+
 async def run_turn(
     app: CompiledStateGraph,
     user_input: str,
@@ -225,10 +459,8 @@ async def run_turn(
     grants_used 在 run_turn 入口重置（reset_grants()），不跨轮累计。
     Ctrl+C 优先级 > 续杯：CancelledError 不被 except GraphRecursionError 截。
     """
-    _set_current_token(token if token is not None else _SENTINEL)
     settings = get_settings()
     cfg = recursion_config or RuntimeRecursionConfig.from_settings(settings)
-    cfg.reset_grants()
     inputs = initial_react_state(user_input)
 
     config: dict[str, Any] = {"recursion_limit": cfg.soft_limit}
@@ -257,97 +489,42 @@ async def run_turn(
     )
     _sink.turn_start(user_input)
 
-    input_arg: Any = inputs  # 首段=完整 inputs;续杯=None(resume from checkpoint)
+    # 用 partial 把 archive_writer 绑进补偿回调,让 run_agent_stream 无需
+    # 认识 archive/sink 概念。签名与 RecursionCompensator / CancelCompensator
+    # Protocol 完全对齐(见 spec §2.1)。
+    recursion_cb = cast(
+        "RecursionCompensator",
+        partial(_emit_recursion_compensation, archive_writer=archive_writer),
+    )
+    cancel_cb = cast(
+        "CancelCompensator",
+        partial(_emit_cancel_compensation, archive_writer=archive_writer),
+    )
+
     try:
-        while True:
-            try:
-                async for ev in app.astream_events(
-                    input_arg, config=config, version="v2"
-                ):
-                    _sink.write(ev)
-                    if (
-                        ev.get("event") == "on_chain_end"
-                        and ev.get("name") in _ARCHIVE_NODE_NAMES
-                    ):
-                        await _archive_from_event(archive_writer, ev, app, config)
-                    yield ev
-                break  # 正常跑完
-            except GraphRecursionError:
-                # oneshot 模式无 checkpointer:resume 物理上不可能,直接红面板退。
-                # spec §2.5: oneshot 跑完就退,不参与续杯。
-                if thread_id is None:
-                    synthetic = await _emit_recursion_compensation(
-                        app, config, archive_writer,
-                        thread_id=None,
-                        reason="grants_exhausted",
-                        step=0,
-                        soft_limit=cfg.soft_limit,
-                    )
-                    _sink.write(synthetic)
-                    yield synthetic
-                    break
-                # 取当前 step (checkpoint metadata)
-                current_step = 0
-                if thread_id is not None:
-                    try:
-                        snap: Any = await app.aget_state(config)
-                        if hasattr(snap, "metadata") and snap.metadata is not None:
-                            current_step = snap.metadata.get("step", 0)
-                    except Exception:  # noqa: BLE001
-                        pass
-
-                # 决策 1: grants 用尽
-                if cfg.grants_used >= cfg.extension_grants:
-                    synthetic = await _emit_recursion_compensation(
-                        app, config, archive_writer,
-                        thread_id=thread_id,
-                        reason="grants_exhausted",
-                        step=current_step,
-                        soft_limit=cfg.soft_limit,
-                    )
-                    _sink.write(synthetic)
-                    yield synthetic
-                    break
-
-                # 决策 2: 下一窗超 hard_ceiling
-                if current_step + cfg.extension_size > cfg.hard_ceiling:
-                    synthetic = await _emit_recursion_compensation(
-                        app, config, archive_writer,
-                        thread_id=thread_id,
-                        reason="hard_ceiling",
-                        step=current_step,
-                        soft_limit=cfg.soft_limit,
-                    )
-                    _sink.write(synthetic)
-                    yield synthetic
-                    break
-
-                # 续杯: 不写 transcript, 只 yield synthetic
-                cfg.grants_used += 1
-                input_arg = None
-                config["recursion_limit"] = cfg.extension_size
-                granted = {
-                    "event": "on_extension_granted",
-                    "data": {
-                        "grant_no": cfg.grants_used,
-                        "grants_total": cfg.extension_grants,
-                        "new_limit": cfg.extension_size,
-                        "step": current_step,
-                        "hard_ceiling": cfg.hard_ceiling,
-                    },
-                }
-                _sink.write(granted)
-                yield granted
-                continue
-    except (asyncio.CancelledError, GeneratorExit) as exc:
-        # 用户 ^C / gen.aclose() 触发。补偿 transcript 让下一轮 LLM 知道
-        # 上一轮被中止,消除跨轮孤儿 UserText 上下文污染。
-        # 设计见 mydocs/specs/2026-06-04-cancel-compensation-design.md。
+        async for ev in run_agent_stream(
+            app,
+            inputs,
+            config,
+            token=token,
+            recursion_config=cfg,
+            on_recursion_compensate=recursion_cb,
+            on_cancel_compensate=cancel_cb,
+        ):
+            _sink.write(ev)
+            if (
+                ev.get("event") == "on_chain_end"
+                and ev.get("name") in _ARCHIVE_NODE_NAMES
+            ):
+                await _archive_from_event(archive_writer, ev, app, config)
+            yield ev
+    except GeneratorExit:
+        # GeneratorExit(gen.aclose())无法通过 async for 传入内核——内核的
+        # aclose() 是异步完成的,补偿不会及时写回 checkpoint。外壳在此直接
+        # 触发补偿,保持与原 run_turn 行为一致。CancelledError 路径由内核处理。
         if thread_id is not None:
             try:
-                await _emit_cancel_compensation(
-                    app, config, archive_writer, reason="user_interrupt"
-                )
+                await cancel_cb(app=app, config=config, reason="user_interrupt")
             except Exception as comp_exc:  # noqa: BLE001
                 import logging
                 logging.getLogger(__name__).warning(
@@ -358,11 +535,6 @@ async def run_turn(
             "data": {"reason": "user_interrupt"},
         }
         _sink.write(synthetic)
-        if isinstance(exc, asyncio.CancelledError):
-            try:
-                yield synthetic
-            except (asyncio.CancelledError, GeneratorExit):
-                pass
         raise
     finally:
         if _own_sink:
