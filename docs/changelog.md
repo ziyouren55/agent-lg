@@ -70,7 +70,7 @@ signal handler 空闲期从未被激活。方案三 e2e 4 条全绿是盲点 —
 
 **关联**:
 - Spec: `mydocs/specs/2026-07-07-sigint-guard-cancel-event-design.md`(假设错误已在 problem 笔记标注)
-- Plan: `docs/superpowers/plans/2026-07-07-sigint-guard-cancel-event-plan.md`
+- Plan: `mydocs/plans/2026-07-07-sigint-guard-cancel-event-plan.md`
 - 根因笔记: `mydocs/problems/2026-07-08-pt-raw-mode-swallows-sigint.md`(本地不追踪)
 
 ---
@@ -117,7 +117,7 @@ MCP 生产代码;Windows stub 行为(退化到 prompt_async 直等);
 
 **关联**:
 - Spec: `mydocs/specs/2026-07-07-sigint-guard-cancel-event-design.md`
-- Plan: `docs/superpowers/plans/2026-07-07-sigint-guard-cancel-event-plan.md`
+- Plan: `mydocs/plans/2026-07-07-sigint-guard-cancel-event-plan.md`
 - 前身 Spec(三件套保留): `mydocs/specs/2026-05-28-sigint-guard-design.md`
 
 ---
@@ -125,7 +125,7 @@ MCP 生产代码;Windows stub 行为(退化到 prompt_async 直等);
 ## 2026-07-07 —— Plan C (MCP 集成收尾：e2e 测试 + 文档 + Minor 清扫)
 
 Spec: `mydocs/specs/2026-07-06-mcp-integration-design.md` §8 Step 12-13
-Plan: `docs/superpowers/plans/2026-07-06-mcp-integration-plan-C.md`
+Plan: `mydocs/plans/2026-07-06-mcp-integration-plan-C.md`
 分支: `feat/mcp-integration` (Plan A + B + C 合计 ~36 commits，准备合 main)
 
 **新增**:

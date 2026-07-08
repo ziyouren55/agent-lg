@@ -5,9 +5,9 @@
 ## 上一 phase —— MCP 集成（Plan A + B + C 已完，准备合 main）
 
 Spec：`mydocs/specs/2026-07-06-mcp-integration-design.md`（31 条决策收口）
-Plan A：`docs/superpowers/plans/2026-07-06-mcp-integration-plan-A.md`（14 commits）
-Plan B：`docs/superpowers/plans/2026-07-06-mcp-integration-plan-B.md`（17 commits）
-Plan C：`docs/superpowers/plans/2026-07-06-mcp-integration-plan-C.md`（~5 commits）
+Plan A：`mydocs/plans/2026-07-06-mcp-integration-plan-A.md`（14 commits）
+Plan B：`mydocs/plans/2026-07-06-mcp-integration-plan-B.md`（17 commits）
+Plan C：`mydocs/plans/2026-07-06-mcp-integration-plan-C.md`（~5 commits）
 分支 `feat/mcp-integration`，合计 ~36 commits，Plan C 完工后一次性合入 main。
 
 **Plan A + B + C 已完（changelog 2026-07-07）**：`src/agent_lg/mcp/` 子系统 + `McpManager`
