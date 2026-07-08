@@ -7,6 +7,7 @@ import asyncio
 import logging
 
 from dotenv import load_dotenv
+from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 from rich.console import Console
@@ -29,12 +30,60 @@ async def _build_oneshot_app(
 ) -> CompiledStateGraph:
     """组装单次模式的 graph。不传 checkpointer：无状态一次性。
 
-    tools 由 run_oneshot 顶层装配并传入,避免二次装配。
+    负责:
+    1. 构造 llm(一次性)
+    2. 装配 subagent(Phase 2B §2.9):spawn_subagent tool 追加到 tools_for_main_agent
+    3. build_react_graph(llm, tools_for_main_agent)
+
+    装配契约:make_spawn_subagent_tool 收到的 main_tools = 入参 tools(装配前列表),
+    executor 闭包捕获的引用不含 spawn_subagent。
+
+    tools 由 run_oneshot 顶层传入,不在这里二次 assemble。
     """
+    llm = create_chat_model()
+    tools_for_main_agent = await _assemble_subagent_tool(settings, tools, llm)
     return build_react_graph(
-        llm=create_chat_model(),
-        tools=tools,
+        llm=llm,
+        tools=tools_for_main_agent,
     )
+
+
+async def _assemble_subagent_tool(
+    settings: Settings,
+    main_tools: list[BaseTool],
+    llm: BaseChatModel,
+) -> list[BaseTool]:
+    """装配 spawn_subagent 工具并返回主 agent tools 列表(含 spawn_subagent)。
+
+    装配契约(spec §2.9):
+    - main_tools 是**装配前**的 assemble_tools 输出(不含 spawn_subagent)
+    - executor 闭包捕获此引用 —— filter 出的 child_tools 必然不含 spawn_subagent
+    - 若 subagent_registry 为空则原样返回 main_tools(不装 spawn_subagent)
+
+    返回:主 agent 应用的 tools 列表(非空 registry 时比 main_tools 多一个元素)。
+    """
+    from agent_lg.agents import BUILTIN_SUBAGENTS, SubAgentRegistry
+    from agent_lg.tools.spawn_subagent import make_spawn_subagent_tool
+    from agent_lg.tools.wrap import wrap_tool
+
+    subagent_registry = SubAgentRegistry()
+    for spec in BUILTIN_SUBAGENTS:
+        subagent_registry.register(spec)
+
+    if len(subagent_registry) == 0:
+        return main_tools
+
+    spawn_subagent_raw = make_spawn_subagent_tool(
+        subagent_registry=subagent_registry,
+        main_tools=main_tools,  # 装配前列表(不含 spawn_subagent)
+        settings=settings,
+        llm=llm,
+    )
+    spawn_subagent = wrap_tool(
+        spawn_subagent_raw,
+        timeout=settings.subagent_timeout_default_sec,
+    )
+    return main_tools + [spawn_subagent]
 
 
 def _build_oneshot_renderer(console: Console, debug: bool) -> Renderer:
@@ -81,6 +130,8 @@ async def run_oneshot(args: argparse.Namespace) -> None:
         tools, registry = await assemble_tools(settings, mcp_manager=mcp_manager)
         _logger.info("loaded %d tools from %d sources", len(tools), len(registry))
 
+        # _build_oneshot_app 内部负责 subagent 装配(Phase 2B §2.9)
+        # 见 _build_oneshot_app 注释 + _assemble_subagent_tool
         app = await _build_oneshot_app(settings, tools)
         cfg = RuntimeRecursionConfig.from_settings(settings)
         await renderer.render(run_turn(app, args.prompt, recursion_config=cfg))

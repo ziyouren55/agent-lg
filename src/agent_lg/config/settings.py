@@ -163,6 +163,15 @@ class Settings(BaseSettings):
             "失败时展开 traceback 到台面,logs/mcp/*.log 保留完整 stderr 输出。"
         ),
     )
+    subagent_timeout_default_sec: float = Field(
+        default=300.0, alias="SUBAGENT_TIMEOUT_DEFAULT_SEC", gt=0,
+        description=(
+            "subagent 单次调用的默认 timeout(秒)。默认 300s(5min)—— subagent "
+            "通常做 5-50 步子任务,比普通 tool 慢一个数量级。若 subagent 撞 timeout,"
+            "executor 的 except asyncio.TimeoutError 分支转为 XML 'error status=\"error\" "
+            "reason=\"timeout: ...\"' 返回主 LLM。"
+        ),
+    )
 
     llm_http_capture_enabled: bool = Field(
         default=False, alias="LLM_HTTP_CAPTURE_ENABLED"
