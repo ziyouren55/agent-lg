@@ -133,17 +133,32 @@ async def run_subagent(
     )
     child_thread_id = uuid4().hex
     inputs = initial_react_state(prompt)
-    config: dict[str, object] = {
-        "configurable": {"thread_id": child_thread_id},
-        "recursion_limit": settings.react_soft_limit,
-    }
-    child_recursion_cfg = RuntimeRecursionConfig.from_settings(settings)
 
     # ===== 4. 派 task_id、外发 on_subagent_start =====
     # task_id 用 uuid4 前 8 字符,给 UI 展示时区分并发调用(首版串行,仍派 id
     # 便于 renderer 前缀区分)。start_ts 后面算 duration。
+    # 注意:task_id 必须在 config 构造之前初始化,方式 D 需要把 task_id 写入
+    # child config.metadata,让 LangChain callback manager 传播到所有子事件,
+    # renderer 顶部识别 agent_lg_subagent=True 过滤子事件,避免与 subagent_event
+    # 分流的单行摘要双显。
     task_id = uuid4().hex[:8]
     start_ts = time.monotonic()
+
+    config: dict[str, object] = {
+        "configurable": {"thread_id": child_thread_id},
+        "recursion_limit": settings.react_soft_limit,
+        # 方式 D(2026-07-08 手测修正):给子 graph config 打 metadata 标记,
+        # LangChain callback manager 会把 metadata 传播到所有子事件。renderer
+        # 顶部识别 event.metadata.agent_lg_subagent,非 debug 完全跳过(避免与
+        # subagent_event start/end/tool_start 分流的单行摘要双显)。debug 模式
+        # 加 [subagent:<task_id>] 前缀走既有 dispatch 展开。
+        "metadata": {
+            "agent_lg_subagent": True,
+            "agent_lg_subagent_task_id": task_id,
+            "agent_lg_subagent_agent_name": agent_name,
+        },
+    }
+    child_recursion_cfg = RuntimeRecursionConfig.from_settings(settings)
     step_count = 0
     tool_names: list[str] = []
 

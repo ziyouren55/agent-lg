@@ -262,6 +262,27 @@ class PanelRenderer:
         return getattr(output, "name", None) == _TASK_WRITE_TOOL_NAME
 
     def _dispatch(self, event: dict) -> list[ConsoleRenderable]:
+        # 方式 D(2026-07-08 手测修正):子 subagent 内部事件通过 LangChain callback
+        # 自动传播到主 turn 事件流。通过 event.metadata.agent_lg_subagent 精确识别,
+        # 避免与主 turn 事件双显。
+        # - 非 debug: 完全跳过(用户只看 subagent_event start/end 单行摘要 +
+        #   ↳ tool_start,主体从 subagent_event phase=start/end 的分流拿)
+        # - debug:   加 [subagent:<task_id>] 前缀 走递归 dispatch
+        metadata = event.get("metadata", {}) or {}
+        if metadata.get("agent_lg_subagent"):
+            if not self.debug:
+                return []
+            # debug 模式: 加前缀,递归调 _dispatch 拿到子事件的 renderables
+            task_id = metadata.get("agent_lg_subagent_task_id", "?")
+            prefix_text = markup_escape(f"[subagent:{task_id}]")
+            prefix = Text.from_markup(f"[dim]{prefix_text}[/dim]")
+            # 关键:临时清空 metadata,防递归 dispatch 再进入此分支无限循环
+            sub_event = {**event, "metadata": {}}
+            sub_renderables = self._dispatch(sub_event)
+            if not sub_renderables:
+                return []
+            return [prefix, *sub_renderables]
+
         kind = event.get("event")
         if kind == "on_chat_model_end":
             self.step += 1
@@ -323,15 +344,21 @@ class PanelRenderer:
     def _render_subagent_event(self, event: dict) -> list[ConsoleRenderable]:
         """处理 subagent 外发的 custom event(Phase 2B §2.8)。
 
+        注意:子 graph 内部事件(on_chat_model_end / on_tool_end 等)通过
+        LangChain callback 自动传播到主 turn 事件流。那些事件由 _dispatch 顶部
+        方式 D metadata 分流处理(metadata.agent_lg_subagent=True 标记)。
+        本方法只处理 executor 主动 adispatch_custom_event 的元数据事件:
+
         非 debug 模式:
         - phase=start → `▸ [<agent>] running...`(dim 单行)
         - phase=end   → `▸ [<agent>] <steps> steps, <duration>s [<status>]`
         - phase=inner + inner.event=on_tool_start → `  ↳ <tool_name>`
         - 其他 phase / inner event → 返空 list(不显)
 
-        debug 模式(Task 7):
-        - phase=inner 走跟主 turn 一样的渲染路径,头部加 [subagent:<task_id>] 前缀
-        - 其他 phase 同非 debug
+        debug 模式:
+        - phase=inner + on_tool_start 仍显 ↳ 箭头单行(与非 debug 一致)
+        - 其他 inner event 由方式 D metadata 分流在 _dispatch 顶部展开(加前缀)
+        - phase=start/end 同非 debug
 
         非 subagent_event 名字的 custom event → 返空 list(未来别的 dispatch 事件不受影响)。
         """
@@ -361,27 +388,13 @@ class PanelRenderer:
         if phase == "inner":
             inner = data.get("inner", {}) or {}
             inner_event = inner.get("event", "")
-            # on_tool_start 简化输出:非 debug + debug 都用 ↳ 箭头单行
-            # (主 turn 里 on_tool_start 本来就不展开)
+            # on_tool_start 简化:非 debug + debug 都用 ↳ 箭头单行,给用户 tool 名字流
+            # (主 turn 里 on_tool_start 本来也不产生 renderable)
             if inner_event == "on_tool_start":
                 tool_name = markup_escape(inner.get("name", "?"))
                 return [Text.from_markup(f"[dim]  ↳ {tool_name}[/dim]")]
-            # debug 模式:其他 inner event 走跟主 turn 一样的渲染路径,加前缀
-            if self.debug:
-                task_id = data.get("task_id", "?")
-                # 用 \[ 转义开方括号,防止 [subagent:...] 被 Rich 解析为 markup 标签
-                bracket_text = markup_escape(f"[subagent:{task_id}]")
-                prefix = Text.from_markup(f"[dim]{bracket_text}[/dim]")
-                # 递归调 _dispatch 拿到 renderables,把 prefix 拼在前面
-                sub_renderables = self._dispatch(inner)
-                # 每条 renderable 前加一行 prefix(简单粗暴,不修改 Panel 内部)
-                # 若 sub_renderables 为 []（主 turn 也不展开的 event 类型）→ 返 []
-                if not sub_renderables:
-                    return []
-                result: list[ConsoleRenderable] = [prefix]
-                result.extend(sub_renderables)
-                return result
-            # 非 debug + 非 tool_start → 忽略
+            # 其他 inner event 由方式 D metadata 分流处理(自动 propagate 到主 turn),
+            # 这里直接返 []
             return []
 
         # 未知 phase(向前兼容,不炸)

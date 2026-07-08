@@ -4,7 +4,8 @@ executor 通过 adispatch_custom_event("subagent_event", ...) 外发事件,
 LangChain 包成 {"event": "on_custom_event", "name": "subagent_event", "data": {...}}
 流到 renderer。本文件测非 debug 模式(默认单行摘要)。
 
-debug 模式 = Task 7,不在本文件覆盖。
+方式 D(2026-07-08): 子 subagent 内部事件通过 LangChain callback 自动传播到
+主 turn 事件流。通过 event.metadata.agent_lg_subagent 精确识别过滤,避免双显。
 """
 
 from __future__ import annotations
@@ -150,57 +151,8 @@ def test_subagent_end_status_error_shows_error_marker() -> None:
 
 
 # ─────────────────────────────────────────────────────────────
-# debug 分支测(Task 7)
+# debug 分支测(Task 7 保留)
 # ─────────────────────────────────────────────────────────────
-
-
-def test_subagent_inner_chat_model_end_expands_with_prefix_debug() -> None:
-    """debug 模式下 phase=inner + inner.event=on_chat_model_end 应完整展开,
-    含 [subagent:<task_id>] 前缀。
-    """
-    renderer, console = _make_renderer(debug=True)
-    from langchain_core.messages import AIMessage
-    ev = _custom_event(
-        "inner",
-        task_id="abc12345",
-        agent_name="researcher",
-        inner={
-            "event": "on_chat_model_end",
-            "data": {"output": AIMessage(content="子 LLM 思考的答案")},
-        },
-    )
-    renderables = renderer._dispatch(ev)
-    for r in renderables:
-        console.print(r)
-    out = console.file.getvalue()
-    # 展开的内容出现
-    assert "子 LLM 思考的答案" in out
-    # 前缀出现
-    assert "subagent:abc12345" in out or "abc12345" in out
-
-
-def test_subagent_inner_tool_end_expands_with_prefix_debug() -> None:
-    """debug 模式下 phase=inner + inner.event=on_tool_end 应完整展开,含前缀。"""
-    renderer, console = _make_renderer(debug=True)
-    from langchain_core.messages import ToolMessage
-    ev = _custom_event(
-        "inner",
-        task_id="abc12345",
-        agent_name="researcher",
-        inner={
-            "event": "on_tool_end",
-            "name": "web_search",
-            "data": {"output": ToolMessage(content="搜索结果", tool_call_id="tc1")},
-        },
-    )
-    renderables = renderer._dispatch(ev)
-    for r in renderables:
-        console.print(r)
-    out = console.file.getvalue()
-    # 展开的 tool 内容
-    assert "搜索结果" in out
-    # 前缀
-    assert "abc12345" in out
 
 
 def test_subagent_inner_tool_start_debug_shows_arrow_line() -> None:
@@ -240,3 +192,90 @@ def test_subagent_start_end_same_in_debug() -> None:
     assert "running" in console_debug.file.getvalue().lower()
     # 单行(no more than 2 newlines)
     assert console_debug.file.getvalue().count("\n") <= 2
+
+
+# ─────────────────────────────────────────────────────────────
+# 方式 D metadata 分流测(2026-07-08)
+# ─────────────────────────────────────────────────────────────
+
+
+def test_subagent_child_event_metadata_skipped_non_debug() -> None:
+    """方式 D: event 含 metadata.agent_lg_subagent=True,非 debug 返 []。"""
+    renderer, _console = _make_renderer(debug=False)
+    from langchain_core.messages import AIMessage
+
+    ev = {
+        "event": "on_chat_model_end",
+        "name": "ChatModel",
+        "metadata": {
+            "agent_lg_subagent": True,
+            "agent_lg_subagent_task_id": "abc12345",
+            "agent_lg_subagent_agent_name": "researcher",
+        },
+        "data": {"output": AIMessage(content="子 LLM 答案")},
+    }
+    renderables = renderer._dispatch(ev)
+    # 非 debug:子事件完全跳过,不进入主 turn 大面板
+    assert renderables == []
+
+
+def test_subagent_child_event_metadata_expanded_debug() -> None:
+    """方式 D: event 含 metadata.agent_lg_subagent=True,debug 模式展开加前缀。"""
+    renderer, console = _make_renderer(debug=True)
+    from langchain_core.messages import AIMessage
+
+    ev = {
+        "event": "on_chat_model_end",
+        "name": "ChatModel",
+        "metadata": {
+            "agent_lg_subagent": True,
+            "agent_lg_subagent_task_id": "abc12345",
+            "agent_lg_subagent_agent_name": "researcher",
+        },
+        "data": {"output": AIMessage(content="子 LLM 答案")},
+    }
+    renderables = renderer._dispatch(ev)
+    for r in renderables:
+        console.print(r)
+    out = console.file.getvalue()
+    # debug 模式:展开的子 LLM 内容出现
+    assert "子 LLM 答案" in out
+    # 前缀出现([subagent:abc12345] 或 abc12345)
+    assert "abc12345" in out
+
+
+def test_subagent_child_event_metadata_recursion_safe() -> None:
+    """方式 D: _dispatch 递归调用时 metadata 被清空,不产生无限循环。
+
+    验证:sub_event 里 metadata 被清成 {},再次进入 _dispatch 不触发 subagent 分支。
+    """
+    renderer, _console = _make_renderer(debug=True)
+
+    # 记录 _dispatch 被调用的次数,防止无限递归
+    call_count = 0
+    original_dispatch = renderer._dispatch
+
+    def counting_dispatch(event: dict) -> list:
+        nonlocal call_count
+        call_count += 1
+        assert call_count <= 5, f"_dispatch 递归调用次数超预期: {call_count}"
+        return original_dispatch(event)
+
+    renderer._dispatch = counting_dispatch  # type: ignore[method-assign]
+
+    from langchain_core.messages import AIMessage
+
+    ev = {
+        "event": "on_chat_model_end",
+        "name": "ChatModel",
+        "metadata": {
+            "agent_lg_subagent": True,
+            "agent_lg_subagent_task_id": "xyz99",
+            "agent_lg_subagent_agent_name": "coder",
+        },
+        "data": {"output": AIMessage(content="递归安全测试")},
+    }
+    # 不应抛出 RecursionError 或 AssertionError
+    renderer._dispatch(ev)
+    # 总调用次数应 <= 2 (外层 1 次 + 递归 1 次,清空 metadata 后不再递归)
+    assert call_count <= 2, f"意外的递归深度: {call_count}"
