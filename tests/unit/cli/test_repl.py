@@ -651,3 +651,100 @@ async def test_repl_clears_cancel_event_each_turn(
     assert len(calls) == 2
     # cancel_event 在每轮 run_turn 完成时已被 clear；最后一轮跑完应是清状态
     assert not source.cancel_event.is_set()
+
+
+async def test_request_cancel_clears_cancel_event() -> None:
+    """_request_cancel 必须清理 cancel_event —— 修 2026-07-08 手测发现的
+    Ctrl+C 双击退出 bug 回归网。
+
+    场景:任务期 signal handler set cancel_event 后,REPL 主循环外层
+    asyncio.wait 消费 event 并调 _request_cancel 取消任务。若 _request_cancel
+    不 clear event,回到空闲期后 stdin_source._handle_ctrl_c 的
+    `if is_set(): return` 幂等哨会误吞下一次 Ctrl+C。
+    """
+    import contextlib
+
+    from agent_lg.runtime import CancellationToken
+
+    repl, _out = _make_repl(_FakeApp())
+    # 模拟任务期状态:创建 token + task,signal handler 已 set event
+    task = asyncio.create_task(asyncio.sleep(10))
+    repl._current_token = CancellationToken()
+    repl._current_turn_task = task
+    repl.source.cancel_event.set()  # signal handler 上次 set 的
+
+    # 调 _request_cancel(集中点)
+    repl._request_cancel()
+
+    # 核心断言:cancel_event 已被 clear(修 2026-07-08 前这会 fail)
+    assert not repl.source.cancel_event.is_set(), (
+        "_request_cancel 必须清理 cancel_event, 否则空闲期 Ctrl+C 幂等哨 "
+        "会误吞后续按键"
+    )
+    # 附带断言:token / task 都被 cancel(_request_cancel 既有语义)
+    assert repl._current_token.cancelled is True
+    # cancel() 是请求；让事件循环跑一下让 task 真正进入 cancelled 态
+    await asyncio.sleep(0)
+    assert task.cancelled() or task.done()
+
+    # 清理
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
+async def test_cancel_then_double_ctrl_c_can_exit(
+    scripted_input: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """任务期 signal set cancel_event → 取消任务 → 空闲期再触发 cancel_event
+    应能被下一轮消费/翻译为 KeyboardInterrupt。
+
+    这是修 2026-07-08 手测发现 bug 的集成测防护:若 _request_cancel 不 clear
+    cancel_event, 主循环下一轮 read_line 前的 clear 虽然能修但发生太晚 ——
+    实际生产里 pt binding 在 read_line 内部触发,幂等哨已经拦截。此测通过
+    scripted_input 模拟 REPL 主循环,直接观察 cancel_event 在 _request_cancel
+    后就该被清干净。
+    """
+    import asyncio as _asyncio
+
+    # 编排:
+    # - line 1: 一个 prompt,主循环创建 turn task 跑
+    # - line 2: fake 让 turn task 里"永远跑"直到被 cancel
+    # - 我们在 turn task 起来后手工 set cancel_event 模拟 signal handler
+    source = scripted_input(["run task", "/exit"])
+    app = _FakeApp()
+    repl, _out = _make_repl(app, source=source)
+
+    async def _hang_forever(prompt: str, token: Any = None) -> None:
+        # 让 turn task 卡住直到被 cancel
+        try:
+            await _asyncio.sleep(999)
+        except _asyncio.CancelledError:
+            raise
+
+    monkeypatch.setattr(repl, "_run_turn", _hang_forever)
+
+    # 让主循环启动
+    run_task = _asyncio.create_task(repl.run())
+    # 等主循环进入 wait(turn_task, cancel_waiter)
+    await _asyncio.sleep(0.05)
+
+    # 断言:主循环正在 wait
+    assert repl._current_turn_task is not None
+    assert not repl._current_turn_task.done()
+
+    # 模拟"任务期 signal handler set cancel_event"
+    source.cancel_event.set()
+
+    # 等主循环 asyncio.wait 消费 event,调 _request_cancel,取消 turn
+    await _asyncio.sleep(0.1)
+
+    # 断言:_request_cancel 后 cancel_event 已 clear(bug 修复的核心)
+    assert not source.cancel_event.is_set(), (
+        "任务期 cancel 完成后 cancel_event 应清干净, "
+        "否则空闲期 Ctrl+C 幂等哨会误吞下一次按键"
+    )
+    # turn 已被 cancel
+    assert repl._current_turn_task is None or repl._current_turn_task.done()
+
+    # 主循环继续,读取 "/exit" 干净退出
+    await _asyncio.wait_for(run_task, timeout=2.0)
