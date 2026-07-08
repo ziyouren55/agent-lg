@@ -22,7 +22,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, AsyncIterator, Literal
+from typing import Any, AsyncIterator, Literal, Protocol
 
 from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
@@ -55,6 +55,71 @@ from agent_lg.runtime.recursion import RuntimeRecursionConfig
 _ARCHIVE_NODE_NAMES = frozenset(
     {"call_llm", "tools", "reflect", "compact", "LangGraph"}
 )
+
+
+class RecursionCompensator(Protocol):
+    """递归撞顶补偿回调协议(spec §2.1)。
+
+    实现方(默认在 run_turn 里注入 `_emit_recursion_compensation` 的 partial)
+    负责:
+    - 若 thread_id 非 None:从 checkpoint 抽当前 transcript,补写 orphan
+      ToolResult + AssistantText(友好文案)+ TurnEnd(reason=recursion_limit)
+    - 返回一个 `on_recursion_limit` 合成事件 dict,供 run_agent_stream yield
+      给下游 renderer
+
+    Args:
+        app: 已编译的 graph
+        config: astream_events 的 config(含 configurable.thread_id 与
+            recursion_limit)
+        thread_id: 可选;None 时不做 aupdate_state(oneshot 语义)
+        reason: `grants_exhausted` 或 `hard_ceiling`
+        step: 当前 checkpoint step(从 aget_state metadata 拿;拿不到传 0)
+        soft_limit: 原始 soft_limit(用于友好文案)
+
+    Returns:
+        `{"event": "on_recursion_limit", "data": {...}}` 合成事件
+    """
+
+    async def __call__(
+        self,
+        *,
+        app: CompiledStateGraph,
+        config: dict[str, object],
+        thread_id: str | None,
+        reason: Literal["grants_exhausted", "hard_ceiling"],
+        step: int,
+        soft_limit: int,
+    ) -> dict[str, object]:
+        ...
+
+
+class CancelCompensator(Protocol):
+    """取消补偿回调协议(spec §2.1)。
+
+    实现方(默认在 run_turn 里注入 `_emit_cancel_compensation` 的 partial)
+    负责:
+    - 从 checkpoint 抽当前 transcript,补写 orphan ToolResult
+      (`[CANCELLED] ...`)+ Cancelled(reason)+ TurnEnd(reason=cancelled)
+    - 无返回值(run_agent_stream 用固定的 `on_cancelled` 合成事件通知
+      下游,不由 compensator 提供)
+
+    必须从 except / finally 分支调用 —— asyncio cancel 信号只投递一次,
+    补偿 await 不会被二次中断。
+
+    Args:
+        app: 已编译的 graph
+        config: astream_events 的 config
+        reason: 取消原因字符串(默认 `user_interrupt`)
+    """
+
+    async def __call__(
+        self,
+        *,
+        app: CompiledStateGraph,
+        config: dict[str, object],
+        reason: str,
+    ) -> None:
+        ...
 
 
 async def _archive_from_event(
