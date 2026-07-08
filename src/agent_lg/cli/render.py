@@ -360,10 +360,28 @@ class PanelRenderer:
 
         if phase == "inner":
             inner = data.get("inner", {}) or {}
-            if inner.get("event") == "on_tool_start":
-                tool_name = inner.get("name", "?")
-                return [Text.from_markup(f"[dim]  ↳ {markup_escape(tool_name)}[/dim]")]
-            # 其他 inner event 非 debug 忽略(Task 7 加 debug 分流)
+            inner_event = inner.get("event", "")
+            # on_tool_start 简化输出:非 debug + debug 都用 ↳ 箭头单行
+            # (主 turn 里 on_tool_start 本来就不展开)
+            if inner_event == "on_tool_start":
+                tool_name = markup_escape(inner.get("name", "?"))
+                return [Text.from_markup(f"[dim]  ↳ {tool_name}[/dim]")]
+            # debug 模式:其他 inner event 走跟主 turn 一样的渲染路径,加前缀
+            if self.debug:
+                task_id = data.get("task_id", "?")
+                # 用 \[ 转义开方括号,防止 [subagent:...] 被 Rich 解析为 markup 标签
+                bracket_text = markup_escape(f"[subagent:{task_id}]")
+                prefix = Text.from_markup(f"[dim]{bracket_text}[/dim]")
+                # 递归调 _dispatch 拿到 renderables,把 prefix 拼在前面
+                sub_renderables = self._dispatch(inner)
+                # 每条 renderable 前加一行 prefix(简单粗暴,不修改 Panel 内部)
+                # 若 sub_renderables 为 []（主 turn 也不展开的 event 类型）→ 返 []
+                if not sub_renderables:
+                    return []
+                result: list[ConsoleRenderable] = [prefix]
+                result.extend(sub_renderables)
+                return result
+            # 非 debug + 非 tool_start → 忽略
             return []
 
         # 未知 phase(向前兼容,不炸)

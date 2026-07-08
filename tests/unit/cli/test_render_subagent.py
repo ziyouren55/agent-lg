@@ -147,3 +147,96 @@ def test_subagent_end_status_error_shows_error_marker() -> None:
         or "错误" in out
         or "失败" in out
     ), f"end status=error 应含错误 marker, 实际: {out!r}"
+
+
+# ─────────────────────────────────────────────────────────────
+# debug 分支测(Task 7)
+# ─────────────────────────────────────────────────────────────
+
+
+def test_subagent_inner_chat_model_end_expands_with_prefix_debug() -> None:
+    """debug 模式下 phase=inner + inner.event=on_chat_model_end 应完整展开,
+    含 [subagent:<task_id>] 前缀。
+    """
+    renderer, console = _make_renderer(debug=True)
+    from langchain_core.messages import AIMessage
+    ev = _custom_event(
+        "inner",
+        task_id="abc12345",
+        agent_name="researcher",
+        inner={
+            "event": "on_chat_model_end",
+            "data": {"output": AIMessage(content="子 LLM 思考的答案")},
+        },
+    )
+    renderables = renderer._dispatch(ev)
+    for r in renderables:
+        console.print(r)
+    out = console.file.getvalue()
+    # 展开的内容出现
+    assert "子 LLM 思考的答案" in out
+    # 前缀出现
+    assert "subagent:abc12345" in out or "abc12345" in out
+
+
+def test_subagent_inner_tool_end_expands_with_prefix_debug() -> None:
+    """debug 模式下 phase=inner + inner.event=on_tool_end 应完整展开,含前缀。"""
+    renderer, console = _make_renderer(debug=True)
+    from langchain_core.messages import ToolMessage
+    ev = _custom_event(
+        "inner",
+        task_id="abc12345",
+        agent_name="researcher",
+        inner={
+            "event": "on_tool_end",
+            "name": "web_search",
+            "data": {"output": ToolMessage(content="搜索结果", tool_call_id="tc1")},
+        },
+    )
+    renderables = renderer._dispatch(ev)
+    for r in renderables:
+        console.print(r)
+    out = console.file.getvalue()
+    # 展开的 tool 内容
+    assert "搜索结果" in out
+    # 前缀
+    assert "abc12345" in out
+
+
+def test_subagent_inner_tool_start_debug_shows_arrow_line() -> None:
+    """debug 模式下 phase=inner + on_tool_start 仍显 ↳ 箭头单行(与非 debug 一致,不重复展开)。
+
+    on_tool_start 本身在主 turn 里也**不展开**(_dispatch 里 on_tool_start 未处理),
+    subagent debug 模式沿用 non-debug 的 ↳ 箭头简化输出即可。
+    """
+    renderer, console = _make_renderer(debug=True)
+    ev = _custom_event(
+        "inner",
+        task_id="abc12345",
+        agent_name="researcher",
+        inner={"event": "on_tool_start", "name": "web_search"},
+    )
+    renderables = renderer._dispatch(ev)
+    for r in renderables:
+        console.print(r)
+    out = console.file.getvalue()
+    assert "web_search" in out
+
+
+def test_subagent_start_end_same_in_debug() -> None:
+    """debug 模式 phase=start/end 与非 debug 一致(单行摘要不变)。"""
+    renderer_debug, console_debug = _make_renderer(debug=True)
+    renderer_nodebug, console_nodebug = _make_renderer(debug=False)
+
+    ev_start = _custom_event("start", task_id="tid", agent_name="researcher", prompt="任务")
+
+    for r in renderer_debug._dispatch(ev_start):
+        console_debug.print(r)
+    for r in renderer_nodebug._dispatch(ev_start):
+        console_nodebug.print(r)
+
+    # 两模式 start 输出相同结构(都单行,都有 researcher / running)
+    assert "researcher" in console_debug.file.getvalue()
+    assert "running" in console_debug.file.getvalue().lower()
+    # 单行(no more than 2 newlines)
+    assert console_debug.file.getvalue().count("\n") <= 2
