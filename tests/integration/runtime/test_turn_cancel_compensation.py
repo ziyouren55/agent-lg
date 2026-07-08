@@ -292,3 +292,50 @@ async def test_on_cancelled_synthetic_event_yielded(
     assert any(isinstance(p, Cancelled) for p in transcript), (
         "补偿应在 cancel 路径里完成"
     )
+
+
+@pytest.mark.asyncio
+async def test_generator_close_no_double_compensation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """gen.aclose() 触发的 GeneratorExit 补偿只发生 1 次,不因内层
+    async gen finalizer 造成双写(reviewer 2026-07-08 抓的 potential
+    double-compensation bug 回归网)。
+
+    验证: transcript 里 Cancelled 和 TurnEnd(reason='cancelled') 各恰好 1 条。
+    存在性测试 (test_generator_close_triggers_compensation) 无法捕获此 bug,
+    唯一性断言才能。
+    """
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("AGENT_LG_ARCHIVE_ENABLED", "true")
+    monkeypatch.setenv("AGENT_LG_ARCHIVE_DIR", str(tmp_path))
+    from agent_lg.config.settings import get_settings
+
+    get_settings.cache_clear()
+
+    app = _make_app()
+    thread_id = "cancel-it-uniqueness"
+    gen = run_turn(app, "被中断的输入", thread_id=thread_id)
+    await _drain_until_call_llm_done(gen)
+    await gen.aclose()
+
+    # 等一个事件循环轮次，让 CPython asyncgen finalizer 有机会调度
+    import asyncio
+    await asyncio.sleep(0)
+
+    snapshot = await app.aget_state({"configurable": {"thread_id": thread_id}})
+    transcript = snapshot.values.get("transcript", []) or []
+
+    # 唯一性断言(而非存在性):双写 bug 会产生 2 条 Cancelled + 2 条 TurnEnd
+    cancelled_count = sum(1 for p in transcript if isinstance(p, Cancelled))
+    turnend_cancelled_count = sum(
+        1 for p in transcript if isinstance(p, TurnEnd) and p.reason == "cancelled"
+    )
+    assert cancelled_count == 1, (
+        f"expected 1 Cancelled part, got {cancelled_count}; "
+        f"transcript={[type(p).__name__ for p in transcript]}"
+    )
+    assert turnend_cancelled_count == 1, (
+        f"expected 1 TurnEnd(reason='cancelled'), got {turnend_cancelled_count}; "
+        f"transcript={[type(p).__name__ for p in transcript]}"
+    )
