@@ -15,6 +15,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from rich.console import Console, ConsoleRenderable
 from rich.live import Live
 from rich.markdown import Markdown
+from rich.markup import escape as markup_escape
 from rich.panel import Panel
 from rich.text import Text
 
@@ -295,6 +296,8 @@ class PanelRenderer:
                 panels = self._render_reflection_if_any(event)
                 panels.extend(self._render_prune_if_any(event))
                 return panels
+        if kind == "on_custom_event":
+            return self._render_subagent_event(event)
         return []
 
     def _render_recursion_limit(self, event: dict) -> list[ConsoleRenderable]:
@@ -316,6 +319,55 @@ class PanelRenderer:
             title=f"step {self.step} · ⚠️ {reason_label}",
             border_style="red",
         )]
+
+    def _render_subagent_event(self, event: dict) -> list[ConsoleRenderable]:
+        """处理 subagent 外发的 custom event(Phase 2B §2.8)。
+
+        非 debug 模式:
+        - phase=start → `▸ [<agent>] running...`(dim 单行)
+        - phase=end   → `▸ [<agent>] <steps> steps, <duration>s [<status>]`
+        - phase=inner + inner.event=on_tool_start → `  ↳ <tool_name>`
+        - 其他 phase / inner event → 返空 list(不显)
+
+        debug 模式(Task 7):
+        - phase=inner 走跟主 turn 一样的渲染路径,头部加 [subagent:<task_id>] 前缀
+        - 其他 phase 同非 debug
+
+        非 subagent_event 名字的 custom event → 返空 list(未来别的 dispatch 事件不受影响)。
+        """
+        if event.get("name") != "subagent_event":
+            return []
+        data = event.get("data", {}) or {}
+        phase = data.get("phase")
+        agent_name = data.get("agent_name", "?")
+
+        if phase == "start":
+            safe_name = markup_escape(f"[{agent_name}]")
+            return [Text.from_markup(f"[dim]▸ {safe_name} running...[/dim]")]
+
+        if phase == "end":
+            status = data.get("status", "completed")
+            steps = data.get("steps", 0)
+            duration = data.get("duration_sec", 0.0)
+            # status 标记用括号包裹的纯文本,escape 防止被当 markup 标签解析
+            safe_name = markup_escape(f"[{agent_name}]")
+            safe_status = markup_escape(f"[{status}]")
+            return [
+                Text.from_markup(
+                    f"[dim]▸ {safe_name} {steps} steps, {duration:.1f}s {safe_status}[/dim]"
+                )
+            ]
+
+        if phase == "inner":
+            inner = data.get("inner", {}) or {}
+            if inner.get("event") == "on_tool_start":
+                tool_name = inner.get("name", "?")
+                return [Text.from_markup(f"[dim]  ↳ {markup_escape(tool_name)}[/dim]")]
+            # 其他 inner event 非 debug 忽略(Task 7 加 debug 分流)
+            return []
+
+        # 未知 phase(向前兼容,不炸)
+        return []
 
     def _render_extension_granted(self, event: dict) -> list[ConsoleRenderable]:
         """续杯黄面板。中性告知, 不打断流式输出。"""
