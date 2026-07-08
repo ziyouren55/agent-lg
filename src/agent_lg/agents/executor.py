@@ -43,6 +43,30 @@ from agent_lg.transcript.parts import AssistantText
 _logger = logging.getLogger(__name__)
 
 
+async def _subagent_recursion_compensate(
+    *,
+    app: object,  # CompiledStateGraph, untyped to avoid import cycle
+    config: dict[str, object],
+    thread_id: str | None,
+    reason: Literal["grants_exhausted", "hard_ceiling"],
+    step: int,
+    soft_limit: int,
+) -> dict[str, object]:
+    """run_agent_stream 撞顶时的最小补偿回调。
+
+    不写子 transcript(子 turn 的 transcript 由 run_agent_stream 内核自己管理)。
+    只返回 on_recursion_limit 合成事件,让 executor 内的事件循环能检测到撞顶状态。
+    """
+    return {
+        "event": "on_recursion_limit",
+        "data": {
+            "reason": reason,
+            "step": step,
+            "soft_limit": soft_limit,
+        },
+    }
+
+
 async def _dispatch(event_name: str, data: dict[str, object]) -> None:
     """adispatch_custom_event 的安全包装。
 
@@ -146,11 +170,20 @@ async def run_subagent(
             config,
             token=child_token,
             recursion_config=child_recursion_cfg,
+            on_recursion_compensate=_subagent_recursion_compensate,
         ):
             if ev.get("event") == "on_tool_start":
                 name = ev.get("name", "")
                 if name and name not in tool_names:
                     tool_names.append(name)
+            elif ev.get("event") == "on_recursion_limit":
+                # run_agent_stream 消化了 GraphRecursionError 并转成合成事件;
+                # executor 在此捕获,转换为 XML error 分支。
+                status = "error"
+                ev_data = ev.get("data") or {}
+                reason_tag = ev_data.get("reason", "grants_exhausted")
+                step_hit = ev_data.get("step", 0)
+                error_reason = f"recursion_exhausted: {reason_tag} at step {step_hit}"
             step_count += 1
             await _dispatch(
                 "subagent_event",
