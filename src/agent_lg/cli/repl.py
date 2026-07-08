@@ -360,6 +360,11 @@ class Repl:
             self._current_token.cancel()
         if self._current_turn_task is not None and not self._current_turn_task.done():
             self._current_turn_task.cancel()
+        # 修 (2026-07-08 手测): 清 cancel_event,让下一次空闲期 Ctrl+C 能触发
+        # pt binding 的完整路径。否则 signal handler 上次 set 的 event 状态残留,
+        # pt binding 的 `if is_set(): return` 幂等哨会误吞后续 Ctrl+C,双击退出
+        # 无法触发。与主循环每轮开头的 cancel_event.clear() 对称。
+        self.source.cancel_event.clear()
 
     # Step 8.2：合成 ToolResult Parts 修圆 transcript
     def _cancel_current_turn(self) -> None:
