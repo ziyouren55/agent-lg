@@ -59,7 +59,7 @@ def test_subagent_start_renders_single_line() -> None:
 
 
 def test_subagent_end_renders_single_line_with_stats() -> None:
-    """phase=end 输出 `▸ [researcher] N steps, Ts` 单行。"""
+    """phase=end 输出 `▸ [researcher] N steps, M tool calls, Ts` 单行。"""
     renderer, console = _make_renderer(debug=False)
     ev = _custom_event(
         "end",
@@ -67,6 +67,7 @@ def test_subagent_end_renders_single_line_with_stats() -> None:
         agent_name="researcher",
         status="completed",
         steps=12,
+        tool_calls=5,
         tools=["web_search", "read_file"],
         duration_sec=4.2,
     )
@@ -76,8 +77,33 @@ def test_subagent_end_renders_single_line_with_stats() -> None:
     out = console.file.getvalue()
     assert "researcher" in out
     assert "12" in out  # steps
+    assert "5" in out   # tool_calls
+    assert "tool calls" in out
     # duration 允许 4.2 / 4.20 / 4.2s 等表述
     assert "4.2" in out or "4.20" in out
+    assert out.count("\n") <= 2
+
+
+def test_subagent_end_tool_calls_backward_compat() -> None:
+    """phase=end 不含 tool_calls 字段时,默认 0,渲染不炸(向后兼容老 executor)。"""
+    renderer, console = _make_renderer(debug=False)
+    ev = _custom_event(
+        "end",
+        task_id="abc12345",
+        agent_name="researcher",
+        status="completed",
+        steps=7,
+        # 故意不传 tool_calls
+        tools=["web_search"],
+        duration_sec=3.0,
+    )
+    renderables = renderer._dispatch(ev)
+    for r in renderables:
+        console.print(r)
+    out = console.file.getvalue()
+    assert "researcher" in out
+    assert "7" in out
+    assert "0 tool calls" in out  # 默认 0
     assert out.count("\n") <= 2
 
 

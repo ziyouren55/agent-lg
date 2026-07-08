@@ -27,6 +27,7 @@ from uuid import uuid4
 
 from langchain_core.callbacks.manager import adispatch_custom_event
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphRecursionError
@@ -159,7 +160,8 @@ async def run_subagent(
         },
     }
     child_recursion_cfg = RuntimeRecursionConfig.from_settings(settings)
-    step_count = 0
+    llm_step_count = 0
+    tool_call_count = 0
     tool_names: list[str] = []
 
     await _dispatch(
@@ -191,6 +193,14 @@ async def run_subagent(
                 name = ev.get("name", "")
                 if name and name not in tool_names:
                     tool_names.append(name)
+            elif ev.get("event") == "on_chat_model_end":
+                llm_step_count += 1
+            elif ev.get("event") == "on_tool_end":
+                # wrap_tool 双层结构 → 外层 wrapper output 是 str(_runner return),
+                # 内层 ToolNode output 是 ToolMessage。只数内层。
+                output = ev.get("data", {}).get("output")
+                if isinstance(output, ToolMessage):
+                    tool_call_count += 1
             elif ev.get("event") == "on_recursion_limit":
                 # run_agent_stream 消化了 GraphRecursionError 并转成合成事件;
                 # executor 在此捕获,转换为 XML error 分支。
@@ -199,7 +209,6 @@ async def run_subagent(
                 reason_tag = ev_data.get("reason", "grants_exhausted")
                 step_hit = ev_data.get("step", 0)
                 error_reason = f"recursion_exhausted: {reason_tag} at step {step_hit}"
-            step_count += 1
             await _dispatch(
                 "subagent_event",
                 {
@@ -245,7 +254,8 @@ async def run_subagent(
             "agent_name": agent_name,
             "phase": "end",
             "status": status,
-            "steps": step_count,
+            "steps": llm_step_count,
+            "tool_calls": tool_call_count,
             "tools": tool_names,
             "duration_sec": duration,
         },

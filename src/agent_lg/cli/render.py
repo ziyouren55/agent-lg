@@ -375,13 +375,15 @@ class PanelRenderer:
         if phase == "end":
             status = data.get("status", "completed")
             steps = data.get("steps", 0)
+            tool_calls = data.get("tool_calls", 0)  # 新字段(向后兼容默认 0)
             duration = data.get("duration_sec", 0.0)
             # status 标记用括号包裹的纯文本,escape 防止被当 markup 标签解析
             safe_name = markup_escape(f"[{agent_name}]")
             safe_status = markup_escape(f"[{status}]")
             return [
                 Text.from_markup(
-                    f"[dim]▸ {safe_name} {steps} steps, {duration:.1f}s {safe_status}[/dim]"
+                    f"[dim]▸ {safe_name} {steps} steps, {tool_calls} tool calls, "
+                    f"{duration:.1f}s {safe_status}[/dim]"
                 )
             ]
 
