@@ -513,7 +513,7 @@ async def run_repl(args: argparse.Namespace) -> None:
         # 装配契约(spec §2.9):assemble_subagent_tool 收到的 main_tools 是
         # assemble_tools 的装配前列表(不含 spawn_subagent),共享实现见
         # src/agent_lg/cli/subagent_assembly.py。
-        tools_for_main_agent = await assemble_subagent_tool(settings, tools, llm)
+        tools_for_main_agent = assemble_subagent_tool(settings, tools, llm, timeout=settings.subagent_timeout_default_sec)
 
         # forward reference: repl 在下面才构造,但 snapshot sink 需要在 build_react_graph
         # 时注入。用 dict 占位,sink lambda 闭包读 repl_holder,REPL 赋值后自然生效。

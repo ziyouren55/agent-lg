@@ -41,7 +41,7 @@ async def _build_oneshot_app(
     tools 由 run_oneshot 顶层传入,不在这里二次 assemble。
     """
     llm = create_chat_model()
-    tools_for_main_agent = await assemble_subagent_tool(settings, tools, llm)
+    tools_for_main_agent = assemble_subagent_tool(settings, tools, llm, timeout=settings.subagent_timeout_default_sec)
     return build_react_graph(
         llm=llm,
         tools=tools_for_main_agent,
@@ -93,7 +93,7 @@ async def run_oneshot(args: argparse.Namespace) -> None:
         _logger.info("loaded %d tools from %d sources", len(tools), len(registry))
 
         # _build_oneshot_app 内部负责 subagent 装配(Phase 2B §2.9)
-        # 见 _build_oneshot_app 注释 + _assemble_subagent_tool
+        # 见 _build_oneshot_app 注释 + assemble_subagent_tool
         app = await _build_oneshot_app(settings, tools)
         cfg = RuntimeRecursionConfig.from_settings(settings)
         await renderer.render(run_turn(app, args.prompt, recursion_config=cfg))

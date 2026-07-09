@@ -247,6 +247,7 @@ async def test_run_subagent_internal_timeout_returns_xml_status_error(
     )
 
     # 验证 executor.py:225 except asyncio.TimeoutError 分支的 XML 契约
+    assert '<task_result ' in result, f"result 不含 <task_result 根标签: {result!r}"
     assert 'status="error"' in result, f"应有 status=error,实际: {result!r}"
     assert 'reason="timeout:' in result, f"应有 reason=timeout:...,实际: {result!r}"
 

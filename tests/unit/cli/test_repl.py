@@ -588,6 +588,7 @@ async def test_run_repl_starts_manager_before_assemble(
             compact_summary_max_chars=10_000,
             tool_output_max_chars_for_llm=4_000,
             protected_tools_for_llm=[],
+            subagent_timeout_default_sec=300.0,
         )
 
     def _fake_build_react_graph(llm, tools, **kw):

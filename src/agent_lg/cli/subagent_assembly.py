@@ -16,17 +16,19 @@ from langchain_core.tools import BaseTool
 from agent_lg.config.settings import Settings
 
 
-async def assemble_subagent_tool(
+def assemble_subagent_tool(
     settings: Settings,
     main_tools: list[BaseTool],
     llm: BaseChatModel,
+    timeout: float | None = None,
 ) -> list[BaseTool]:
     """装配 spawn_subagent 工具并返回主 agent tools 列表(含 spawn_subagent)。
 
     参数:
-        settings: 全局 Settings,用于读取 subagent_timeout_default_sec。
+        settings: 全局 Settings。
         main_tools: **装配前**的 assemble_tools 输出(不含 spawn_subagent)。
         llm: 主 agent 的 LLM 实例,executor 复用(future work: model_override)。
+        timeout: wrap_tool 超时秒数。None 时从 settings.subagent_timeout_default_sec 读取。
 
     返回:
         主 agent 应用的 tools 列表。非空 registry 时比 main_tools 多一个 spawn_subagent。
@@ -49,8 +51,9 @@ async def assemble_subagent_tool(
         settings=settings,
         llm=llm,
     )
+    _timeout = timeout if timeout is not None else settings.subagent_timeout_default_sec
     spawn_subagent = wrap_tool(
         spawn_subagent_raw,
-        timeout=getattr(settings, "subagent_timeout_default_sec", 300.0),
+        timeout=_timeout,
     )
     return main_tools + [spawn_subagent]
