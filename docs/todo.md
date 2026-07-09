@@ -26,21 +26,20 @@ Plan C：`mydocs/plans/2026-07-06-mcp-integration-plan-C.md`（~5 commits）
   当前串行 start/stop 3 server ~3s；用户配 ≥5 server 感觉慢再改。触发条件明确后
   走 spec → plan → subagent 流程，估 1.5-2 天。
 
-## 上一 phase —— Phase 2B 准备：Subagent / Task 委派
+## 上一 phase —— Phase 2B 完成:Subagent / Task 委派(已归档 changelog / roadmap)
 
-施工前要先有 spec。先列设计待办，不写施工任务。
+Spec:`mydocs/specs/2026-07-08-subagent-design.md`
+Plan:`mydocs/plans/2026-07-08-subagent-plan.md`(本地不追踪,12 tasks)
+分支 `feat/subagent`,合计 14 commits(Task 1-11)+ 1 docs 收尾。合入 `feat/mcp-integration`。
 
-- [ ] 写 `mydocs/specs/<日期>-subagent-design.md`：worker 边界设计——
-  - 状态隔离：worker 用独立 messages，主 agent 只看摘要返回
-  - 工具白名单：worker 启动时主 agent 指定可用工具子集（不是全继承）
-  - 取消级联：主 agent 取消时 cancel token 树自动级联到所有 worker（Phase 1.5 cancellation 已留出钩子）
-  - 摘要协议：worker 跑完返主 agent 的字段集（这是 Phase 2B 与 Phase 3 ContextBuilder 的反向联动点）
-  - 递归层数：worker 能不能再派 worker？建议 1 层先，真出现需求再放
-  - 失败处理：worker 跑挂了主 agent 怎么处理（异常继续 / 摘要里带错误标记 / 重启 worker）
-  - LangGraph 落地形态：subgraph + `compile().as_node()` vs. 独立 graph instance + 显式调用——决策依据是状态隔离强度
-- [ ] 写 Phase 1 + Phase 1.5 + Phase 2A 完成态架构（用户）—— `mydocs/architecture.md` 当前还是 Phase 1 推进早期的占位文档，要把状态形态、节点边界、CLI 渲染层、runtime 抽象、cancellation 模型、reflection 节点（含 2026-05-31 最小修复后的 final-time reviewer 形态）都填实
+**已完成(changelog 2026-07-09)**:分支 A(`run_agent_stream` 抽取)+ 分支 B(`CancellationToken` 父子树)+ 分支 C(subagent 主功能:agents/{spec,registry,builtin,executor} + tools/spawn_subagent + CLI 装配 + renderer 分流 + 3 集成测 + 15 单测 + 手测清单 5 条)。首版内置 `researcher`。
 
-## Backlog（不紧急，出现具体需求再做）
+- [x] Spec:`mydocs/specs/2026-07-08-subagent-design.md` —— worker 边界设计(状态隔离 / 工具白名单 / 取消级联 / 摘要协议 / 递归层数 / 失败处理 / LangGraph 落地形态)
+- [x] `mydocs/architecture.md` 补 Phase 2B 段(subagent 层)
+
+## Backlog(不紧急,出现具体需求再做)
+
+- **`wrap_tool` 双层在 subagent 里产生 `↳ tool_name` 双显**(2026-07-09,Task 11 手测 3 轮侦查锁定):`wrap_tool._runner` 内 `t.ainvoke` 是内层原始工具的独立 LangChain run,子 graph 内每次 tool_call 发 2 个 `on_tool_start`。**根因笔记 + 施工 plan**:`mydocs/problems/2026-07-09-wrap-tool-double-emit-in-subagent.md`(方案 C 变体:`assembly.py` 返 `AssemblyResult` NamedTuple + `tool_timeout_map`,executor 内部按子专属 timeout wrap;3 commits,含 integration 回归测)。UI 装饰性,不影响正确性 / 性能 / cancel 语义。触发条件明确后走 spec → plan → subagent 流程,估 0.5-1 天。或与 Phase 2C 时"重写 wrap_tool 消除双发"合并处理(最彻底根源修复)
 
 - **~~sigint guard 统一到 cancel_event~~**（2026-07-07 方案三部分兑现,2026-07-08 手测推翻 shield 拆除部分）—— 方案三想让 SIGINT 走单入口 `cancel_event` 并拆除 shield。**结果**：signal 路径的单入口部分做到了(handler 去分支);但 shield 拆除**回滚**（`fix/sigint-pt-keybinding` 分支恢复）—— 手测发现根因不在 SIGINT signal path 污染,而在 MCP stdio_client 的 anyio TaskGroup shutdown 阶段自身的 scope cancel 传播,`/exit` 也撞。方式 E（pt key binding override）让空闲期 Ctrl+C 走 pt native cancellation,取代方案三里 signal → event 那条无效路径。详见 changelog 2026-07-08 段 与 `mydocs/problems/2026-07-08-pt-raw-mode-swallows-sigint.md`。**残留 2 条 anyio shutdown warning 合并到下一条 backlog 处理**。
 
