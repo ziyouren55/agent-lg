@@ -171,6 +171,27 @@ def _install_fake_run_turn(
 
 
 @pytest.fixture
+def minimal_repl_kwargs() -> dict:
+    """提供 Repl 所需的最小必填参数 dict，用于 resume_from 参数单测。"""
+    from unittest.mock import MagicMock
+
+    from rich.console import Console
+
+    from agent_lg.cli.input_source import InputSource
+
+    app = MagicMock()
+    console = Console(force_terminal=False)
+    renderer_factory = MagicMock()
+    source = MagicMock(spec=InputSource)
+    return {
+        "app": app,
+        "console": console,
+        "renderer_factory": renderer_factory,
+        "source": source,
+    }
+
+
+@pytest.fixture
 def scripted_input():
     """返回一个 builder：scripted_input([...]) -> _ScriptedInputSource。
 
@@ -589,6 +610,7 @@ async def test_run_repl_starts_manager_before_assemble(
             tool_output_max_chars_for_llm=4_000,
             protected_tools_for_llm=[],
             subagent_timeout_default_sec=300.0,
+            archive_dir=None,  # resume 路由需要;None → 走 cwd/.agent-lg/archive 默认值
         )
 
     def _fake_build_react_graph(llm, tools, **kw):
@@ -749,3 +771,54 @@ async def test_cancel_then_double_ctrl_c_can_exit(
 
     # 主循环继续,读取 "/exit" 干净退出
     await _asyncio.wait_for(run_task, timeout=2.0)
+
+
+# ===== Repl.resume_from 参数单测 =====
+# 只测装配阶段的属性挂载 / lock_stack 生命周期;真跑 REPL 走集成测。
+
+
+from contextlib import ExitStack
+from datetime import datetime, timezone
+
+from agent_lg.archive.loader import LoadedSession
+from agent_lg.archive.index import SessionIndexEntry
+
+
+def _make_loaded(thread_id: str = "abc" + "0" * 29) -> LoadedSession:
+    """构造 fake LoadedSession(带真 ExitStack 但空 context)。"""
+    now = datetime.now(timezone.utc)
+    stack = ExitStack()  # 空 stack,close 无副作用
+    return LoadedSession(
+        thread_id=thread_id,
+        parts=[],
+        index_entry=SessionIndexEntry(
+            thread_id=thread_id,
+            created_at=now,
+            updated_at=now,
+            title="test",
+            part_count=0,
+            last_part_id="",
+        ),
+        lock_stack=stack,
+    )
+
+
+def test_repl_resume_from_sets_thread_id(minimal_repl_kwargs: dict) -> None:
+    """resume_from 非 None → repl.thread_id 走 LoadedSession.thread_id。"""
+    from agent_lg.cli.repl import Repl
+
+    loaded = _make_loaded("abc" + "0" * 29)
+    repl = Repl(**minimal_repl_kwargs, resume_from=loaded)
+    assert repl.thread_id == "abc" + "0" * 29
+    assert repl._resume_pending is loaded
+    assert repl._resume_lock_stack is loaded.lock_stack
+
+
+def test_repl_no_resume_uses_random_uuid(minimal_repl_kwargs: dict) -> None:
+    """resume_from is None → thread_id 生成新 uuid(32 hex)。"""
+    from agent_lg.cli.repl import Repl
+
+    repl = Repl(**minimal_repl_kwargs)
+    assert len(repl.thread_id) == 32
+    assert repl._resume_pending is None
+    assert repl._resume_lock_stack is None

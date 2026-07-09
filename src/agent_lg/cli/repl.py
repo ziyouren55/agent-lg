@@ -17,7 +17,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import sys
 import time
+from contextlib import ExitStack
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -49,6 +52,7 @@ from langchain_core.tools import BaseTool
 from agent_lg.transcript import ToolResult, Transcript
 from agent_lg.utils.event_log import EventLogSink, open_session
 from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
+from agent_lg.archive.loader import LoadedSession
 
 _logger = logging.getLogger(__name__)
 
@@ -68,6 +72,8 @@ class Repl:
         tools: list[BaseTool] | None = None,
         system_prompt: str | None = None,
         mcp_manager: McpManager | None = None,
+        resume_from: LoadedSession | None = None,       # resume: 从已有 session 恢复
+        archive_dir: Path | None = None,                # /resume slash 命令需要在 REPL 内查 archive
     ) -> None:
         self._mcp_manager = mcp_manager
         self.app = app
@@ -77,7 +83,17 @@ class Repl:
         self.source = source
         self.llm = llm
         self.settings = settings
-        self.thread_id = uuid4().hex
+        # resume: 恢复会话时复用已有 thread_id，否则生成新 uuid
+        if resume_from is not None:
+            self.thread_id = resume_from.thread_id
+            self._resume_pending: LoadedSession | None = resume_from
+            self._resume_lock_stack: ExitStack | None = resume_from.lock_stack
+        else:
+            self.thread_id = uuid4().hex
+            self._resume_pending = None
+            self._resume_lock_stack = None
+        # /resume slash 命令需要在 REPL 内查 archive
+        self.archive_dir: Path | None = archive_dir
         # spec §4.1: REPL 运行时态, /clear 不重置, REPL 重启回 .env
         from agent_lg.runtime.recursion import PRESETS, RuntimeRecursionConfig
         if settings is not None:
@@ -214,6 +230,17 @@ class Repl:
         # Repl.run() 接收已启动的 manager，不重复 start()。
         # banner 打印在 Task 10 补。
         self._print_banner()
+
+        # resume: 首轮进入前灌 checkpointer + 打 banner
+        if self._resume_pending is not None:
+            from agent_lg.cli.resume import (
+                apply_to_checkpointer,
+                format_resume_banner,
+            )
+            await apply_to_checkpointer(self.app, self._resume_pending, self.config)
+            self.console.print(format_resume_banner(self._resume_pending))
+            self._resume_pending = None  # 用完清引用,不影响 lock_stack 生命周期
+
         try:
             while True:
                 try:
@@ -291,6 +318,13 @@ class Repl:
         finally:
             await self.source.close()
             self._sink.close()
+            # resume 锁释放（与其他 finally 步骤独立，单独 try 兜）
+            if self._resume_lock_stack is not None:
+                try:
+                    self._resume_lock_stack.close()
+                except Exception:
+                    _logger.warning("release resume lock failed", exc_info=True)
+                self._resume_lock_stack = None
 
     async def _run_turn(self, prompt: str, token: CancellationToken) -> None:
         try:
@@ -494,6 +528,32 @@ async def run_repl(args: argparse.Namespace) -> None:
 
     llm = create_chat_model()
 
+    # ===== resume flag 路由 =====
+    # resolve_* 只做 archive I/O + acquire lock，不依赖 app，可安全在 build 前跑。
+    from agent_lg.archive.paths import resolve_archive_dir
+    from agent_lg.cli.resume import (
+        resolve_by_picker,
+        resolve_by_prefix,
+        resolve_latest,
+    )
+    from agent_lg.errors import ResumeError, SessionLockError
+
+    archive_dir = resolve_archive_dir(settings)
+    resume_loaded: LoadedSession | None = None
+    try:
+        if getattr(args, "resume", None) is not None:
+            if args.resume == "":
+                resume_loaded = await resolve_by_picker(archive_dir, console)
+            else:
+                resume_loaded = resolve_by_prefix(archive_dir, args.resume)
+        elif getattr(args, "continue_last", False):
+            resume_loaded = resolve_latest(archive_dir)
+            if resume_loaded is None:
+                console.print("[dim]no previous session, starting new[/dim]")
+    except (ResumeError, SessionLockError, FileNotFoundError) as exc:
+        console.print(f"[red]resume 失败:[/red] {exc}")
+        sys.exit(1)
+
     try:
         # MCP 服务器必须在 assemble_tools 之前 start（Option A）：
         # McpSource.load() 调用 manager.list_tools()，若 manager 未连接则返回
@@ -560,6 +620,8 @@ async def run_repl(args: argparse.Namespace) -> None:
             settings=settings,
             tools=tools_for_main_agent,
             mcp_manager=mcp_manager,
+            resume_from=resume_loaded,   # resume: 首轮灌 checkpointer + 打 banner
+            archive_dir=archive_dir,     # /resume slash 命令查 archive 需要
         )
         repl_holder["repl"] = repl
         await repl.run()
