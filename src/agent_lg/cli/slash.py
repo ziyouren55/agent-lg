@@ -431,8 +431,12 @@ async def _cmd_resume(repl: "Repl", args: list[str]) -> bool:
 
     # --- Step 2: apply checkpointer (先 apply, 成功才做锁切换+状态更新) ---
     # apply 失败时 loaded.lock_stack 尚未接管, 直接 close 即可, repl 状态不变.
+    # 关键: 必须用 loaded.thread_id 构造 config 灌 checkpointer, 不能用 repl.config
+    # —— 此刻 repl.thread_id 还是旧值(Step 3 才切), repl.config 会把历史灌进旧 slot,
+    # 导致切到新 thread_id 后新 slot 为空、上下文全丢。
+    loaded_config = {"configurable": {"thread_id": loaded.thread_id}}
     try:
-        await apply_to_checkpointer(repl.app, loaded, repl.config)
+        await apply_to_checkpointer(repl.app, loaded, loaded_config)
     except Exception as exc:  # noqa: BLE001
         # apply 失败无论什么原因（典型 InvalidUpdateError:切回本进程已 populate
         # 的 checkpoint slot;或其他 checkpointer 内部错误）都不该崩 REPL。

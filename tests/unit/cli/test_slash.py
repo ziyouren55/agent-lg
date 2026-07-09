@@ -337,12 +337,14 @@ async def test_cmd_resume_switches_thread_and_swaps_locks(minimal_repl_kwargs) -
     repl._resume_lock_stack = old_stack
 
     new_loaded = _make_loaded_session("new_" + "0" * 28)
+    old_thread = repl.thread_id
+    apply_mock = AsyncMock(return_value=None)
 
     with patch("agent_lg.cli.slash.PromptSession") as mock_session_cls, \
          patch("agent_lg.cli.slash.resolve_by_picker",
                new=AsyncMock(return_value=new_loaded)), \
          patch("agent_lg.cli.slash.apply_to_checkpointer",
-               new=AsyncMock(return_value=None)):
+               new=apply_mock):
         mock_session = MagicMock()
         mock_session.prompt_async = AsyncMock(return_value="y")
         mock_session_cls.return_value = mock_session
@@ -353,6 +355,12 @@ async def test_cmd_resume_switches_thread_and_swaps_locks(minimal_repl_kwargs) -
     assert repl.thread_id == new_loaded.thread_id
     assert repl._resume_lock_stack is new_loaded.lock_stack
     assert close_called == ["old"]  # 旧锁被释放
+    # 回归防护:apply 必须灌到**新** thread_id 的 slot,不是旧的。
+    # 否则历史 transcript 写进旧 session slot,切到新 thread_id 后新 slot 为空 →
+    # 上下文全丢(手测 2026-07-09 发现的真 bug)。
+    apply_config = apply_mock.await_args.args[2]
+    assert apply_config["configurable"]["thread_id"] == new_loaded.thread_id
+    assert apply_config["configurable"]["thread_id"] != old_thread
 
 
 @pytest.mark.asyncio
