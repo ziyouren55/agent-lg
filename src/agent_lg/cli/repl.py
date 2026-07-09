@@ -540,19 +540,31 @@ async def run_repl(args: argparse.Namespace) -> None:
 
     archive_dir = resolve_archive_dir(settings)
     resume_loaded: LoadedSession | None = None
-    try:
-        if getattr(args, "resume", None) is not None:
-            if args.resume == "":
-                resume_loaded = await resolve_by_picker(archive_dir, console)
-            else:
-                resume_loaded = resolve_by_prefix(archive_dir, args.resume)
-        elif getattr(args, "continue_last", False):
-            resume_loaded = resolve_latest(archive_dir)
-            if resume_loaded is None:
-                console.print("[dim]no previous session, starting new[/dim]")
-    except (ResumeError, SessionLockError, FileNotFoundError) as exc:
-        console.print(f"[red]resume 失败:[/red] {exc}")
-        sys.exit(1)
+
+    # Finding 3 guard: archive 禁用时 resume 无效（ArchiveWriter 未写任何数据，
+    # 强行 resume 会读旧磁盘数据 + 写 synthetic，但后续 turn 不再持久化，半状态不一致）。
+    _want_resume = getattr(args, "resume", None) is not None or getattr(
+        args, "continue_last", False
+    )
+    if _want_resume and not settings.archive_enabled:
+        console.print(
+            "[yellow]archive disabled (AGENT_LG_ARCHIVE_ENABLED=false),"
+            " resume unavailable — starting new session[/yellow]"
+        )
+    elif _want_resume:
+        try:
+            if getattr(args, "resume", None) is not None:
+                if args.resume == "":
+                    resume_loaded = await resolve_by_picker(archive_dir, console)
+                else:
+                    resume_loaded = resolve_by_prefix(archive_dir, args.resume)
+            elif getattr(args, "continue_last", False):
+                resume_loaded = resolve_latest(archive_dir)
+                if resume_loaded is None:
+                    console.print("[dim]no previous session, starting new[/dim]")
+        except (ResumeError, SessionLockError, FileNotFoundError) as exc:
+            console.print(f"[red]resume 失败:[/red] {exc}")
+            sys.exit(1)
 
     try:
         # MCP 服务器必须在 assemble_tools 之前 start（Option A）：

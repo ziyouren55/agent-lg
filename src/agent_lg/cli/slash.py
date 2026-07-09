@@ -391,7 +391,20 @@ async def _cmd_resume(repl: "Repl", args: list[str]) -> bool:
 
     锁切换顺序:先 acquire 新(load_for_resume 已在 picker 后同步 acquire)→ 再
     release 旧,防止旧锁释放后新锁 acquire 失败留中间态。
+
+    异常安全设计(三步，各自独立 try):
+      1. resolve_by_picker —— 失败(SessionLockError/FileNotFoundError)时啥都没改,
+         直接 return False。
+      2. 锁切换 + apply_to_checkpointer —— 若 apply 抛 InvalidUpdateError,
+         需把 loaded.lock_stack close 掉(泄漏防护),并且不切 thread_id/lock_stack,
+         保持 repl 状态不变。
+         具体顺序:①先把 loaded.lock_stack 保到局部变量;②apply 成功后才做锁切换
+         和 thread_id 更新;③apply 失败则 close 新锁,什么都不改。
     """
+    from langgraph.errors import InvalidUpdateError
+
+    from agent_lg.errors import ResumeError, SessionLockError
+
     if repl.archive_dir is None:
         repl.console.print("[yellow]archive not enabled, /resume unavailable[/yellow]")
         return False
@@ -404,24 +417,45 @@ async def _cmd_resume(repl: "Repl", args: list[str]) -> bool:
         repl.console.print("[dim]取消[/dim]")
         return False
 
-    loaded = await resolve_by_picker(repl.archive_dir, repl.console)
+    # --- Step 1: resolve (repl 状态不变, 失败直接 return) ---
+    # 排除当前 session, 避免选中自己触发 SessionLockError(同进程二次 acquire).
+    try:
+        loaded = await resolve_by_picker(
+            repl.archive_dir,
+            repl.console,
+            exclude_thread_ids={repl.thread_id},
+        )
+    except (SessionLockError, FileNotFoundError, ResumeError) as exc:
+        repl.console.print(f"[red]resume 失败:[/red] {exc}")
+        return False
     if loaded is None:
         return False
 
-    # 锁切换:先接管新(new_lock 已由 loader 持有),再释放旧
+    # --- Step 2: apply checkpointer (先 apply, 成功才做锁切换+状态更新) ---
+    # apply 失败时 loaded.lock_stack 尚未接管, 直接 close 即可, repl 状态不变.
+    try:
+        await apply_to_checkpointer(repl.app, loaded, repl.config)
+    except (InvalidUpdateError, Exception) as exc:  # noqa: BLE001
+        # 新锁未接管，close 以释放文件锁，不改 repl 任何状态
+        try:
+            loaded.lock_stack.close()
+        except Exception:
+            logger.warning("release new resume lock failed on apply error", exc_info=True)
+        repl.console.print(f"[red]resume 失败:[/red] {exc}")
+        return False
+
+    # --- Step 3: 全部成功 — 锁切换 + 状态更新（原子地整批更新）---
     old_stack = repl._resume_lock_stack
     repl._resume_lock_stack = loaded.lock_stack
+    repl.thread_id = loaded.thread_id
+    repl.renderer = repl.renderer_factory()
+    repl.console.print(format_resume_banner(loaded))
+    # 释放旧锁放最后（确保新状态已稳定）
     if old_stack is not None:
         try:
             old_stack.close()
         except Exception:
             logger.warning("release old resume lock failed", exc_info=True)
-
-    # 切 thread_id + 灌 checkpointer + 清 renderer + banner
-    repl.thread_id = loaded.thread_id
-    await apply_to_checkpointer(repl.app, loaded, repl.config)
-    repl.renderer = repl.renderer_factory()
-    repl.console.print(format_resume_banner(loaded))
     return False
 
 

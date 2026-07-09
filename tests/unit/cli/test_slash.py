@@ -416,3 +416,106 @@ async def test_context_command_dumps_precision_metadata(
     text = files[0].read_text()
     assert "precision:" in text
     assert "calibration=" in text or "粗估" in text
+
+
+# ---------------------------------------------------------------------------
+# Finding 1 + 2 guard 测试: /resume 异常路径不崩 REPL
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_cmd_resume_apply_invalid_update_error_returns_false_no_state_change(
+    minimal_repl_kwargs,
+) -> None:
+    """Finding 1: apply_to_checkpointer 抛 InvalidUpdateError → return False,
+    thread_id 不变, 无锁泄漏 (新锁已被 close)。
+    """
+    from langgraph.errors import InvalidUpdateError
+
+    from agent_lg.cli.repl import Repl
+    from agent_lg.cli.slash import _COMMANDS
+
+    repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
+    original_tid = repl.thread_id
+
+    new_loaded = _make_loaded_session("newthread" + "0" * 23)
+    new_lock_closed: list[str] = []
+    new_loaded.lock_stack.callback(lambda: new_lock_closed.append("closed"))
+
+    with (
+        patch("agent_lg.cli.slash.PromptSession") as mock_session_cls,
+        patch(
+            "agent_lg.cli.slash.resolve_by_picker",
+            new=AsyncMock(return_value=new_loaded),
+        ),
+        patch(
+            "agent_lg.cli.slash.apply_to_checkpointer",
+            new=AsyncMock(side_effect=InvalidUpdateError("Ambiguous update")),
+        ),
+    ):
+        mock_session_cls.return_value.prompt_async = AsyncMock(return_value="y")
+        result = await _COMMANDS["resume"](repl, [])
+
+    assert result is False, "command should return False, not exit REPL"
+    assert repl.thread_id == original_tid, "thread_id must not change on failure"
+    # 新锁必须被 close（无泄漏）
+    assert new_lock_closed == ["closed"], "new lock must be closed on apply failure"
+    # 旧 lock_stack 保持不变（None，因为 Repl 初始 resume_from=None）
+    assert repl._resume_lock_stack is None
+
+
+@pytest.mark.asyncio
+async def test_cmd_resume_resolve_session_lock_error_returns_false_no_state_change(
+    minimal_repl_kwargs,
+) -> None:
+    """Finding 2: resolve_by_picker 抛 SessionLockError → return False,
+    thread_id 不变 (比如选中了当前 session 且 exclude 过滤未生效的兜底路径)。
+    """
+    from agent_lg.cli.repl import Repl
+    from agent_lg.cli.slash import _COMMANDS
+    from agent_lg.errors import SessionLockError
+
+    repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
+    original_tid = repl.thread_id
+
+    with (
+        patch("agent_lg.cli.slash.PromptSession") as mock_session_cls,
+        patch(
+            "agent_lg.cli.slash.resolve_by_picker",
+            new=AsyncMock(side_effect=SessionLockError("already locked")),
+        ),
+    ):
+        mock_session_cls.return_value.prompt_async = AsyncMock(return_value="y")
+        result = await _COMMANDS["resume"](repl, [])
+
+    assert result is False, "command should return False, not exit REPL"
+    assert repl.thread_id == original_tid, "thread_id must not change"
+
+
+@pytest.mark.asyncio
+async def test_cmd_resume_excludes_current_session_from_picker(
+    minimal_repl_kwargs,
+) -> None:
+    """Finding 2 (nice-to-have): resolve_by_picker 被调时排除了当前 session thread_id。"""
+    from agent_lg.cli.repl import Repl
+    from agent_lg.cli.slash import _COMMANDS
+
+    repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
+    current_tid = repl.thread_id
+
+    captured_exclude: list = []
+
+    async def _fake_picker(archive_dir, console, *, exclude_thread_ids=None):
+        captured_exclude.append(exclude_thread_ids)
+        return None  # 用户取消
+
+    with (
+        patch("agent_lg.cli.slash.PromptSession") as mock_session_cls,
+        patch("agent_lg.cli.slash.resolve_by_picker", new=_fake_picker),
+    ):
+        mock_session_cls.return_value.prompt_async = AsyncMock(return_value="y")
+        await _COMMANDS["resume"](repl, [])
+
+    assert captured_exclude == [{current_tid}], (
+        "resolve_by_picker must receive exclude_thread_ids={current thread_id}"
+    )

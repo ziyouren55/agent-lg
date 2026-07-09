@@ -819,3 +819,100 @@ def test_repl_no_resume_uses_random_uuid(minimal_repl_kwargs: dict) -> None:
     assert len(repl.thread_id) == 32
     assert repl._resume_pending is None
     assert repl._resume_lock_stack is None
+
+
+async def test_run_repl_archive_disabled_skips_resume(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Finding 3: archive_enabled=False + resume flag → resume_loaded stays None,
+    no archive I/O, warning printed, REPL starts as new session.
+    """
+    from types import SimpleNamespace as SN
+    import asyncio as _asyncio
+
+    from agent_lg.cli import repl as repl_mod_local
+
+    calls: list[str] = []
+
+    class FakeMgr:
+        async def start(self, progress_cb=None) -> None:
+            calls.append("start")
+
+        async def stop(self) -> None:
+            calls.append("stop")
+
+    async def _fake_assemble(settings, mcp_manager=None):
+        calls.append("assemble")
+        return ([], [])
+
+    def _fake_create_chat_model():
+        return object()
+
+    def _fake_get_settings():
+        return SN(
+            react_soft_limit=50,
+            react_extension_grants=3,
+            react_extension_size=50,
+            react_hard_ceiling=500,
+            mcp_enabled=False,  # disable mcp to simplify test
+            mcp_debug=False,
+            log_dir=None,
+            log_enabled=False,
+            log_max_files=10,
+            debug_force_tokenizer_estimate=False,
+            token_estimate_calibration=1.0,
+            compact_threshold_tokens=100_000,
+            compact_failure_streak_max=3,
+            tail_candidate_turns=10,
+            compact_summary_max_chars=10_000,
+            tool_output_max_chars_for_llm=4_000,
+            protected_tools_for_llm=[],
+            subagent_timeout_default_sec=300.0,
+            archive_dir=None,
+            archive_enabled=False,  # ← Finding 3: archive disabled
+        )
+
+    def _fake_build_react_graph(llm, tools, **kw):
+        return _FakeApp()
+
+    def _fake_make_repl_serde():
+        return None
+
+    class _FakeStdinSource:
+        def __init__(self, **kw): ...
+        cancel_event = _asyncio.Event()
+        async def read_line(self) -> str: raise EOFError
+        async def close(self) -> None: ...
+
+    resolve_by_picker_calls: list[str] = []
+
+    monkeypatch.setattr(repl_mod_local, "assemble_tools", _fake_assemble)
+    monkeypatch.setattr(repl_mod_local, "create_chat_model", _fake_create_chat_model)
+    monkeypatch.setattr(repl_mod_local, "build_react_graph", _fake_build_react_graph)
+    monkeypatch.setattr(repl_mod_local, "StdinInputSource", _FakeStdinSource)
+    monkeypatch.setattr(repl_mod_local, "load_dotenv", lambda: None)
+    import agent_lg.config.settings as settings_mod
+    monkeypatch.setattr(settings_mod, "get_settings", _fake_get_settings)
+    import agent_lg.runtime.checkpoint as checkpoint_mod
+    monkeypatch.setattr(checkpoint_mod, "make_repl_serde", _fake_make_repl_serde)
+    # Spy via list_sessions (called inside resolve_by_picker when it's not skipped).
+    # If archive_enabled guard works, list_sessions must NOT be called.
+    import agent_lg.archive.reader as reader_mod
+    monkeypatch.setattr(reader_mod, "list_sessions", lambda *a, **kw: resolve_by_picker_calls.append("list_sessions") or [])
+
+    import argparse
+    args = argparse.Namespace(
+        no_mcp=True,
+        mcp_config=None,
+        mcp_debug=False,
+        debug=False,
+        resume="",          # ← user gave --resume flag
+        continue_last=False,
+    )
+
+    await repl_mod_local.run_repl(args)
+
+    # list_sessions must NOT have been called (archive I/O skipped entirely)
+    assert resolve_by_picker_calls == [], (
+        "list_sessions must not be called when archive_enabled=False"
+    )

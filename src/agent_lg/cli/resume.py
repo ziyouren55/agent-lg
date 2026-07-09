@@ -42,10 +42,18 @@ def resolve_by_prefix(archive_dir: Path, prefix: str) -> LoadedSession:
 
 
 async def resolve_by_picker(
-    archive_dir: Path, console: Console
+    archive_dir: Path,
+    console: Console,
+    *,
+    exclude_thread_ids: set[str] | None = None,
 ) -> LoadedSession | None:
-    """弹 picker;空 archive 或用户取消返 None。"""
+    """弹 picker;空 archive 或用户取消返 None。
+
+    exclude_thread_ids: 从列表里过滤掉的 thread_id 集合（如当前正在用的 session）。
+    """
     entries = list_sessions(archive_dir)
+    if exclude_thread_ids:
+        entries = [e for e in entries if e.thread_id not in exclude_thread_ids]
     if not entries:
         console.print("[dim]no previous sessions found in this directory[/dim]")
         return None
