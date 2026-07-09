@@ -33,6 +33,7 @@ from agent_lg.cli.input_source import InputSource
 from agent_lg.cli.render import Renderer, RendererFactory, default_renderer_factory
 from agent_lg.cli.slash import dispatch
 from agent_lg.cli.stdin_source import StdinInputSource
+from agent_lg.cli.subagent_assembly import assemble_subagent_tool
 from agent_lg.config.settings import Settings
 from agent_lg.errors import AgentError
 from agent_lg.graphs import build_react_graph
@@ -360,6 +361,11 @@ class Repl:
             self._current_token.cancel()
         if self._current_turn_task is not None and not self._current_turn_task.done():
             self._current_turn_task.cancel()
+        # 修 (2026-07-08 手测): 清 cancel_event,让下一次空闲期 Ctrl+C 能触发
+        # pt binding 的完整路径。否则 signal handler 上次 set 的 event 状态残留,
+        # pt binding 的 `if is_set(): return` 幂等哨会误吞后续 Ctrl+C,双击退出
+        # 无法触发。与主循环每轮开头的 cancel_event.clear() 对称。
+        self.source.cancel_event.clear()
 
     # Step 8.2：合成 ToolResult Parts 修圆 transcript
     def _cancel_current_turn(self) -> None:
@@ -503,6 +509,12 @@ async def run_repl(args: argparse.Namespace) -> None:
             f"[dim]loaded {len(tools)} tools from {len(registry)} sources[/dim]"
         )
 
+        # ===== 装配 subagent (Phase 2B, 与 oneshot.py 同款) =====
+        # 装配契约(spec §2.9):assemble_subagent_tool 收到的 main_tools 是
+        # assemble_tools 的装配前列表(不含 spawn_subagent),共享实现见
+        # src/agent_lg/cli/subagent_assembly.py。
+        tools_for_main_agent = assemble_subagent_tool(settings, tools, llm, timeout=settings.subagent_timeout_default_sec)
+
         # forward reference: repl 在下面才构造,但 snapshot sink 需要在 build_react_graph
         # 时注入。用 dict 占位,sink lambda 闭包读 repl_holder,REPL 赋值后自然生效。
         repl_holder: dict[str, "Repl | None"] = {"repl": None}
@@ -519,7 +531,7 @@ async def run_repl(args: argparse.Namespace) -> None:
 
         app = build_react_graph(
             llm=llm,
-            tools=tools,
+            tools=tools_for_main_agent,
             checkpointer=InMemorySaver(serde=make_repl_serde()),
             on_call_snapshot=_call_snapshot_sink,
             on_reply_snapshot=_reply_snapshot_sink,
@@ -546,7 +558,7 @@ async def run_repl(args: argparse.Namespace) -> None:
             source=source,
             llm=llm,
             settings=settings,
-            tools=tools,
+            tools=tools_for_main_agent,
             mcp_manager=mcp_manager,
         )
         repl_holder["repl"] = repl

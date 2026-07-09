@@ -12,6 +12,7 @@ from langgraph.graph.state import CompiledStateGraph
 from rich.console import Console
 
 from agent_lg.cli.render import PanelRenderer, Renderer
+from agent_lg.cli.subagent_assembly import assemble_subagent_tool
 from agent_lg.config.settings import Settings, get_settings
 from agent_lg.mcp import McpManager
 from agent_lg.runtime import run_turn
@@ -29,11 +30,21 @@ async def _build_oneshot_app(
 ) -> CompiledStateGraph:
     """组装单次模式的 graph。不传 checkpointer：无状态一次性。
 
-    tools 由 run_oneshot 顶层装配并传入,避免二次装配。
+    负责:
+    1. 构造 llm(一次性)
+    2. 装配 subagent(Phase 2B §2.9):spawn_subagent tool 追加到 tools_for_main_agent
+    3. build_react_graph(llm, tools_for_main_agent)
+
+    装配契约:assemble_subagent_tool 收到的 main_tools = 入参 tools(装配前列表),
+    executor 闭包捕获的引用不含 spawn_subagent。
+
+    tools 由 run_oneshot 顶层传入,不在这里二次 assemble。
     """
+    llm = create_chat_model()
+    tools_for_main_agent = assemble_subagent_tool(settings, tools, llm, timeout=settings.subagent_timeout_default_sec)
     return build_react_graph(
-        llm=create_chat_model(),
-        tools=tools,
+        llm=llm,
+        tools=tools_for_main_agent,
     )
 
 
@@ -81,6 +92,8 @@ async def run_oneshot(args: argparse.Namespace) -> None:
         tools, registry = await assemble_tools(settings, mcp_manager=mcp_manager)
         _logger.info("loaded %d tools from %d sources", len(tools), len(registry))
 
+        # _build_oneshot_app 内部负责 subagent 装配(Phase 2B §2.9)
+        # 见 _build_oneshot_app 注释 + assemble_subagent_tool
         app = await _build_oneshot_app(settings, tools)
         cfg = RuntimeRecursionConfig.from_settings(settings)
         await renderer.render(run_turn(app, args.prompt, recursion_config=cfg))

@@ -26,21 +26,33 @@ Plan C：`mydocs/plans/2026-07-06-mcp-integration-plan-C.md`（~5 commits）
   当前串行 start/stop 3 server ~3s；用户配 ≥5 server 感觉慢再改。触发条件明确后
   走 spec → plan → subagent 流程，估 1.5-2 天。
 
-## 上一 phase —— Phase 2B 准备：Subagent / Task 委派
+## 上一 phase —— Phase 2B 完成:Subagent / Task 委派(已归档 changelog / roadmap)
 
-施工前要先有 spec。先列设计待办，不写施工任务。
+Spec:`mydocs/specs/2026-07-08-subagent-design.md`
+Plan:`mydocs/plans/2026-07-08-subagent-plan.md`(本地不追踪,12 tasks)
+分支 `feat/subagent`,合计 14 commits(Task 1-11)+ 1 docs 收尾。合入 `feat/mcp-integration`。
 
-- [ ] 写 `mydocs/specs/<日期>-subagent-design.md`：worker 边界设计——
-  - 状态隔离：worker 用独立 messages，主 agent 只看摘要返回
-  - 工具白名单：worker 启动时主 agent 指定可用工具子集（不是全继承）
-  - 取消级联：主 agent 取消时 cancel token 树自动级联到所有 worker（Phase 1.5 cancellation 已留出钩子）
-  - 摘要协议：worker 跑完返主 agent 的字段集（这是 Phase 2B 与 Phase 3 ContextBuilder 的反向联动点）
-  - 递归层数：worker 能不能再派 worker？建议 1 层先，真出现需求再放
-  - 失败处理：worker 跑挂了主 agent 怎么处理（异常继续 / 摘要里带错误标记 / 重启 worker）
-  - LangGraph 落地形态：subgraph + `compile().as_node()` vs. 独立 graph instance + 显式调用——决策依据是状态隔离强度
-- [ ] 写 Phase 1 + Phase 1.5 + Phase 2A 完成态架构（用户）—— `mydocs/architecture.md` 当前还是 Phase 1 推进早期的占位文档，要把状态形态、节点边界、CLI 渲染层、runtime 抽象、cancellation 模型、reflection 节点（含 2026-05-31 最小修复后的 final-time reviewer 形态）都填实
+**已完成(changelog 2026-07-09)**:分支 A(`run_agent_stream` 抽取)+ 分支 B(`CancellationToken` 父子树)+ 分支 C(subagent 主功能:agents/{spec,registry,builtin,executor} + tools/spawn_subagent + CLI 装配 + renderer 分流 + 3 集成测 + 15 单测 + 手测清单 5 条)。首版内置 `researcher`。
 
-## Backlog（不紧急，出现具体需求再做）
+- [x] Spec:`mydocs/specs/2026-07-08-subagent-design.md` —— worker 边界设计(状态隔离 / 工具白名单 / 取消级联 / 摘要协议 / 递归层数 / 失败处理 / LangGraph 落地形态)
+- [x] `mydocs/architecture.md` 补 Phase 2B 段(subagent 层)
+
+## Backlog(不紧急,出现具体需求再做)
+
+- **`wrap_tool` 双层在 subagent 里产生 `↳ tool_name` 双显**(2026-07-09,Task 11 手测 3 轮侦查锁定):`wrap_tool._runner` 内 `t.ainvoke` 是内层原始工具的独立 LangChain run,子 graph 内每次 tool_call 发 2 个 `on_tool_start`。**根因笔记 + 施工 plan**:`mydocs/problems/2026-07-09-wrap-tool-double-emit-in-subagent.md`(方案 C 变体:`assembly.py` 返 `AssemblyResult` NamedTuple + `tool_timeout_map`,executor 内部按子专属 timeout wrap;3 commits,含 integration 回归测)。UI 装饰性,不影响正确性 / 性能 / cancel 语义。触发条件明确后走 spec → plan → subagent 流程,估 0.5-1 天。或与 Phase 2C 时"重写 wrap_tool 消除双发"合并处理(最彻底根源修复)
+
+- **Phase 2B whole-plan review 遗留 minor findings**(2026-07-09,opus review 出 13 条,3 条必修已在 c427de1 前 4 commits 处理,余 10 条挂 backlog):
+  - **F3**:executor.py:228 `except GraphRecursionError` 是死代码(run_agent_stream 内核已消化成 on_recursion_limit 合成事件),留作防御性编程但需加注释说明
+  - **F4**:`_dispatch` 吞所有 RuntimeError 遮蔽真实 dispatch failure — 收窄到 `if "parent run id" not in str(exc): raise`,或加 debug log
+  - **F5**:executor 通路 A(subagent_event phase=inner)与通路 B(方式 D metadata)承载同一份信息 — 精简 executor 只在 on_tool_start 时发通路 A,其他 inner 由方式 D 承担
+  - **F6**:`test_root_token_cancel_broadcasts_to_subagent_slow_tool` 需 `task.cancel()` 才能让 subagent 快速 unwind — spec §4 Layer 5 "非依赖"描述过于乐观,更新为"必须依赖"并加 Web 层集成注意
+  - **F7**:`_request_cancel` 尾部 `cancel_event.clear()` 位置略侵入 REPL/InputSource 耦合 — 记 backlog "cancel_event 消费者语义纪律" 给 Phase 3 抽 runtime 层时重整
+  - **F8**:`spawn_subagent` tool description 每次装配依赖 `list_specs()` 顺序 — dict-based 当前稳定,防御性按 name 排序锁定 prompt cache 稳定性
+  - **F9**:`_subagent_recursion_compensate` 签名 `app: object` 是绕循环 import 的妥协 — 用 `TYPE_CHECKING` forward-ref 恢复 `CompiledStateGraph` 类型
+  - **F10**:`_extract_last_assistant_text` 用 `isinstance(part, AssistantText)` 依赖 InMemorySaver serde — 未来换 SqliteSaver 时可能 miss,加 duck-type 兜底(`getattr(part, "content", ...)`)
+  - **F12**:3 处集成测用 sleep-based 时序断言(0.05-0.3s)CI busy 时可能 flaky — 换 event 同步点
+  - **F13**:changelog 引用 `mydocs/plans/` `mydocs/manual-tests/` 均本地不追踪,clone 项目的人看引用悬空 — 改描述性引用或把 manual-tests minimal 版落 `docs/manual-tests/`
+  详见 opus review 报告(对话记录,commit 前 review 包 `.superpowers/sdd/review-19478e5..ddb6d5f.diff`)。**触发条件**:某条 finding 引起实际 bug 或即将进 Phase 3 抽 runtime 时批量清
 
 - **~~sigint guard 统一到 cancel_event~~**（2026-07-07 方案三部分兑现,2026-07-08 手测推翻 shield 拆除部分）—— 方案三想让 SIGINT 走单入口 `cancel_event` 并拆除 shield。**结果**：signal 路径的单入口部分做到了(handler 去分支);但 shield 拆除**回滚**（`fix/sigint-pt-keybinding` 分支恢复）—— 手测发现根因不在 SIGINT signal path 污染,而在 MCP stdio_client 的 anyio TaskGroup shutdown 阶段自身的 scope cancel 传播,`/exit` 也撞。方式 E（pt key binding override）让空闲期 Ctrl+C 走 pt native cancellation,取代方案三里 signal → event 那条无效路径。详见 changelog 2026-07-08 段 与 `mydocs/problems/2026-07-08-pt-raw-mode-swallows-sigint.md`。**残留 2 条 anyio shutdown warning 合并到下一条 backlog 处理**。
 

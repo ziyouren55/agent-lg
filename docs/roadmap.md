@@ -6,7 +6,7 @@
 > Phase 1 实际落地的范围跟原计划有出入，本文以"实际做了什么"为准；原计划里
 > 漏掉的 reflection 节点重新调度到 Phase 2A 主线，已完成。
 >
-> **当前位置**：Phase 1 + Phase 1.5 + Phase 2A 已完成，**下一步进 Phase 2B（subagent / Task 委派）**——施工前要先 brainstorm 出 spec。
+> **当前位置**:Phase 1 + Phase 1.5 + Phase 2A + Phase 2B 已完成,**下一步进 Phase 3(上下文工程 + 记忆分层)**——施工前先 brainstorm 出 spec。
 
 ## Phase 1 —— 核心图 + 单模式（已完成）
 
@@ -59,25 +59,21 @@ Phase 2 拆成两个子阶段，2A / 2B 都是主线；做完 Phase 2 即视为 
 - 渲染：reflect 节点 100% 纯函数写 `reflection_events` 到 state，PanelRenderer 在 `/debug on` 模式监听 `on_chain_end` 渲染 dim panel
 - `/reflect` slash command：不做（推到 backlog）
 
-### Phase 2B —— Subagent / Task 委派
+### Phase 2B —— Subagent / Task 委派(已完成)
 
-对标 CC 的 Task tool：主 agent 把一段子任务委派给 worker agent 跑，worker 带
-独立 messages 上下文窗口、独立工具白名单，跑完只把结果摘要返回给主 agent。
+对标 CC 的 Task tool:主 agent 通过 `spawn_subagent(agent_name, prompt)` 工具把一段子任务委派给 worker agent 跑,worker 带独立 messages 上下文、独立工具白名单(allowed_tools 过滤)、独立 recursion 预算、独立 checkpoint,跑完把结果 XML `<task_result>` 摘要返给主 agent。首版内置 `researcher`。
 
-**为什么是 agent 层最重要的能力跃迁**：
+**实际落地形态**(详见 changelog 2026-07-09):
 
-- 解决"长链子任务把上下文撑爆"——主 LLM 看 5 条摘要而不是 50 条工具结果
-- 单 agent → 层级 agent 的结构性突破，比 prompt / context 调参的边际收益高一个数量级
-- 是 Phase 3 上下文工程的真正前置——subagent 把任务规模放大到 50-100 步级别后，
-  token budget / 压缩策略 / NoteTool 这些事才有施展空间。先做 subagent，Phase 3
-  的设计需求会更清晰
+- 分支 A(`run_agent_stream` 抽取):`run_turn` 内核抽出,executor 复用同一循环跑子 graph,recursion / cancel 语义与主 turn 对齐
+- 分支 B(`CancellationToken.spawn_child()`):父子 token 树 + WeakSet + sentinel;父 cancel 广播到子,子 cancel 不牵连父
+- 分支 C(subagent 主功能):`agents/{spec,registry,builtin,executor}` + `tools/spawn_subagent.py` + CLI 装配 + renderer 分流(方式 D metadata 识别 + 单行摘要 + debug 展开)+ 3 集成测(e2e_flow / cancel_cascade / failure_matrix)+ 15 单测 + 手测清单 5 条
+- **契约保证**:`spawn_subagent` 只在主 agent tools 里,executor 传给子 graph 的 tools 必然不含 spawn_subagent(集成测守护)
+- **默认递归层数为 1**:default subagent tools 不含 spawn_subagent,子不能再派子
 
-**实施前置**：
+**非目标(不做)**:并发 subagent / 子 transcript 持久化 / model_override 切换 / resume-background —— 触发需求再启新 sprint
 
-- Phase 1.5 runtime 上提（subagent 启停跟主 agent 节奏不一样，需要清楚的执行边界）
-- Phase 1.5 cancel token 抽象（主 agent 取消时要级联取消所有 worker）
-
-LangGraph 上的实现路径预计是 subgraph + 显式状态隔离。施工前要写 spec。
+**遗留 backlog**(不阻塞合并):`wrap_tool` 双层在 subagent renderer 里产生 `↳ tool_name` 双显 —— UI 装饰性 bug,方案 C 变体施工 plan 已完整,根因笔记 `mydocs/problems/2026-07-09-wrap-tool-double-emit-in-subagent.md`
 
 ## Phase 3 —— 上下文工程 + 记忆分层
 
@@ -111,7 +107,6 @@ subcommand（进程模型不一样）。
 - **状态持久化**：什么时机把 `InMemorySaver` 换成 SQLite/Postgres checkpointer？Phase 5 Web 化时绕不开（多 session 维度的 thread_id 管理）；CLI 单进程现在不痛
 - **工具授权模型**：每次调用都要授权，还是按工具种类（read / write / shell / network）做白名单？现在 `run_shell` 全开放靠 cwd jail 兜，真上生产前要决定
 - **Reflection 触发阈值与 LLM 介入边界**：规则判 vs LLM 判的分界线、同轮 reflect 上限、verdict schema 的字段集——Phase 2A 实施前要先 brainstorm 出 spec
-- **Subagent 边界**：worker 能不能再派 worker（递归层数）、worker 失败时主 agent 怎么处理、worker 工具白名单怎么传、摘要返回的字段集——Phase 2B 实施前要先 brainstorm 出 spec
 
 ## 不做的事（已论证决定砍掉）
 

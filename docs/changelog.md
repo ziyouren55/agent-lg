@@ -1,5 +1,67 @@
 # 变更记录
 
+## 2026-07-09 —— Phase 2B 完工:subagent 委派(分支 A + B + C)
+
+**分支**:`feat/subagent`,合入 `feat/mcp-integration` 收尾 Phase 2B。总 14 commits(Task 1-11)+ 本条 docs 收尾。前置分支 A(`run_agent_stream` 抽取)+ B(`CancellationToken.spawn_child()` 父子树)已合入。
+
+**能力**:主 agent 通过 `spawn_subagent(agent_name, prompt)` 工具委派子任务给 worker,worker 带独立 transcript、独立工具白名单(spec.allowed_tools 过滤)、独立 recursion 预算、独立 checkpoint。跑完返 XML `<task_result task_id="..." agent="..." status="...">...</task_result>` 字符串塞回主 agent 消息流。首版内置 `researcher`(readonly 工具白名单:read_file / glob_search / web_search / doc_search)。
+
+**分支 A(`run_agent_stream` 抽取,已合入)**:
+
+- 把 `runtime/turn.py` 里 astream_events(v2) + recursion 补偿 + cancel 兜底的核心循环抽成 `runtime.run_agent_stream(app, inputs, config, token, recursion_config, on_recursion_compensate=None)`,`run_turn` 变成薄壳
+- executor 复用同一个内核跑子 graph,recursion / cancel 语义与主 turn 完全对齐
+- `on_recursion_compensate` 回调让子 turn 撞顶时不写主 transcript,只吐 `on_recursion_limit` 合成事件给 executor
+
+**分支 B(`CancellationToken` 父子树,已合入)**:
+
+- `CancellationToken.spawn_child()` + `_children: WeakSet[CancellationToken]` + sentinel 泄漏兜底
+- 父 cancel 广播到所有子(subagent 主动取消 / SIGINT 到主 都级联到 worker)
+- 子 cancel 不影响父(subagent OOM/timeout 不牵连主 agent)
+- ContextVar 内 `current_token()` 语义不变
+
+**分支 C(`feat/subagent`,本次)**:
+
+- **`src/agent_lg/agents/spec.py`** —— `SubAgentSpec` frozen dataclass(name/description/system_prompt/allowed_tools/model_override 5 字段 + regex 校验)
+- **`src/agent_lg/agents/registry.py`** —— dict-based `SubAgentRegistry`,register/get/list_specs/`__len__`
+- **`src/agent_lg/agents/builtin.py`** —— `RESEARCHER` spec + `BUILTIN_SUBAGENTS` tuple
+- **`src/agent_lg/agents/executor.py::run_subagent`** —— subagent 执行主体。四分支返回(completed / cancelled 穿透 / error XML / timeout XML);内部构造 child InMemorySaver + `build_react_graph(llm, filter(main_tools, allowed_tools), ...)` + 跑 `run_agent_stream` 复用分支 A;`llm_step_count` + `tool_call_count` 双计数;`_subagent_recursion_compensate` 回调兜住撞顶 → XML error 分支;`_short_traceback` 截断到 200 字防主 LLM 上下文被吞
+- **`src/agent_lg/tools/spawn_subagent.py::make_spawn_subagent_tool`** —— 装配阶段工厂,闭包捕获 registry / main_tools / settings / llm;description 动态罗列已注册 subagent name + description 给主 LLM 挑选
+- **`src/agent_lg/config/settings.py`** —— 新增 `subagent_timeout_default_sec: float = 300.0`
+- **CLI 装配**(`cli/oneshot.py::_assemble_subagent_tool` + `cli/repl.py:497-560`):`assemble_tools` 后追加 `wrap_tool(spawn_subagent_raw, timeout=subagent_timeout_default_sec)` 到主 agent tools
+- **renderer 分流**(`cli/render.py::_render_subagent_event`):非 debug 单行摘要(`▸ [researcher] running... / ↳ tool_name / ▸ [researcher] 7 steps, 14 tool_calls, 4.2s`),debug 展开子事件加 `[subagent:<task_id>]` 前缀;通过 `event.metadata.agent_lg_subagent` 分流,避免与主 astream_events 双显(**方式 D**,Task 11 手测修)
+- **集成测**(3 个):`test_subagent_e2e_flow`(3 测,主 graph 装配 → 主 LLM tool_call → executor 跑子 → XML 返;含"child_tools 不含 spawn_subagent"契约测)+ `test_subagent_cancel_cascade`(3 测,主 turn 中 subagent → root_token.cancel → 主+子 transcript 都有 Cancelled Part)+ `test_subagent_failure_matrix`(4 测,timeout / recursion / exception / completed 四分支 XML 结构)
+- **单测**:`test_executor.py` 15 条(含 FakeChatModelWithTools 覆盖装配 / 未知 agent_name / 空 tools 过滤 / recursion / timeout / cancelled 穿透)+ `test_render_subagent.py` 11 条(renderer 分流)
+- **手测清单**(`mydocs/manual-tests/subagent.md`,本地不追踪):5 条 5-10 分钟跑完;条 1-4 已过;条 5 pt 交互功能未受 subagent 分流侵扰
+- **Task 11 手测修 3 个 UI 缺陷**:(1) 方式 D metadata 分流消除双显(commit 6242045);(2) `step` 语义从 astream_events chunk 数改为 LLM step + tool_calls 双计数(commit 2e84f46);(3) 任务期取消后空闲期 Ctrl+C 无反应 —— `_request_cancel` 尾部加 `cancel_event.clear()`(commit 6254871)+ 集成测防复发(commit 1f40d5c)
+
+**契约保证**:
+
+- `spawn_subagent` 只在**主 agent** tools 里,executor 传给子 `build_react_graph` 的 tools **必然不含** spawn_subagent —— `test_subagent_e2e_flow::test_child_tools_never_contain_spawn_subagent` 集成测守护
+- subagent transcript 独立 InMemorySaver,函数返回后 GC,与主 checkpointer 不交叠
+- CancelledError 穿透而非包 XML(主 turn 的 cancel_compensation 会补孤儿 ToolResult;这里 cancelled 分支 XML 写出来也不会被消费)
+
+**非目标(spec §非目标,不做)**:
+
+- Resume / background / 多层递归(default subagent tools 不含 spawn_subagent)
+- 并发 subagent(首版串行,虽 task_id 已派)
+- 子 transcript 持久化(函数返回即 GC)
+- model_override 切换(spec 留字段,首版复用主 agent llm)
+
+**遗留 backlog(不阻塞合并)**:
+
+- **`wrap_tool` 双层结构在 subagent 里产生 `↳ tool_name` 双显**(Task 11 手测 3 轮侦查锁定):`wrap_tool._runner` 内 `t.ainvoke` 触发内层原始工具的独立 LangChain run,子 graph 内每次 tool_call 发 2 个 `on_tool_start`。方案 C 变体施工 plan 完整(assembly 返回 `AssemblyResult` NamedTuple + `tool_timeout_map`,executor 内部按子专属 timeout wrap),暂挂 backlog。**根因笔记**:`mydocs/problems/2026-07-09-wrap-tool-double-emit-in-subagent.md`。UI 装饰性 bug,不影响正确性 / 性能 / cancel 语义
+- Method D `↳ tool_name` 与 wrap_tool 双层 bug 同源,合并处理
+- `[subagent:xxx]` 前缀在 debug 模式的位置微调(cosmetic)
+- subagent transcript recursion 补偿的完整性(Task 10 review L1)
+
+**关联**:
+- Spec: `mydocs/specs/2026-07-08-subagent-design.md`
+- Plan: `mydocs/plans/2026-07-08-subagent-plan.md`(本地不追踪)
+- 手测清单: `mydocs/manual-tests/subagent.md`(本地不追踪)
+- 根因笔记(遗留): `mydocs/problems/2026-07-09-wrap-tool-double-emit-in-subagent.md`(本地不追踪)
+
+---
+
 ## 2026-07-08 —— 方式 E:pt key binding 接管 Ctrl+C + shield 恢复(方案三部分收回)
 
 **分支**:`fix/sigint-pt-keybinding`,基于 `feat/mcp-integration` 切出,合回同一分支。
