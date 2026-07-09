@@ -7,8 +7,9 @@ run_subagent 构造独立的 subagent graph,喂 child_token,跑子 stream,收 la
 设计取舍:
 - 子 graph 每次新建、不 cache:几十 ms 开销可接受;spec 变更立即生效;无缓存心智。
 - 子 InMemorySaver 独立:函数返回后 GC;不与主 checkpointer 交叠。
-- 子也要挂 recursion / cancel 补偿:子 turn 完整性要求写自己的 transcript
-  (写完了 executor 才好从中抽 last_text);主 turn 的补偿只管主 transcript。
+- 子只挂 recursion 补偿，不挂 cancel 补偿：recursion 需合成事件让 executor 走
+  XML error 分支；cancel 走 CancelledError 穿透，主 turn 补偿覆盖 orphan ToolResult
+  已够（子 InMemorySaver 函数返回即 GC，写 Cancelled Part 无观察后果）。详见 spec §2.6。
 - CancelledError 穿透而非包 XML:主 turn 的 cancel_compensation 会补孤儿 ToolResult;
   这里 cancelled 分支 XML 写出来也不会被消费(ToolNode 收不到 return,只见 CancelledError 冒泡)。
 - _short_traceback(exc) 截断到 200 字:防主 LLM 上下文被吞。
@@ -175,9 +176,9 @@ async def run_subagent(
     )
 
     # ===== 5. 跑子 stream;转发事件 =====
-    # 子的 recursion / cancel 补偿都挂在子 stream 内核里(分支 A run_agent_stream
-    # 内核处理 Cancel;这里传 None 让内核自己 raise CancelledError 冒到 executor
-    # 的 except CancelledError,由 executor 决定是穿透还是包 XML)。
+    # 子的 recursion 补偿挂在 on_recursion_compensate(合成事件让 executor 走 XML error);
+    # cancel 补偿故意不挂(子 saver GC-only,见模块 docstring)——cancel 走 CancelledError
+    # 穿透到 executor 的 except CancelledError 分支,再穿透到主 turn 的 cancel_compensation。
     status: Literal["completed", "cancelled", "error"] = "completed"
     error_reason: str | None = None
     try:
