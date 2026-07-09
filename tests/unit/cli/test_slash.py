@@ -248,6 +248,129 @@ async def test_slash_rag_build_settings_failure_prints_hint(
     assert called == []  # build_index 未被调到
 
 
+# ---------------------------------------------------------------------------
+# /resume /sessions slash 命令单测
+#
+# /resume 逻辑:二次确认 → picker → 锁切换。走 monkey-patch resolve_by_picker
+# 避免真跑 pt Application。
+# ---------------------------------------------------------------------------
+
+from contextlib import ExitStack
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from agent_lg.archive.index import SessionIndexEntry
+from agent_lg.archive.loader import LoadedSession
+
+
+def _make_loaded_session(thread_id: str) -> LoadedSession:
+    now = datetime.now(timezone.utc)
+    return LoadedSession(
+        thread_id=thread_id,
+        parts=[],
+        index_entry=SessionIndexEntry(
+            thread_id=thread_id,
+            created_at=now,
+            updated_at=now,
+            title="t",
+            part_count=0,
+            last_part_id="",
+        ),
+        lock_stack=ExitStack(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_cmd_resume_user_declines_confirmation(minimal_repl_kwargs, monkeypatch) -> None:
+    """二次确认 = n → 不切换,当前 thread 保留。"""
+    from agent_lg.cli.repl import Repl
+    from agent_lg.cli.slash import _COMMANDS
+
+    repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
+    old_tid = repl.thread_id
+
+    # patch PromptSession.prompt_async 返 "n"
+    with patch("agent_lg.cli.slash.PromptSession") as mock_session_cls:
+        mock_session = MagicMock()
+        mock_session.prompt_async = AsyncMock(return_value="n")
+        mock_session_cls.return_value = mock_session
+
+        result = await _COMMANDS["resume"](repl, [])
+
+    assert result is False  # 不 exit
+    assert repl.thread_id == old_tid  # 未切换
+
+
+@pytest.mark.asyncio
+async def test_cmd_resume_picker_returns_none(minimal_repl_kwargs, monkeypatch) -> None:
+    """确认 y 后 picker 返 None(用户 Esc)→ 不切换。"""
+    from agent_lg.cli.repl import Repl
+    from agent_lg.cli.slash import _COMMANDS
+
+    repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
+    old_tid = repl.thread_id
+
+    with patch("agent_lg.cli.slash.PromptSession") as mock_session_cls, \
+         patch("agent_lg.cli.slash.resolve_by_picker", new=AsyncMock(return_value=None)):
+        mock_session = MagicMock()
+        mock_session.prompt_async = AsyncMock(return_value="y")
+        mock_session_cls.return_value = mock_session
+
+        result = await _COMMANDS["resume"](repl, [])
+
+    assert result is False
+    assert repl.thread_id == old_tid
+
+
+@pytest.mark.asyncio
+async def test_cmd_resume_switches_thread_and_swaps_locks(minimal_repl_kwargs) -> None:
+    """确认 y + picker 返 loaded → 切 thread_id,先接管新锁再释放旧锁。"""
+    from agent_lg.cli.repl import Repl
+    from agent_lg.cli.slash import _COMMANDS
+
+    repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
+    # 造一个"旧锁"挂在 repl 上
+    old_stack = ExitStack()
+    close_called = []
+    old_stack.callback(lambda: close_called.append("old"))
+    repl._resume_lock_stack = old_stack
+
+    new_loaded = _make_loaded_session("new_" + "0" * 28)
+
+    with patch("agent_lg.cli.slash.PromptSession") as mock_session_cls, \
+         patch("agent_lg.cli.slash.resolve_by_picker",
+               new=AsyncMock(return_value=new_loaded)), \
+         patch("agent_lg.cli.slash.apply_to_checkpointer",
+               new=AsyncMock(return_value=None)):
+        mock_session = MagicMock()
+        mock_session.prompt_async = AsyncMock(return_value="y")
+        mock_session_cls.return_value = mock_session
+
+        result = await _COMMANDS["resume"](repl, [])
+
+    assert result is False
+    assert repl.thread_id == new_loaded.thread_id
+    assert repl._resume_lock_stack is new_loaded.lock_stack
+    assert close_called == ["old"]  # 旧锁被释放
+
+
+@pytest.mark.asyncio
+async def test_cmd_sessions_delegates_to_command(minimal_repl_kwargs) -> None:
+    """/sessions 走 list_sessions_command 打表。"""
+    from agent_lg.cli.repl import Repl
+    from agent_lg.cli.slash import _COMMANDS
+
+    repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
+
+    with patch("agent_lg.cli.slash.list_sessions_command",
+               return_value=0) as mock_cmd:
+        result = await _COMMANDS["sessions"](repl, [])
+
+    assert result is False
+    mock_cmd.assert_called_once_with(Path("/tmp"), repl.console)
+
+
 @pytest.mark.asyncio
 async def test_context_command_dumps_precision_metadata(
     tmp_path,

@@ -6,11 +6,14 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Awaitable, Callable
 from uuid import uuid4
 
 if TYPE_CHECKING:
     from agent_lg.cli.repl import Repl
+
+logger = logging.getLogger(__name__)
 
 
 _SlashCommand = Callable[["Repl", list[str]], Awaitable[bool]]
@@ -363,6 +366,72 @@ async def _cmd_recursion(repl: "Repl", args: list[str]) -> bool:
     repl.console.print(
         f"[red]未知子命令：{sub}[/red]（可选：show | set | preset）"
     )
+    return False
+
+
+# ---------------------------------------------------------------------------
+# /resume + /sessions 命令：复用 cli/resume 模块的公共函数
+# ---------------------------------------------------------------------------
+from prompt_toolkit import PromptSession  # noqa: E402
+
+from agent_lg.cli.resume import (  # noqa: E402
+    apply_to_checkpointer,
+    format_resume_banner,
+    list_sessions_command,
+    resolve_by_picker,
+)
+
+
+@_register("resume", "切换到另一个 session(先二次确认再弹 picker)")
+async def _cmd_resume(repl: "Repl", args: list[str]) -> bool:
+    """决策 Q6:先二次确认再弹 picker,避免用户误抛当前 session。
+
+    pt.shortcuts.confirm 同步阻塞不能在 async slash 里 await,用
+    PromptSession.prompt_async + 手动 y/n 解析(spec §2.8 Q7)。
+
+    锁切换顺序:先 acquire 新(load_for_resume 已在 picker 后同步 acquire)→ 再
+    release 旧,防止旧锁释放后新锁 acquire 失败留中间态。
+    """
+    if repl.archive_dir is None:
+        repl.console.print("[yellow]archive not enabled, /resume unavailable[/yellow]")
+        return False
+
+    session: PromptSession[str] = PromptSession()
+    answer = await session.prompt_async(
+        "当前会话将被抛弃(archive 保留)。继续? [y/N] "
+    )
+    if answer.strip().lower() != "y":
+        repl.console.print("[dim]取消[/dim]")
+        return False
+
+    loaded = await resolve_by_picker(repl.archive_dir, repl.console)
+    if loaded is None:
+        return False
+
+    # 锁切换:先接管新(new_lock 已由 loader 持有),再释放旧
+    old_stack = repl._resume_lock_stack
+    repl._resume_lock_stack = loaded.lock_stack
+    if old_stack is not None:
+        try:
+            old_stack.close()
+        except Exception:
+            logger.warning("release old resume lock failed", exc_info=True)
+
+    # 切 thread_id + 灌 checkpointer + 清 renderer + banner
+    repl.thread_id = loaded.thread_id
+    await apply_to_checkpointer(repl.app, loaded, repl.config)
+    repl.renderer = repl.renderer_factory()
+    repl.console.print(format_resume_banner(loaded))
+    return False
+
+
+@_register("sessions", "列出本目录所有 session")
+async def _cmd_sessions(repl: "Repl", args: list[str]) -> bool:
+    """打表:TTY 走 rich.Table,非 TTY 走 TSV。复用 CLI 入口的同一函数。"""
+    if repl.archive_dir is None:
+        repl.console.print("[yellow]archive not enabled[/yellow]")
+        return False
+    list_sessions_command(repl.archive_dir, repl.console)
     return False
 
 
