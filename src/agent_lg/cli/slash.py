@@ -401,8 +401,6 @@ async def _cmd_resume(repl: "Repl", args: list[str]) -> bool:
          具体顺序:①先把 loaded.lock_stack 保到局部变量;②apply 成功后才做锁切换
          和 thread_id 更新;③apply 失败则 close 新锁,什么都不改。
     """
-    from langgraph.errors import InvalidUpdateError
-
     from agent_lg.errors import ResumeError, SessionLockError
 
     if repl.archive_dir is None:
@@ -435,7 +433,9 @@ async def _cmd_resume(repl: "Repl", args: list[str]) -> bool:
     # apply 失败时 loaded.lock_stack 尚未接管, 直接 close 即可, repl 状态不变.
     try:
         await apply_to_checkpointer(repl.app, loaded, repl.config)
-    except (InvalidUpdateError, Exception) as exc:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        # apply 失败无论什么原因（典型 InvalidUpdateError:切回本进程已 populate
+        # 的 checkpoint slot;或其他 checkpointer 内部错误）都不该崩 REPL。
         # 新锁未接管，close 以释放文件锁，不改 repl 任何状态
         try:
             loaded.lock_stack.close()
