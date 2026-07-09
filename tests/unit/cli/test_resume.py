@@ -69,7 +69,7 @@ class _FakeApp:
     """mock CompiledStateGraph,只记录 aupdate_state 调用。"""
 
     def __init__(self) -> None:
-        self.updates: list[tuple[dict, dict]] = []
+        self.updates: list[tuple[dict[str, object], dict[str, object]]] = []
 
     async def aupdate_state(
         self, config: dict[str, object], values: dict[str, object], as_node: str | None = None

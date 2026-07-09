@@ -141,7 +141,7 @@ def list_sessions_command(archive_dir: Path, console: Console) -> int:
                 e.thread_id,
                 e.updated_at.isoformat(),
                 str(e.part_count),
-                e.title,
+                e.title or "",
             ])
             console.file.write(line + "\n")
     return 0
