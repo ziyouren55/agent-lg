@@ -409,7 +409,7 @@ async def _cmd_resume(repl: "Repl", args: list[str]) -> bool:
 
     session: PromptSession[str] = PromptSession()
     answer = await session.prompt_async(
-        "当前会话将被抛弃(archive 保留)。继续? [y/N] "
+        "切换到其他 session？当前会话已落盘,可随时切回。继续? [y/N] "
     )
     if answer.strip().lower() != "y":
         repl.console.print("[dim]取消[/dim]")
