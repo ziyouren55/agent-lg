@@ -76,6 +76,26 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--resume",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="PREFIX",
+        help="resume 上次会话:无参数弹交互式 picker;带 uuid 前缀精确匹配",
+    )
+    parser.add_argument(
+        "-c",
+        "--continue",
+        dest="continue_last",
+        action="store_true",
+        help="resume 最近一次会话(updated_at desc 第一条)",
+    )
+    parser.add_argument(
+        "--sessions",
+        action="store_true",
+        help="列出本目录所有 session 后退出(TTY 走 rich 表格,pipe 走 TSV)",
+    )
+    parser.add_argument(
         "--version",
         action="version",
         version=f"agent-lg {_version()}",
@@ -83,8 +103,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def decide_mode(args: argparse.Namespace) -> Literal["oneshot", "repl"]:
-    """args.prompt is None → repl；其他（含 ""）→ oneshot。"""
+def decide_mode(args: argparse.Namespace) -> Literal["oneshot", "repl", "list_sessions"]:
+    """路由:
+    - --sessions → list_sessions(打表 exit,不进 REPL/oneshot)
+    - prompt 为 None → repl(可能带 --resume / -c)
+    - 否则 → oneshot(prompt 不为 None,resume flag 忽略)
+
+    注意:oneshot 模式**不支持 resume**(决策 #12 脚本化契约:oneshot 每次全新)。
+    若同时给了 prompt 和 --resume,以 prompt 为准走 oneshot,--resume 静默忽略。
+    """
+    if args.sessions:
+        return "list_sessions"
     return "repl" if args.prompt is None else "oneshot"
 
 
@@ -125,7 +154,17 @@ def main() -> None:
             file=sys.stderr,
         )
     mode = decide_mode(args)
-    if mode == "oneshot":
+    if mode == "list_sessions":
+        from agent_lg.archive.paths import resolve_archive_dir
+        from agent_lg.cli.resume import list_sessions_command
+        from agent_lg.config import get_settings
+        from rich.console import Console
+
+        settings = get_settings()
+        console = Console()
+        exit_code = list_sessions_command(resolve_archive_dir(settings), console)
+        sys.exit(exit_code)
+    elif mode == "oneshot":
         from agent_lg.cli.oneshot import run_oneshot
 
         _run_async(run_oneshot(args))

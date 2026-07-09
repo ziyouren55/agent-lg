@@ -54,3 +54,60 @@ def test_parser_default_no_mcp_false() -> None:
     assert args.no_mcp is False
     assert args.mcp_config is None
     assert args.mcp_debug is False
+
+
+def test_resume_flag_empty_arg() -> None:
+    """--resume 无参数 → args.resume == ""(触发 picker)。"""
+    parser = build_parser()
+    args = parser.parse_args(["--resume"])
+    assert args.resume == ""
+
+
+def test_resume_flag_with_prefix() -> None:
+    """--resume abc → args.resume == "abc"(精确匹配)。"""
+    parser = build_parser()
+    args = parser.parse_args(["--resume", "abc"])
+    assert args.resume == "abc"
+
+
+def test_resume_flag_absent() -> None:
+    """无 flag → args.resume is None(非 resume 场景)。"""
+    parser = build_parser()
+    args = parser.parse_args([])
+    assert args.resume is None
+
+
+def test_continue_flag() -> None:
+    """-c → args.continue_last = True。"""
+    parser = build_parser()
+    args = parser.parse_args(["-c"])
+    assert args.continue_last is True
+
+    args2 = parser.parse_args(["--continue"])
+    assert args2.continue_last is True
+
+
+def test_sessions_flag() -> None:
+    parser = build_parser()
+    args = parser.parse_args(["--sessions"])
+    assert args.sessions is True
+
+
+def test_decide_mode_sessions() -> None:
+    """--sessions 走独立 mode,不进 oneshot/repl。"""
+    parser = build_parser()
+    args = parser.parse_args(["--sessions"])
+    assert decide_mode(args) == "list_sessions"
+
+
+def test_decide_mode_resume_still_repl() -> None:
+    """--resume 仍走 repl mode(REPL 内部处理 resume flow)。"""
+    parser = build_parser()
+    args = parser.parse_args(["--resume"])
+    assert decide_mode(args) == "repl"
+
+
+def test_decide_mode_continue_still_repl() -> None:
+    parser = build_parser()
+    args = parser.parse_args(["-c"])
+    assert decide_mode(args) == "repl"
