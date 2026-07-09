@@ -33,6 +33,7 @@ from agent_lg.cli.input_source import InputSource
 from agent_lg.cli.render import Renderer, RendererFactory, default_renderer_factory
 from agent_lg.cli.slash import dispatch
 from agent_lg.cli.stdin_source import StdinInputSource
+from agent_lg.cli.subagent_assembly import assemble_subagent_tool
 from agent_lg.config.settings import Settings
 from agent_lg.errors import AgentError
 from agent_lg.graphs import build_react_graph
@@ -509,39 +510,10 @@ async def run_repl(args: argparse.Namespace) -> None:
         )
 
         # ===== 装配 subagent (Phase 2B, 与 oneshot.py 同款) =====
-        # 顺序契约(spec §2.9):
-        # 1. assemble_tools 拿 main_tools(不含 spawn_subagent)
-        # 2. llm 已在上文构造(create_chat_model()),直接引用
-        # 3. 装 SubAgentRegistry + 注册 BUILTIN_SUBAGENTS
-        # 4. 若 registry 非空,make_spawn_subagent_tool(main_tools=tools, ...)
-        #    executor 闭包捕获 tools 装配前列表
-        # 5. wrap_tool(spawn_subagent, timeout=subagent_timeout_default_sec)
-        # 6. tools_for_main_agent = tools + [wrapped spawn_subagent]
-        # 7. 主 graph 用 tools_for_main_agent
-        from agent_lg.agents import BUILTIN_SUBAGENTS, SubAgentRegistry
-        from agent_lg.tools.spawn_subagent import make_spawn_subagent_tool
-        from agent_lg.tools.wrap import wrap_tool
-
-        _subagent_timeout = getattr(settings, "subagent_timeout_default_sec", 300.0)
-
-        subagent_registry = SubAgentRegistry()
-        for spec in BUILTIN_SUBAGENTS:
-            subagent_registry.register(spec)
-
-        if len(subagent_registry) > 0:
-            spawn_subagent_raw = make_spawn_subagent_tool(
-                subagent_registry=subagent_registry,
-                main_tools=tools,  # 装配前列表(不含 spawn_subagent)
-                settings=settings,
-                llm=llm,  # repl.py 里 llm 已在上文构造
-            )
-            spawn_subagent = wrap_tool(
-                spawn_subagent_raw,
-                timeout=_subagent_timeout,
-            )
-            tools_for_main_agent = tools + [spawn_subagent]
-        else:
-            tools_for_main_agent = tools
+        # 装配契约(spec §2.9):assemble_subagent_tool 收到的 main_tools 是
+        # assemble_tools 的装配前列表(不含 spawn_subagent),共享实现见
+        # src/agent_lg/cli/subagent_assembly.py。
+        tools_for_main_agent = await assemble_subagent_tool(settings, tools, llm)
 
         # forward reference: repl 在下面才构造,但 snapshot sink 需要在 build_react_graph
         # 时注入。用 dict 占位,sink lambda 闭包读 repl_holder,REPL 赋值后自然生效。
