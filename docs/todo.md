@@ -37,6 +37,28 @@ Plan:`mydocs/plans/2026-07-08-subagent-plan.md`(本地不追踪,12 tasks)
 - [x] Spec:`mydocs/specs/2026-07-08-subagent-design.md` —— worker 边界设计(状态隔离 / 工具白名单 / 取消级联 / 摘要协议 / 递归层数 / 失败处理 / LangGraph 落地形态)
 - [x] `mydocs/architecture.md` 补 Phase 2B 段(subagent 层)
 
+## 上一 phase —— Phase 2B.1 完成:REPL Resume(已归档 changelog / roadmap)
+
+Spec:`mydocs/specs/2026-07-09-resume-design.md`(本地不追踪)
+Plan:`mydocs/plans/2026-07-09-resume-plan.md`(本地不追踪,10 tasks)
+分支 `feat/repl-resume`,基于 `main` HEAD `182d44c`,合计 12 commits(10 feat/test + 2 fix)。目标合入 main。
+
+**已完成(changelog 2026-07-09)**:跨进程 REPL 会话恢复。走现成 archive JSONL 层 replay,零新持久层依赖(不引 SqliteSaver)。CLI `--resume [PREFIX]` / `-c` / `--sessions` + REPL 内 `/resume` / `/sessions` slash;孤儿 ToolCall 补 synthetic `ToolResult(cancelled)`;fcntl per-thread 锁;subagent 天然不 resume。
+
+- [x] Spec:`mydocs/specs/2026-07-09-resume-design.md` —— session 恢复设计(archive JSONL replay / picker 交互 / fcntl 锁 / sanitize 孤儿补偿 / non-transcript 归零)
+- [x] `mydocs/architecture.md` 补 Phase 2B.1 段(resume 层)
+- [x] 8 代码 task + 集成测 3 条 + docs 收尾全绿,controller 手测 10 条 CLI 场景全绿
+
+**遗留 minor findings**(2026-07-09,8 task review 累积,均非阻塞):
+
+- **Task 1**:`sanitize_transcript` 用 `Transcript.orphan_tool_calls()` 全局扫描(非仅尾部),行为更安全但测试未固化"中间孤儿"case —— 触发需求再补
+- **Task 4**:`_relative_time` 的 `delta.days==1` 把 25-47h 都判 "yesterday"(picker 显示用,语义隐患影响极轻)
+- **Task 4 / Task 6**:各一条恒真/缺 docstring 的测试风格问题 —— 价值低,非缺陷
+- **Task 8**:slash.py 模块内 import 用 # noqa: E402(避免顶部循环 import);conftest minimal_repl_kwargs 返回类型裸 dict —— 风格
+- **Task 9**:orphan 集成测磁盘落盘验证只断言数量未断言 status=="cancelled"(严格性稍弱,loaded1 已断言 + loaded2==loaded1 保证一致,风险低)
+
+触发条件:某条引起实际 bug 或进 Phase 3 抽 runtime 时批量清。
+
 ## Backlog(不紧急,出现具体需求再做)
 
 - **`wrap_tool` 双层在 subagent 里产生 `↳ tool_name` 双显**(2026-07-09,Task 11 手测 3 轮侦查锁定):`wrap_tool._runner` 内 `t.ainvoke` 是内层原始工具的独立 LangChain run,子 graph 内每次 tool_call 发 2 个 `on_tool_start`。**根因笔记 + 施工 plan**:`mydocs/problems/2026-07-09-wrap-tool-double-emit-in-subagent.md`(方案 C 变体:`assembly.py` 返 `AssemblyResult` NamedTuple + `tool_timeout_map`,executor 内部按子专属 timeout wrap;3 commits,含 integration 回归测)。UI 装饰性,不影响正确性 / 性能 / cancel 语义。触发条件明确后走 spec → plan → subagent 流程,估 0.5-1 天。或与 Phase 2C 时"重写 wrap_tool 消除双发"合并处理(最彻底根源修复)

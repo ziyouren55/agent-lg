@@ -6,7 +6,7 @@
 > Phase 1 实际落地的范围跟原计划有出入，本文以"实际做了什么"为准；原计划里
 > 漏掉的 reflection 节点重新调度到 Phase 2A 主线，已完成。
 >
-> **当前位置**:Phase 1 + Phase 1.5 + Phase 2A + Phase 2B 已完成,**下一步进 Phase 3(上下文工程 + 记忆分层)**——施工前先 brainstorm 出 spec。
+> **当前位置**:Phase 1 + Phase 1.5 + Phase 2A + Phase 2B + Phase 2B.1 已完成,**下一步进 Phase 3(上下文工程 + 记忆分层)**——施工前先 brainstorm 出 spec。
 
 ## Phase 1 —— 核心图 + 单模式（已完成）
 
@@ -74,6 +74,24 @@ Phase 2 拆成两个子阶段，2A / 2B 都是主线；做完 Phase 2 即视为 
 **非目标(不做)**:并发 subagent / 子 transcript 持久化 / model_override 切换 / resume-background —— 触发需求再启新 sprint
 
 **遗留 backlog**(不阻塞合并):`wrap_tool` 双层在 subagent renderer 里产生 `↳ tool_name` 双显 —— UI 装饰性 bug,方案 C 变体施工 plan 已完整,根因笔记 `mydocs/problems/2026-07-09-wrap-tool-double-emit-in-subagent.md`
+
+### Phase 2B.1 —— REPL Resume（已完成）
+
+REPL 支持跨进程会话恢复——重开进程时从 archive JSONL 加载上次会话继续对话,免手输 uuid。对齐 CC 的 `--resume` / `--continue` UX。走现成 archive JSONL 层 replay,零新持久层依赖(不引 SqliteSaver),checkpointer 仍 `InMemorySaver`,只是初始 state 灌了历史 transcript。
+
+**实际落地形态**(详见 changelog 2026-07-09)：
+
+- **archive 层三件套**：`sanitize.py`(孤儿 ToolCall 补 synthetic `ToolResult(cancelled)`)+ `lock.py`(fcntl.flock per-thread 独占,防两进程同 session 写冲突)+ `loader.py`(编排 查index → 加锁 → load → sanitize → 幂等落盘 → 返 LoadedSession)
+- **CLI 层**：`session_picker.py`(prompt_toolkit Application,↑↓ Enter Esc/q/Ctrl+C)+ `resume.py`(resolver 三入口 by_prefix/by_picker/latest + apply_to_checkpointer + banner + list_sessions_command)
+- **入口**：`agent-lg --resume [PREFIX]` / `-c` / `--sessions` + REPL 内 `/resume` / `/sessions` slash
+- **Runtime / subagent 层**：零改动。aupdate_state 灌 transcript(operator.add reducer,空 checkpointer 上等价 seed),non-transcript 字段归零。subagent 天然不 resume,主 transcript 的 spawn_subagent Part 随主一起恢复
+- **契约**：ensure_session 幂等接续水位;sanitize 落盘走 append_new 更新 index,二次 resume 无孤儿;锁 handle 挂 REPL 全程,`/resume` 切换先 acquire 新 → 再 release 旧;oneshot 不 resume(脚本化契约)
+- **集成测**：`tests/integration/cli/` 3 条真跑 build_react_graph + InMemorySaver + ArchiveWriter(round_trip / orphan / lock_conflict);controller 手测 10 条 CLI 场景全绿
+
+**关联**:
+- Spec: `mydocs/specs/2026-07-09-resume-design.md`(本地不追踪)
+- Plan: `mydocs/plans/2026-07-09-resume-plan.md`(本地不追踪)
+- 手测清单: `mydocs/manual-tests/resume.md`(本地不追踪)
 
 ## Phase 3 —— 上下文工程 + 记忆分层
 

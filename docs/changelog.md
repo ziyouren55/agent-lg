@@ -1,5 +1,43 @@
 # 变更记录
 
+## 2026-07-09 —— Phase 2B.1 完工:REPL Resume(feat/repl-resume 分支)
+
+**分支**:`feat/repl-resume`,基于 `main` HEAD `182d44c`,单分支 12 commits(10 feat/test + 2 fix),目标合入 main。
+
+**能力**:REPL 支持跨进程会话恢复。新增 CLI 入口 `agent-lg --resume [PREFIX]`(无参弹交互 picker / 带 uuid 前缀精确匹配) / `-c`(--continue,resume 最近一次) / `--sessions`(列出本目录 session 后退出,TTY 走 rich 表格、pipe 走 TSV);REPL 内 `/resume`(二次确认 → picker 切换) / `/sessions`(列表) 两个 slash。走**现成 archive JSONL 层 replay**,零新持久层依赖(不引 SqliteSaver),checkpointer 仍是 `InMemorySaver`,只是初始 state 灌了历史 transcript。subagent 天然不 resume,只有主 transcript 里的 `spawn_subagent` Part 随主一起恢复。
+
+**核心决策**(spec Q1-Q10):只 resume transcript,non-transcript state(reflection_count / *_events / last_input_tokens / compact_failure_streak)归零(影响可忽略);孤儿 ToolCall 补 synthetic `ToolResult(status="cancelled")`;fcntl.flock per-thread 独占锁(POSIX only);oneshot 模式不 resume(脚本化契约)。
+
+**施工**:8 个代码 task + 集成测 task + docs 收尾,共 12 commits。
+
+- **Task 1 —— `archive/sanitize.py`**:`sanitize_transcript(parts) -> (full, appended)` 纯函数,扫尾部孤儿 ToolCall **追** synthetic `ToolResult(status="cancelled")`(语义对齐运行时 cancel_compensation),不做 I/O
+- **Task 2 —— `archive/lock.py`**:`acquire_thread_lock` context manager,`fcntl.flock LOCK_EX|LOCK_NB` 独占,锁文件 `<archive_dir>/threads/<tid>.lock`;进程崩溃内核自动释放无 stale lock。新增 `SessionLockError` / `ResumeError` 挂 errors 家族
+- **Task 3 —— `archive/loader.py`**:`load_for_resume(archive_dir, tid) -> LoadedSession` 编排 查index → 加锁 → load_session → sanitize → 有孤儿则 ensure_session(幂等接续水位) + append_new 落盘;锁生命周期契约(成功交 caller / 失败前释锁)
+- **Task 4 —— `cli/session_picker.py`**:prompt_toolkit Application `pick_session(entries)`,↑↓ Enter Esc/q/Ctrl+C;`_relative_time` / `_format_row` 辅助函数(9 单测)
+- **Task 5 —— `cli/resume.py`**:resolver 三入口(`resolve_by_prefix` 0/1/多命中 / `resolve_by_picker` / `resolve_latest`)+ `apply_to_checkpointer`(aupdate_state 灌 transcript + 6 字段归零,不追加 UserText)+ `format_resume_banner` + `list_sessions_command`(TTY rich.Table / pipe TSV)
+- **Task 6 —— `cli/main.py`**:argparse 新增 --resume/-c/--sessions;`decide_mode` 加 list_sessions 分支
+- **Task 7 —— `cli/repl.py`**:`Repl.__init__` 加 `resume_from` / `archive_dir`;`Repl.run()` 首轮 apply + banner(在 try 内保证 apply 异常时 finally 释锁)+ finally 释锁;`run_repl` 顶层 resume flag 路由
+- **Task 8 —— `cli/slash.py`**:`/resume`(PromptSession.prompt_async 二次确认 → picker → 锁切换先接管新再释放旧 → apply + 重建 renderer + banner)+ `/sessions`(委派 list_sessions_command)
+- **Task 9 —— 集成测**:`tests/integration/cli/` 3 条真跑 build_react_graph + InMemorySaver + ArchiveWriter(round_trip 2 / orphan / lock_conflict)
+- **手测清单**(`mydocs/manual-tests/resume.md`,本地不追踪):12 场景,controller 已实测 10 条 CLI 场景全绿(A/B/D/E/F/G/H/I/J/K:--help / --sessions 空 / 打表 / 无匹配 exit1 / 前缀 resume banner / 多命中 ambiguous / -c 最近 / -c 空降级 / 跨进程锁冲突 / 孤儿补 synthetic 落盘),picker ↑↓ 交互 + REPL 内 /resume /sessions 需真 tty 手测
+
+**遗留 minor findings**(8 task review 累积,均非阻塞):
+
+- **Task 1**:`sanitize_transcript` 用 `Transcript.orphan_tool_calls()` 全局扫描(非仅尾部),行为更安全但测试未固化"中间孤儿"case
+- **Task 4**:`_relative_time` 的 `delta.days==1` 把 25-47h 都判 "yesterday"(picker 显示用,语义隐患影响极轻)
+- **Task 4 / Task 6**:各一条恒真/缺 docstring 的测试风格问题
+- **Task 8**:slash.py 模块内 import 用 # noqa: E402(避免顶部循环 import);conftest minimal_repl_kwargs 返回类型裸 dict
+- **Task 9**:orphan 集成测磁盘落盘验证只断言数量未断言 status=="cancelled"(严格性稍弱)
+
+触发条件:某条引起实际 bug 或进 Phase 3 抽 runtime 时批量清。
+
+**关联**:
+- Spec: `mydocs/specs/2026-07-09-resume-design.md`(本地不追踪)
+- Plan: `mydocs/plans/2026-07-09-resume-plan.md`(本地不追踪,10 tasks)
+- 手测清单: `mydocs/manual-tests/resume.md`(本地不追踪)
+
+---
+
 ## 2026-07-09 —— Phase 2B 完工:subagent 委派(分支 A + B + C)
 
 **分支**:`feat/subagent`,合入 `feat/mcp-integration` 收尾 Phase 2B。总 14 commits(Task 1-11)+ 本条 docs 收尾。前置分支 A(`run_agent_stream` 抽取)+ B(`CancellationToken.spawn_child()` 父子树)已合入。
