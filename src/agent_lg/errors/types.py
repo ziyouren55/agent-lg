@@ -35,3 +35,11 @@ class McpError(AgentError):
     返回意外结构等)。McpClient.call_tool 会把 McpError 转成 ToolError
     并加 [MCP <server>] 前缀, 交给 wrap_tool 层。
     """
+
+
+class SessionLockError(AgentError):
+    """resume 时 thread_id 已被其他进程持锁。"""
+
+
+class ResumeError(AgentError):
+    """resume 请求解析失败(无 session / 多命中 / 无匹配等)。"""
