@@ -231,17 +231,17 @@ class Repl:
         # banner 打印在 Task 10 补。
         self._print_banner()
 
-        # resume: 首轮进入前灌 checkpointer + 打 banner
-        if self._resume_pending is not None:
-            from agent_lg.cli.resume import (
-                apply_to_checkpointer,
-                format_resume_banner,
-            )
-            await apply_to_checkpointer(self.app, self._resume_pending, self.config)
-            self.console.print(format_resume_banner(self._resume_pending))
-            self._resume_pending = None  # 用完清引用,不影响 lock_stack 生命周期
-
         try:
+            # resume: 首轮进入前灌 checkpointer + 打 banner（在 try 内保证 apply 抛异常时 finally 释锁）
+            if self._resume_pending is not None:
+                from agent_lg.cli.resume import (
+                    apply_to_checkpointer,
+                    format_resume_banner,
+                )
+                await apply_to_checkpointer(self.app, self._resume_pending, self.config)
+                self.console.print(format_resume_banner(self._resume_pending))
+                self._resume_pending = None  # 用完清引用,不影响 lock_stack 生命周期
+
             while True:
                 try:
                     line = await self.source.read_line()

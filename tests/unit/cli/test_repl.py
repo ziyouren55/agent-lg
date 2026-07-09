@@ -12,12 +12,16 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextlib import ExitStack
+from datetime import datetime, timezone
 from io import StringIO
 from typing import Any, AsyncIterator
 
 import pytest
 from rich.console import Console
 
+from agent_lg.archive.index import SessionIndexEntry
+from agent_lg.archive.loader import LoadedSession
 from agent_lg.cli import repl as repl_mod
 from agent_lg.cli.input_source import InputSource
 from agent_lg.cli.repl import Repl
@@ -775,13 +779,6 @@ async def test_cancel_then_double_ctrl_c_can_exit(
 
 # ===== Repl.resume_from 参数单测 =====
 # 只测装配阶段的属性挂载 / lock_stack 生命周期;真跑 REPL 走集成测。
-
-
-from contextlib import ExitStack
-from datetime import datetime, timezone
-
-from agent_lg.archive.loader import LoadedSession
-from agent_lg.archive.index import SessionIndexEntry
 
 
 def _make_loaded(thread_id: str = "abc" + "0" * 29) -> LoadedSession:
