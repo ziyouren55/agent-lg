@@ -1,6 +1,6 @@
 """HTTP 端点：POST /api/chat/stream（SSE 合并端点）+ GET /api/sessions。
 
-GET /api/sessions/{thread_id} 历史投影在 Task 7 补，本 task 先占位 501。
+GET /api/sessions/{thread_id} 返回历史帧列表（project_history 投影），已完整实现。
 """
 
 from __future__ import annotations

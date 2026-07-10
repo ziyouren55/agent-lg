@@ -88,12 +88,34 @@ def test_compact_frame_from_chain_end() -> None:
     tr = SseTranslator(session_id="s1")
     ev = {
         "event": "on_chain_end", "name": "compact",
-        "data": {"output": {"tokens_before": 100, "tokens_after": 40, "noop": False, "breaker_tripped": False}},
+        "data": {"output": {"compact_events": [
+            {"tokens_before": 100, "tokens_after": 40, "noop": False, "breaker_tripped": False},
+        ]}},
     }
     frames = tr.translate(ev)
     assert len(frames) == 1
     assert isinstance(frames[0], CompactFrame)
     assert frames[0].tokens_before == 100
+    assert frames[0].tokens_after == 40
+    assert frames[0].noop is False
+    assert frames[0].breaker_tripped is False
+
+
+def test_compact_frame_empty_compact_events_yields_nothing() -> None:
+    """compact_events 为空列表或缺失时不产帧（对齐 render.py 的空返回逻辑）。"""
+    tr = SseTranslator(session_id="s1")
+    # 空列表
+    ev_empty: dict = {
+        "event": "on_chain_end", "name": "compact",
+        "data": {"output": {"compact_events": []}},
+    }
+    assert tr.translate(ev_empty) == []
+    # 缺失 compact_events 键
+    ev_missing: dict = {
+        "event": "on_chain_end", "name": "compact",
+        "data": {"output": {}},
+    }
+    assert tr.translate(ev_missing) == []
 
 
 def test_recursion_limit_frame() -> None:

@@ -75,10 +75,11 @@ class SseTranslator:
         return frame
 
     def translate(self, event: dict) -> list[Frame]:
-        # subagent 内部事件（方式 D metadata 标记）：Task 5 补处理，一版占位跳过。
+        # subagent 内部事件（方式 D metadata 标记）：已在 _render_subagent 实现，
+        # 但内层 astream_events 事件（由 subagent 自身发出）仍过滤，只取顶层封装的 on_custom_event subagent_event。
         metadata = event.get("metadata", {}) or {}
         if metadata.get("agent_lg_subagent"):
-            return []  # Task 5 覆盖
+            return []
 
         kind = event.get("event")
         if kind == "on_chat_model_stream":
@@ -128,13 +129,19 @@ class SseTranslator:
             return [self._next(CancelledFrame, reason=str(data.get("reason", "")))]
         if kind == "on_chain_end" and event.get("name") == "compact":
             data = event.get("data", {}) or {}
-            out = data.get("output", data) or {}
+            output = data.get("output", {})
+            if not isinstance(output, dict):
+                return []
+            events = output.get("compact_events") or []
+            if not events:
+                return []
+            latest = events[-1]
             return [self._next(
                 CompactFrame,
-                tokens_before=int(out.get("tokens_before", 0)),
-                tokens_after=int(out.get("tokens_after", 0)),
-                noop=bool(out.get("noop", False)),
-                breaker_tripped=bool(out.get("breaker_tripped", False)),
+                tokens_before=int(latest.get("tokens_before", 0)),
+                tokens_after=int(latest.get("tokens_after", 0)),
+                noop=bool(latest.get("noop", False)),
+                breaker_tripped=bool(latest.get("breaker_tripped", False)),
             )]
         if kind == "on_custom_event" and event.get("name") == "subagent_event":
             return self._render_subagent(event)
