@@ -88,6 +88,13 @@ class RecursionLimitFrame(_FrameBase):
     step: int
 
 
+class UserFrame(_FrameBase):
+    """历史回放专用帧：用户消息。实时流后端不产此帧（用户消息由前端 echo）。"""
+
+    type: Literal["user"] = "user"
+    text: str
+
+
 class CancelledFrame(_FrameBase):
     type: Literal["cancelled"] = "cancelled"
     reason: str
@@ -118,6 +125,7 @@ Frame = Annotated[
         CancelledFrame,
         DoneFrame,
         ErrorFrame,
+        UserFrame,
     ],
     Field(discriminator="type"),
 ]

@@ -13,11 +13,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from agent_lg.archive.reader import list_sessions
+from agent_lg.archive.reader import list_sessions, load_session
 from agent_lg.runtime.cancellation import CancellationToken
 from agent_lg.web.channel import EventChannel
 from agent_lg.web.deps import WebState, get_web_state
 from agent_lg.web.driver import drive_turn
+from agent_lg.web.history import project_history
 
 router = APIRouter(prefix="/api")
 
@@ -74,5 +75,13 @@ async def session_detail(
     thread_id: str,
     web_state: WebState = Depends(get_web_state),
 ) -> dict[str, object]:
-    # Task 7 补历史投影；本 task 占位。
-    raise HTTPException(status_code=501, detail="history projection: Task 7")
+    # 未知 session → load_session 抛 FileNotFoundError → 404
+    try:
+        transcript = load_session(web_state.archive_dir, thread_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"session {thread_id} not found") from exc
+    frames = project_history(transcript.parts, session_id=thread_id)
+    return {
+        "session_id": thread_id,
+        "frames": [f.model_dump() for f in frames],
+    }

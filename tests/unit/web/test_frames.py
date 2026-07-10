@@ -19,6 +19,7 @@ from agent_lg.web.frames import (
     ThinkingFrame,
     ToolCallFrame,
     ToolResultFrame,
+    UserFrame,
 )
 
 
@@ -94,3 +95,9 @@ def test_all_frames_json_serializable(cls, kwargs) -> None:
     f = cls(session_id="s1", seq=0, **kwargs)
     s = f.model_dump_json()
     assert isinstance(s, str) and len(s) > 0
+
+
+def test_user_frame_roundtrip() -> None:
+    """UserFrame 历史回放帧 JSON round-trip。"""
+    f = UserFrame(session_id="s1", seq=0, text="hi")
+    assert UserFrame.model_validate_json(f.model_dump_json()).text == "hi"
