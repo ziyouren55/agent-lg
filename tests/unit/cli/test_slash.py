@@ -290,12 +290,8 @@ async def test_cmd_resume_user_declines_confirmation(minimal_repl_kwargs, monkey
     repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
     old_tid = repl.thread_id
 
-    # patch PromptSession.prompt_async 返 "n"
-    with patch("agent_lg.cli.slash.PromptSession") as mock_session_cls:
-        mock_session = MagicMock()
-        mock_session.prompt_async = AsyncMock(return_value="n")
-        mock_session_cls.return_value = mock_session
-
+    # patch confirm 返 False → 不切换
+    with patch("agent_lg.cli.slash.confirm", new=AsyncMock(return_value=False)):
         result = await _COMMANDS["resume"](repl, [])
 
     assert result is False  # 不 exit
@@ -311,12 +307,8 @@ async def test_cmd_resume_picker_returns_none(minimal_repl_kwargs, monkeypatch) 
     repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
     old_tid = repl.thread_id
 
-    with patch("agent_lg.cli.slash.PromptSession") as mock_session_cls, \
+    with patch("agent_lg.cli.slash.confirm", new=AsyncMock(return_value=True)), \
          patch("agent_lg.cli.slash.resolve_by_picker", new=AsyncMock(return_value=None)):
-        mock_session = MagicMock()
-        mock_session.prompt_async = AsyncMock(return_value="y")
-        mock_session_cls.return_value = mock_session
-
         result = await _COMMANDS["resume"](repl, [])
 
     assert result is False
@@ -340,15 +332,11 @@ async def test_cmd_resume_switches_thread_and_swaps_locks(minimal_repl_kwargs) -
     old_thread = repl.thread_id
     apply_mock = AsyncMock(return_value=None)
 
-    with patch("agent_lg.cli.slash.PromptSession") as mock_session_cls, \
+    with patch("agent_lg.cli.slash.confirm", new=AsyncMock(return_value=True)), \
          patch("agent_lg.cli.slash.resolve_by_picker",
                new=AsyncMock(return_value=new_loaded)), \
          patch("agent_lg.cli.slash.apply_to_checkpointer",
                new=apply_mock):
-        mock_session = MagicMock()
-        mock_session.prompt_async = AsyncMock(return_value="y")
-        mock_session_cls.return_value = mock_session
-
         result = await _COMMANDS["resume"](repl, [])
 
     assert result is False
@@ -451,7 +439,7 @@ async def test_cmd_resume_apply_invalid_update_error_returns_false_no_state_chan
     new_loaded.lock_stack.callback(lambda: new_lock_closed.append("closed"))
 
     with (
-        patch("agent_lg.cli.slash.PromptSession") as mock_session_cls,
+        patch("agent_lg.cli.slash.confirm", new=AsyncMock(return_value=True)),
         patch(
             "agent_lg.cli.slash.resolve_by_picker",
             new=AsyncMock(return_value=new_loaded),
@@ -461,7 +449,6 @@ async def test_cmd_resume_apply_invalid_update_error_returns_false_no_state_chan
             new=AsyncMock(side_effect=InvalidUpdateError("Ambiguous update")),
         ),
     ):
-        mock_session_cls.return_value.prompt_async = AsyncMock(return_value="y")
         result = await _COMMANDS["resume"](repl, [])
 
     assert result is False, "command should return False, not exit REPL"
@@ -487,13 +474,12 @@ async def test_cmd_resume_resolve_session_lock_error_returns_false_no_state_chan
     original_tid = repl.thread_id
 
     with (
-        patch("agent_lg.cli.slash.PromptSession") as mock_session_cls,
+        patch("agent_lg.cli.slash.confirm", new=AsyncMock(return_value=True)),
         patch(
             "agent_lg.cli.slash.resolve_by_picker",
             new=AsyncMock(side_effect=SessionLockError("already locked")),
         ),
     ):
-        mock_session_cls.return_value.prompt_async = AsyncMock(return_value="y")
         result = await _COMMANDS["resume"](repl, [])
 
     assert result is False, "command should return False, not exit REPL"
@@ -518,10 +504,9 @@ async def test_cmd_resume_excludes_current_session_from_picker(
         return None  # 用户取消
 
     with (
-        patch("agent_lg.cli.slash.PromptSession") as mock_session_cls,
+        patch("agent_lg.cli.slash.confirm", new=AsyncMock(return_value=True)),
         patch("agent_lg.cli.slash.resolve_by_picker", new=_fake_picker),
     ):
-        mock_session_cls.return_value.prompt_async = AsyncMock(return_value="y")
         await _COMMANDS["resume"](repl, [])
 
     assert captured_exclude == [{current_tid}], (

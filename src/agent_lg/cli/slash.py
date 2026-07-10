@@ -372,8 +372,7 @@ async def _cmd_recursion(repl: "Repl", args: list[str]) -> bool:
 # ---------------------------------------------------------------------------
 # /resume + /sessions 命令：复用 cli/resume 模块的公共函数
 # ---------------------------------------------------------------------------
-from prompt_toolkit import PromptSession  # noqa: E402
-
+from agent_lg.cli.prompts import confirm  # noqa: E402
 from agent_lg.cli.resume import (  # noqa: E402
     apply_to_checkpointer,
     format_resume_banner,
@@ -386,8 +385,7 @@ from agent_lg.cli.resume import (  # noqa: E402
 async def _cmd_resume(repl: "Repl", args: list[str]) -> bool:
     """决策 Q6:先二次确认再弹 picker,避免用户误抛当前 session。
 
-    pt.shortcuts.confirm 同步阻塞不能在 async slash 里 await,用
-    PromptSession.prompt_async + 手动 y/n 解析(spec §2.8 Q7)。
+    二次确认用通用 confirm 原语(自带 [y/N] 后缀 + 健壮取消处理)。
 
     锁切换顺序:先 acquire 新(load_for_resume 已在 picker 后同步 acquire)→ 再
     release 旧,防止旧锁释放后新锁 acquire 失败留中间态。
@@ -407,11 +405,8 @@ async def _cmd_resume(repl: "Repl", args: list[str]) -> bool:
         repl.console.print("[yellow]archive not enabled, /resume unavailable[/yellow]")
         return False
 
-    session: PromptSession[str] = PromptSession()
-    answer = await session.prompt_async(
-        "切换到其他 session？当前会话已落盘,可随时切回。继续? [y/N] "
-    )
-    if answer.strip().lower() != "y":
+    # 使用通用 confirm 原语做二次确认，自带 [y/N] 后缀
+    if not await confirm("切换到其他 session？当前会话已落盘,可随时切回。继续?"):
         repl.console.print("[dim]取消[/dim]")
         return False
 
