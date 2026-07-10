@@ -1,5 +1,33 @@
 # 变更记录
 
+## 2026-07-10 —— Web 壳收尾修复:每 turn 从 archive 重建上下文 + 装 subagent
+
+**背景**:Web 壳 Phase 1 手测暴露 `create_app` 装配相对 CLI 缺两块——① 打开已有会话继续对话时 LLM 感知不到之前的上下文;② web 没装 `spawn_subagent` 工具(用户让它开 subagent 只能答"我没这能力")。同根:`create_app` 是"最小能跑"装配,没跟 CLI 对齐。续在 `feat/web-shell-phase1` 分支,3 commits。
+
+**根因(①)**:web 是常驻多会话进程,进程级 `InMemorySaver` 里没有旧 session 的 state(进程重启 / 别的进程写的 archive),`GET /api/sessions/{id}` 只从 archive 读历史**给前端看**,没灌回 checkpointer → `run_turn(thread_id=session_id)` 从空 checkpoint 起跑。CLI 能靠 checkpointer 跨轮累积是因为"一进程一会话"(内存态可信),web 进程模型不同。
+
+**修复(对照 opencode:每 turn 从磁盘重建、无内存记忆层)**:
+
+- **checkpointer 角色重定义**:web 里从"跨 turn 记忆库"降级为"单 turn 草稿"。跨 turn 记忆权威改为 archive(磁盘)。续杯 / 取消补偿仍用 checkpointer,但只在单 turn 内。
+- **`run_turn` 加两个向后兼容可选参数**(`runtime/turn.py`):`history_parts`(web 传 archive 全量历史,拼进 initial state;None 走 `initial_react_state` 原行为)+ `archive_thread_id`(archive 文件名;None 回退 thread_id)。解耦"checkpoint key / archive 文件名"双身份。CLI 两参数都不传 → **逐字等价原行为**(单元测守护)。
+- **archive 只写增量**:web 灌全量历史当 initial state,但 archive 入口只写本轮新 `UserText`(不重写回放历史,否则 archive 二次增长——checkpointer 翻倍的镜像)。
+- **web driver 每 turn 重建**(`web/driver.py`):`load_session`(只读不加锁)+ `sanitize_transcript`(补孤儿 ToolResult,纯函数不落盘)→ `history_parts`;临时 checkpoint id(`{session_id}::t{hex}`,fresh 空 namespace 防 `operator.add` 翻倍)+ 稳定 archive id(session_id)。
+- **装 subagent**(`web/app.py`):`create_app` 补 `assemble_subagent_tool`(与 CLI 同款,层数=1)。事件流 / 嵌套卡片 / archive 落盘复用 Phase 1 已铺(子 graph 独立 InMemorySaver + uuid,与临时 checkpoint id 无碰撞)。
+
+**守护契约测试**(两个漏网 bug 都因缺此类测试才漏):`test_run_turn_history_parts.py`(向后兼容 + archive 只写增量)、`test_context_rebuild.py`(打开旧会话 → run_turn 收到历史 Parts)、`test_subagent_assembled.py`(图工具表含 spawn_subagent)。
+
+**全分支 review(opus)**:READY TO MERGE。端到端链路闭合(reopen → 历史到达 LLM → 输出落 sess1 → 下轮读到)/双 id 一致 + 续杯取消自洽 / 翻倍双侧避免(checkpoint fresh namespace + archive 增量)/ sanitize 幂等无 synthetic 泄漏 / subagent×重建无碰撞——全验证。
+
+**测试**:全套件 **1163 passed / 7 skipped**(+7 本次新测,零回归;CLI run_turn/续杯/取消/resume 全绿证明向后兼容)。
+
+**遗留 backlog**(非阻塞):临时 checkpoint namespace 内存缓慢增长(单用户可忽略,真涨了加清理);driver `history_parts` 冗余初始化(cosmetic)。
+
+**非目标**:③ MCP 接入 web —— 单独后续 spec(async 生命周期在常驻进程是独立设计难题)。
+
+**关联**:spec `mydocs/specs/2026-07-10-web-turn-context-and-subagent-design.md`、plan `mydocs/plans/2026-07-10-web-turn-context-and-subagent-plan.md`(均本地不追踪)
+
+---
+
 ## 2026-07-10 —— Web 壳 Phase 1:vite+vue 单页 + FastAPI SSE(feat/web-shell-phase1 分支)
 
 **分支**:`feat/web-shell-phase1`,基于 `main` HEAD `8c7baeb`,单分支 13 commits(11 feat/test + 2 fix),目标合入 main。
