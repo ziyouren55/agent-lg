@@ -11,9 +11,13 @@
 from __future__ import annotations
 
 import logging
+from uuid import uuid4
 
+from agent_lg.archive.reader import load_session
+from agent_lg.archive.sanitize import sanitize_transcript
 from agent_lg.runtime.cancellation import CancellationToken
 from agent_lg.runtime.turn import run_turn
+from agent_lg.transcript.parts import Part
 from agent_lg.web.deps import WebState
 from agent_lg.web.frames import DoneFrame, ErrorFrame
 from agent_lg.web.sse import SseTranslator
@@ -33,10 +37,24 @@ async def drive_turn(
     translator = SseTranslator(session_id=session_id)
     seq_holder = {"seq": 0}  # driver 补发 done/error 时接续 seq
     try:
+        # 每 turn 从 archive(磁盘唯一权威)重建全量历史。load_session 只读不加锁。
+        history_parts: list[Part] = []
+        try:
+            transcript = load_session(web_state.archive_dir, session_id)
+            full, _appended = sanitize_transcript(transcript.parts)  # 补孤儿 ToolResult,纯函数不落盘
+            history_parts = full
+        except FileNotFoundError:
+            history_parts = []  # 全新 session(archive 还没有),历史为空
+
+        # 每 turn 全新临时 checkpoint namespace(防 operator.add 翻倍);archive 用稳定 session_id
+        checkpoint_tid = f"{session_id}::t{uuid4().hex[:8]}"
+
         async for ev in run_turn(
             web_state.app,
             text,
-            thread_id=session_id,
+            thread_id=checkpoint_tid,
+            archive_thread_id=session_id,
+            history_parts=history_parts,
             token=token,
         ):
             for frame in translator.translate(ev):
