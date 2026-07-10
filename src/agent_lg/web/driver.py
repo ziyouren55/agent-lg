@@ -42,6 +42,10 @@ async def drive_turn(
             for frame in translator.translate(ev):
                 seq_holder["seq"] = frame.seq + 1
                 await channel.publish(frame)
+        # driver 在 done 前调 flush_answer()，兑现 SseTranslator 契约
+        for frame in translator.flush_answer():
+            seq_holder["seq"] = frame.seq + 1
+            await channel.publish(frame)
         await channel.publish(DoneFrame(session_id=session_id, seq=seq_holder["seq"]))
     except Exception as exc:  # noqa: BLE001
         # driver 层异常（channel/序列化等）→ error 帧，不静默死。kernel 内异常

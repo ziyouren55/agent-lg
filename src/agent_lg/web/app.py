@@ -25,9 +25,10 @@ def create_app(*, settings: Settings | None = None, mount_static: bool = True) -
     settings = settings or get_settings()
     llm = create_chat_model()
 
-    # assemble_tools 是 async 函数，需在事件循环中调用
+    # assemble_tools 是 async；create_app 是同步工厂，用 asyncio.run 起临时 loop
+    # 装配工具（工厂在 uvicorn/TestClient 的 loop 之外被同步调用）
     # 一版 web 用内置工具（不接 MCP，YAGNI；接 MCP 是 Future Work）
-    tools, _registry = asyncio.get_event_loop().run_until_complete(
+    tools, _registry = asyncio.run(
         assemble_tools(settings=settings, mcp_manager=None)
     )
 

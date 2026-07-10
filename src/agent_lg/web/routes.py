@@ -56,7 +56,7 @@ async def chat_stream(
 
 
 @router.get("/sessions")
-async def sessions(web_state: WebState = Depends(get_web_state)) -> list[dict]:
+async def sessions(web_state: WebState = Depends(get_web_state)) -> list[dict[str, object]]:
     entries = list_sessions(web_state.archive_dir)
     return [
         {
@@ -73,6 +73,6 @@ async def sessions(web_state: WebState = Depends(get_web_state)) -> list[dict]:
 async def session_detail(
     thread_id: str,
     web_state: WebState = Depends(get_web_state),
-) -> dict:
+) -> dict[str, object]:
     # Task 7 补历史投影；本 task 占位。
     raise HTTPException(status_code=501, detail="history projection: Task 7")
