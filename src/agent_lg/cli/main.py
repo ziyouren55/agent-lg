@@ -100,11 +100,30 @@ def build_parser() -> argparse.ArgumentParser:
         action="version",
         version=f"agent-lg {_version()}",
     )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="[web 模式] 监听地址（默认 127.0.0.1，仅本机）。",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="[web 模式] 监听端口（默认 8000）。",
+    )
+    parser.add_argument(
+        "--no-static",
+        action="store_true",
+        help="[web 模式] 不挂 frontend/dist（纯 API，配合 vite dev）。",
+    )
     return parser
 
 
-def decide_mode(args: argparse.Namespace) -> Literal["oneshot", "repl", "list_sessions"]:
+def decide_mode(
+    args: argparse.Namespace,
+) -> Literal["oneshot", "repl", "list_sessions", "web"]:
     """路由:
+    - prompt == "web" → web(起 FastAPI + uvicorn)
     - --sessions → list_sessions(打表 exit,不进 REPL/oneshot)
     - prompt 为 None → repl(可能带 --resume / -c)
     - 否则 → oneshot(prompt 不为 None,resume flag 忽略)
@@ -112,6 +131,8 @@ def decide_mode(args: argparse.Namespace) -> Literal["oneshot", "repl", "list_se
     注意:oneshot 模式**不支持 resume**(决策 #12 脚本化契约:oneshot 每次全新)。
     若同时给了 prompt 和 --resume,以 prompt 为准走 oneshot,--resume 静默忽略。
     """
+    if args.prompt == "web":
+        return "web"
     if args.sessions:
         return "list_sessions"
     return "repl" if args.prompt is None else "oneshot"
@@ -154,6 +175,14 @@ def main() -> None:
             file=sys.stderr,
         )
     mode = decide_mode(args)
+    if mode == "web":
+        import uvicorn
+
+        from agent_lg.web.app import create_app
+
+        web_app = create_app(mount_static=not args.no_static)
+        uvicorn.run(web_app, host=args.host, port=args.port)
+        return
     if mode == "list_sessions":
         from agent_lg.archive.paths import resolve_archive_dir
         from agent_lg.cli.resume import list_sessions_command

@@ -45,5 +45,25 @@ def create_app(*, settings: Settings | None = None, mount_static: bool = True) -
         settings=settings,
     )
     app.include_router(router)
-    # mount_static: Task 8 补 StaticFiles(frontend/dist)。
+    # mount_static=True 时若 frontend/dist 存在，挂静态文件 + SPA fallback（Task 8）
+    if mount_static:
+        from pathlib import Path
+
+        from fastapi.responses import FileResponse
+        from fastapi.staticfiles import StaticFiles
+
+        # 路径层级：app.py → parents[0]=web, [1]=agent_lg, [2]=src, [3]=仓库根
+        dist = Path(__file__).resolve().parents[3] / "frontend" / "dist"
+        if dist.is_dir():
+            app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+
+            @app.get("/{full_path:path}")
+            async def spa_fallback(full_path: str) -> FileResponse:  # noqa: ARG001
+                # SPA 路由 fallback：非 /api 路径一律返 index.html（spec §8 风险 5）
+                # /api/* 已被 router 先注册，FastAPI 按注册顺序匹配，此处不会截 /api
+                if full_path.startswith("api"):
+                    from fastapi import HTTPException
+                    raise HTTPException(status_code=404)
+                return FileResponse(dist / "index.html")
+
     return app
