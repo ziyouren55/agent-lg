@@ -8,6 +8,18 @@ export interface ToolCallCard {
   name: string
   summary: string
   result?: { content: string; status: string }
+  /** Populated for spawn_subagent tool calls; contains nested subagent phase frames */
+  steps?: SubagentStep[]
+}
+
+export interface SubagentStep {
+  phase: string
+  agent_name: string
+  task_id: string
+  steps: number | null
+  tool_calls: number | null
+  duration: number | null
+  tool_name: string | null
 }
 
 export interface Message {
@@ -52,6 +64,22 @@ export const useChatStore = defineStore('chat', () => {
     for (const frame of (data.frames as Frame[])) {
       applyFrame(frame)
     }
+  }
+
+  /**
+   * Find the ToolCallCard with the given tool_call_id across all messages.
+   * Used to locate the spawn_subagent container card for subagent frame nesting.
+   */
+  function findSubagentCard(toolCallId: string): ToolCallCard | undefined {
+    for (const msg of messages.value) {
+      if (msg.toolCalls) {
+        const card = msg.toolCalls.find(
+          (c) => c.tool_call_id === toolCallId && c.name === 'spawn_subagent',
+        )
+        if (card) return card
+      }
+    }
+    return undefined
   }
 
   function applyFrame(frame: Frame): void {
@@ -99,24 +127,25 @@ export const useChatStore = defineStore('chat', () => {
       }
       case 'tool_call': {
         // Attach tool call card to current assistant message, or create one
+        const card: ToolCallCard = {
+          tool_call_id: frame.tool_call_id,
+          name: frame.name,
+          summary: frame.summary,
+        }
+        // spawn_subagent gets a steps array for child nesting
+        if (frame.name === 'spawn_subagent') {
+          card.steps = []
+        }
         const last = messages.value[messages.value.length - 1]
         if (last && last.role === 'assistant') {
           if (!last.toolCalls) last.toolCalls = []
-          last.toolCalls.push({
-            tool_call_id: frame.tool_call_id,
-            name: frame.name,
-            summary: frame.summary,
-          })
+          last.toolCalls.push(card)
         } else {
           messages.value.push({
             id: `asst-${frame.seq}`,
             role: 'assistant',
             markdown: '',
-            toolCalls: [{
-              tool_call_id: frame.tool_call_id,
-              name: frame.name,
-              summary: frame.summary,
-            }],
+            toolCalls: [card],
           })
         }
         break
@@ -125,11 +154,29 @@ export const useChatStore = defineStore('chat', () => {
         // Find the tool call card by tool_call_id and attach result
         for (const msg of messages.value) {
           if (msg.toolCalls) {
-            const card = msg.toolCalls.find(c => c.tool_call_id === frame.tool_call_id)
+            const card = msg.toolCalls.find((c) => c.tool_call_id === frame.tool_call_id)
             if (card) {
               card.result = { content: frame.content, status: frame.status }
               break
             }
+          }
+        }
+        break
+      }
+      case 'subagent': {
+        // Nest under parent spawn_subagent card if parent_tool_call_id is set
+        if (frame.parent_tool_call_id) {
+          const parentCard = findSubagentCard(frame.parent_tool_call_id)
+          if (parentCard && parentCard.steps !== undefined) {
+            parentCard.steps.push({
+              phase: frame.phase,
+              agent_name: frame.agent_name,
+              task_id: frame.task_id,
+              steps: frame.steps,
+              tool_calls: frame.tool_calls,
+              duration: frame.duration,
+              tool_name: frame.tool_name,
+            })
           }
         }
         break
@@ -150,7 +197,7 @@ export const useChatStore = defineStore('chat', () => {
         })
         break
       }
-      // Other frame types (thinking, compact, subagent, etc.) are ignored in Phase 1
+      // Other frame types (thinking, compact, extension_granted, recursion_limit, cancelled) ignored in Phase 1
       default:
         break
     }
@@ -201,5 +248,7 @@ export const useChatStore = defineStore('chat', () => {
     loadSession,
     send,
     clearSession,
+    applyFrame,
+    findSubagentCard,
   }
 })

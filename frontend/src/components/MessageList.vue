@@ -13,29 +13,19 @@
         <div class="bubble user-bubble">{{ msg.text }}</div>
       </template>
 
-      <!-- Assistant message: tool calls + markdown -->
+      <!-- Assistant message: tool call cards (inline in order) + markdown -->
       <template v-else>
-        <!-- Tool call cards -->
-        <div
+        <!-- Tool call cards (includes spawn_subagent with nested subagent steps) -->
+        <ToolCallCard
           v-for="card in (msg.toolCalls ?? [])"
           :key="card.tool_call_id"
-          class="tool-card"
-        >
-          <div class="tool-card-header">
-            <span class="tool-icon">⚙</span>
-            <span class="tool-name">{{ card.name }}</span>
-            <span
-              v-if="card.result"
-              :class="['tool-status', card.result.status === 'ok' ? 'status-ok' : 'status-error']"
-            >{{ card.result.status }}</span>
-          </div>
-          <div class="tool-summary">{{ card.summary }}</div>
-          <div v-if="card.result" class="tool-result">
-            <pre>{{ card.result.content.slice(0, 400) }}{{ card.result.content.length > 400 ? '…' : '' }}</pre>
-          </div>
-        </div>
+          :name="card.name"
+          :summary="card.summary"
+          :result="card.result"
+          :steps="card.steps"
+        />
 
-        <!-- Markdown answer -->
+        <!-- Markdown answer (may be empty string for pure tool-call messages) -->
         <div
           v-if="msg.markdown"
           class="bubble assistant-bubble markdown-body"
@@ -50,6 +40,7 @@
 import { ref, watch, nextTick } from 'vue'
 import MarkdownIt from 'markdown-it'
 import { useChatStore } from '../stores/chat'
+import ToolCallCard from './ToolCallCard.vue'
 
 const store = useChatStore()
 const listEl = ref<HTMLElement | null>(null)
@@ -121,68 +112,6 @@ watch(
   background: #313244;
   color: #cdd6f4;
   border-bottom-left-radius: 4px;
-}
-
-.tool-card {
-  background: #1e1e2e;
-  border: 1px solid #45475a;
-  border-radius: 8px;
-  padding: 8px 12px;
-  margin-bottom: 6px;
-  max-width: 75%;
-  font-size: 0.82rem;
-}
-
-.tool-card-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 4px;
-}
-
-.tool-icon {
-  color: #f38ba8;
-}
-
-.tool-name {
-  font-weight: 600;
-  color: #cba6f7;
-}
-
-.tool-status {
-  margin-left: auto;
-  font-size: 0.75rem;
-  padding: 1px 6px;
-  border-radius: 10px;
-}
-
-.status-ok {
-  background: #a6e3a1;
-  color: #1e1e2e;
-}
-
-.status-error {
-  background: #f38ba8;
-  color: #1e1e2e;
-}
-
-.tool-summary {
-  color: #a6adc8;
-  font-size: 0.8rem;
-}
-
-.tool-result {
-  margin-top: 6px;
-  border-top: 1px solid #45475a;
-  padding-top: 6px;
-}
-
-.tool-result pre {
-  margin: 0;
-  white-space: pre-wrap;
-  word-break: break-all;
-  color: #bac2de;
-  font-size: 0.78rem;
 }
 
 /* Markdown body reset for assistant bubble */
