@@ -29,8 +29,7 @@ onMounted(() => {
 })
 
 function newSession(): void {
-  store.currentSessionId = null
-  store.messages = []
+  store.clearSession()
 }
 
 function formatDate(iso: string): string {

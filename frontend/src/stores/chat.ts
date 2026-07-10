@@ -187,6 +187,11 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  function clearSession(): void {
+    currentSessionId.value = null
+    messages.value = []
+  }
+
   return {
     messages,
     sessions,
@@ -195,5 +200,6 @@ export const useChatStore = defineStore('chat', () => {
     loadSessions,
     loadSession,
     send,
+    clearSession,
   }
 })
