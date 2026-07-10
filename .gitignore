@@ -39,3 +39,7 @@ test_dir
 .pytest-mcp-e2e/
 
 .playwright*
+
+# Frontend build artifacts
+frontend/node_modules/
+frontend/dist/
