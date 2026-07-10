@@ -1,5 +1,28 @@
 # 变更记录
 
+## 2026-07-10 —— CLI 通用 UX 原语(confirm + pick)
+
+**重构**:抽 `cli/prompts.py`(通用 `confirm` y/N + 泛型 `pick` ↑↓ 选单,零 domain)
++ `cli/format.py`(`relative_time` 纯时间工具)。`session_picker.pick_session` 缩成
+薄封装(注入 session 专属 `_format_session_row`)。纯重构,零行为变化。
+
+**动机**:`/resume` 就地 `[y/N]` 确认 + session picker 都是就地实现,未来危险操作
+确认(如 `/session delete`、`write_file` 覆盖确认)+ 其他选择场景要复用。
+
+**设计**:
+- `confirm(prompt, *, default=False) -> bool`:取消(Esc/Ctrl+C/Ctrl+D)均回 default,危险操作传 default=False 永远安全;底座 PromptSession 文本行
+- `pick(items, *, render_row, header, footer) -> T | None`:返选中 item 本身(泛型),render_row 回调是唯一 domain 注入点
+- tty 独占约束写进模块 docstring:confirm/pick 独占 tty raw mode,只能 slash dispatch 时调
+- 纯 CLI/pt 组件,不做前端无关抽象(YAGNI)
+
+**契约保持**:`pick_session` 签名+返回(thread_id)不变 → `resolve_by_picker` / `exclude_thread_ids` 过滤一行不改(过滤在 resolve 层)。`confirm` 比原 `/resume` 就地实现更健壮(catch KeyboardInterrupt/EOFError)。
+
+**涉及**:新增 `cli/{prompts,format}.py` + `test_{prompts,format}.py`;改 `cli/{session_picker,slash,resume}.py` + 对应测试。5 commits(feat×3 + refactor×2)。全仓 1103 passed。
+
+**关联 spec**:`mydocs/specs/2026-07-10-cli-prompts-ux-design.md`(本地不追踪)
+
+---
+
 ## 2026-07-09 —— Phase 2B.1 完工:REPL Resume(feat/repl-resume 分支)
 
 **分支**:`feat/repl-resume`,基于 `main` HEAD `182d44c`,单分支 12 commits(10 feat/test + 2 fix),目标合入 main。
