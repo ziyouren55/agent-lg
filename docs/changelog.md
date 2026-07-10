@@ -1,5 +1,42 @@
 # 变更记录
 
+## 2026-07-10 —— Web 壳 Phase 1:vite+vue 单页 + FastAPI SSE(feat/web-shell-phase1 分支)
+
+**分支**:`feat/web-shell-phase1`,基于 `main` HEAD `8c7baeb`,单分支 13 commits(11 feat/test + 2 fix),目标合入 main。
+
+**能力**:给现有前端无关的 kernel(`run_agent_stream` astream_events 流)加**第二个消费者**——一个浏览器打开即用的类 gpt 对话视图。新增 CLI 入口 `agent-lg web [--host H] [--port P] [--no-static]` 起单进程 FastAPI + uvicorn。发消息逐字看回复(打字机)、看 tool_call/result 卡片、看 subagent 嵌套卡片、侧边栏切历史会话。**web 与 CLI 共享同一份 archive 会话**(web 跑的会话 CLI `--sessions` 能看、`--resume` 能续;反之亦然)。一版连接驱动(断连即取消),二版后台续跑另开 plan。
+
+**核心决策**(spec Q1-Q11):后端吐**语义帧**(不透传原始 astream_events,翻译逻辑留 Python 侧,`sse.py` 是 `PanelRenderer` 姊妹实现);vite+vue 单页(用户熟);单进程内嵌(dev proxy / prod StaticFiles);driver 复用 `run_turn`(自带 archive 落盘 + 补偿,兑现 web↔CLI 共享);`answer_delta` 逐 token(消费 `on_chat_model_stream`);帧协议 + channel 接口按二版拆分形态设计(二版零返工)。
+
+**唯一动核心**:subagent 补 `tool_call_id`(`InjectedToolCallId` 注入)——建立父子语义边界(web 嵌套 / CLI debug / 未来 archive 轨迹),非 web 专用补丁。
+
+**施工**(Subagent-Driven,10 task + 全分支 review):
+
+- **Task 1 —— `web/frames.py`**:语义帧协议全集(13 帧类 + `Frame` 判别联合),公共头 `type`/`session_id`/`seq`。帧必 JSON 可序列化,绝不含 LangChain 对象
+- **Task 2 —— `web/sse.py`**:`SseTranslator` 把 astream_events dict 翻译成帧(镜像 `render.py::_dispatch`),消费 `on_chat_model_stream` 产 `answer_delta`;`_extract_text`/`_format_tool_call_summary` 语义重写非照抄 render.py(review-gate 判定不抽公共模块)
+- **Task 3 —— `web/channel.py`**:`EventChannel` 每会话单订阅 `asyncio.Queue`(生产者 driver / 消费者 SSE 端点),二版原地扩多订阅接口不变
+- **Task 4 —— subagent 补 `tool_call_id`**(`tools/spawn_subagent.py` + `agents/executor.py`):`InjectedToolCallId` 注入 + 透传,写 child config.metadata + 三 phase subagent_event data。连带修 `wrap.py`:`InjectedToolCallId` 工具须用 ToolCall dict 调 `ainvoke`(普通工具零影响——缺 `tool_call_id` kwarg 走原路径)
+- **Task 5 —— `web/sse.py` subagent 帧**:方式 D 两通路去重(通路 B metadata 标记丢弃)+ inner 字段提取(只抽 `on_tool_start` 的 tool_name,绝不塞原始 dict)+ `parent_tool_call_id`
+- **Task 6 —— `web/{deps,driver,routes,app}.py`**:`POST /api/chat/stream`(SSE 合并端点)+ `GET /api/sessions`;driver 跑 `run_turn` 翻译推 channel;断连 → token.cancel + 清理 channel。新增 fastapi + uvicorn 依赖
+- **Task 7 —— `web/history.py` + `GET /api/sessions/{id}`**:archive Part 序列 → 历史帧投影(§3.4 决策 A,历史实时共用前端渲染);补 `UserFrame`(历史 user 消息投影)
+- **Task 8 —— `agent-lg web` CLI 子命令**:argparse + decide_mode 加 web 分支 + uvicorn.run;prod `StaticFiles` 挂 `frontend/dist` + SPA fallback(`/api` 双层防护不被 catch-all 截)
+- **Task 9 —— `frontend/` vite+vue 工程**:App + `useChat`(SSE 消费 + answer_delta 累加打字机)+ pinia store + 侧边栏 + MessageList;`frames.ts` 对齐 `frames.py` 13 帧;vitest smoke
+- **Task 10 —— 前端 subagent 嵌套卡片**:`SubagentCard`(子步骤按 `parent_tool_call_id` 嵌到父 spawn_subagent 卡片下)+ `ToolCallCard`(可折叠 + status 色);6 vitest 嵌套测;prod build 验证
+
+**两处 fix(review 抓出)**:① Task 6 `create_app` 用 `asyncio.run` 替 deprecated `get_event_loop().run_until_complete` + sessions 返回类型收窄 + driver flush_answer 契约;② 全分支 review 后 compact 帧读 `output.compact_events[-1]` 对齐 render.py(原读错层级,生产会带 0;含修假绿测试)。
+
+**全分支 review(opus)**:READY TO MERGE,无 merge-blocker。验证帧协议端到端一致 / run_turn archive 落盘 / UserFrame 无双渲染 / subagent tool_call_id 全链路 + wrap.py 普通工具零影响 / 断连清理无泄漏。
+
+**测试**:全 Python 套件 **1156 passed / 7 skipped**(比开工 +53 web/subagent 测试,零回归);前端 vitest 7 passed;prod build 成功。
+
+**遗留 backlog**(非阻塞):`_saw_delta`/`flush_answer` YAGNI 残留(answer_end 自带完整 markdown 兜底);抽公共 presentation 模块(render.py/sse.py/history.py 三处 _summary 类似,spec §9 review-gate);useChat 跨 chunk 边界测;`wrap.py` `tool_call_id` 撞名(现无);SPA guard `startswith("api")` 可收紧。
+
+**非目标(二版/独立 plan)**:后台续跑(切走不中断)/ abort 端点 / 多订阅广播 / 接 MCP 到 web / 多模态 / 认证多租户。
+
+**关联**:spec `mydocs/specs/2026-07-10-web-shell-design.md`(本地不追踪)、plan `mydocs/plans/2026-07-10-web-shell-phase1-plan.md`(本地不追踪)、手测清单 `mydocs/manual-tests/web-shell.md`(本地不追踪)
+
+---
+
 ## 2026-07-10 —— CLI 通用 UX 原语(confirm + pick)
 
 **重构**:抽 `cli/prompts.py`(通用 `confirm` y/N + 泛型 `pick` ↑↓ 选单,零 domain)

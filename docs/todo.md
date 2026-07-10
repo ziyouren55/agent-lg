@@ -2,6 +2,25 @@
 
 > 进行中的任务。完成的条目移到 `changelog.md`。
 
+## 上一 phase —— Web 壳 Phase 1 完成:vite+vue + FastAPI SSE(已归档 changelog / roadmap)
+
+Spec:`mydocs/specs/2026-07-10-web-shell-design.md`(本地不追踪,Q1-Q11)
+Plan:`mydocs/plans/2026-07-10-web-shell-phase1-plan.md`(本地不追踪,10 tasks)
+分支 `feat/web-shell-phase1`,基于 `main` HEAD `8c7baeb`,13 commits(11 feat/test + 2 fix)。目标合入 main。
+
+**已完成(changelog 2026-07-10)**:`agent-lg web` 单进程 FastAPI + uvicorn 类 gpt 网页对话视图。后端 `src/agent_lg/web/`(frames/sse/channel/driver/routes/app/deps/history)把 astream_events 翻译成语义帧走 SSE,前端 `frontend/` vite+vue 单页消费。逐 token 打字机 + tool_call/result 卡片 + subagent 嵌套卡片 + 侧边栏历史。web↔CLI 共享 archive 会话(driver 复用 run_turn)。唯一动核心:subagent 补 tool_call_id。全套件 1156 passed / 7 skipped,前端 vitest 7 passed,prod build OK,opus 全分支 review READY TO MERGE。
+
+**遗留 backlog**(2026-07-10 web 壳,均非阻塞):
+
+- **compact 帧 Phase 2 渲染**:一版前端忽略 compact 帧(sse.py 已修读对 `output.compact_events[-1]`);Phase 2 做 compact 面板渲染时前端补 switch 分支
+- **`_saw_delta` / `flush_answer` YAGNI 残留**(`web/sse.py`):`_saw_delta` 写但未读、`flush_answer` 恒返 `[]`。answer_end 自带完整 markdown 已覆盖"无 delta 兜底",可删或留作 Phase 2 hook
+- **抽公共 presentation 模块**(spec §9 review-gate):`render.py` / `sse.py` / `history.py` 三处 tool_call 单行摘要 + `_extract_text` 语义相似(非照抄)。仍小仍稳,抽是可选清理非正确性问题——真出现第四处或漂移再抽
+- **`useChat.test.ts` 补跨 chunk 边界测**:实现用标准 `lines.pop()` 缓冲 idiom 正确处理 `data:` 行被 chunk 拆开,但无测试守护——nice-to-have
+- **`wrap.py` `tool_call_id` 撞名**(`tools/wrap.py:44`):若未来某工具有叫 `tool_call_id` 的业务参数会被 `pop` 劫持;现无此工具,潜在边角,现有注释已说明
+- **SPA fallback guard 收紧**(`web/app.py`):`startswith("api")` 可收紧为 `startswith("api/")` 防未来 `/apitest` 类非 API 路由被误 404;现无此路由,router 先注册已实际命中,trivial
+
+**Web 壳 Phase 2**(未做,独立 spec→plan):后台续跑(切走不中断)——见 roadmap Phase 5 段。触发:用户真需要"切走 tab 任务继续跑"再启。
+
 ## 上一 phase —— MCP 集成（Plan A + B + C 已完，准备合 main）
 
 Spec：`mydocs/specs/2026-07-06-mcp-integration-design.md`（31 条决策收口）

@@ -117,8 +117,27 @@ REPL 支持跨进程会话恢复——重开进程时从 archive JSONL 加载上
 
 详细方案与触发条件见 `todo.md` Backlog。核心思路：core（不动）→ runtime
 （前端无关）→ frontends/{cli,tui,web} 三种壳共存。CLI / TUI 共享
-`agent-lg run --ui {rich,textual}` 入口；Web 走独立 `agent-lg serve`
-subcommand（进程模型不一样）。
+`agent-lg run --ui {rich,textual}` 入口；Web 走独立 subcommand（进程模型不一样）。
+
+### Web 壳 Phase 1（已完成，2026-07-10）
+
+Web 赛道先行落地。`agent-lg web` 起单进程 FastAPI + uvicorn，浏览器打开即用的
+类 gpt 对话视图。做法是把现有前端无关 kernel(`run_agent_stream`)当第二个消费者：
+后端 `src/agent_lg/web/`(frames → sse → channel → driver → routes → app)把
+astream_events 翻译成语义帧走 SSE，前端 `frontend/`(vite+vue+pinia)极薄 switch
+消费。逐 token 打字机、tool_call/result 卡片、subagent 嵌套卡片、侧边栏历史。
+**web 与 CLI 共享同一份 archive 会话**(driver 复用 `run_turn` 落盘)。一版连接
+驱动(断连即取消)。详见 changelog 2026-07-10 段。
+
+- 唯一动核心:subagent 补 `tool_call_id`(`InjectedToolCallId`)建立父子语义边界
+- 帧协议 + channel 接口按二版拆分形态设计,二版零返工
+- 关联:spec `mydocs/specs/2026-07-10-web-shell-design.md`、plan `.../2026-07-10-web-shell-phase1-plan.md`(均本地不追踪)
+
+**Web 壳 Phase 2（未做，独立 plan）**:后台续跑(切走不中断)——channel 扩多订阅
+broadcaster + `from_seq` 回放、runtime 长成 `SessionRuntime`(active/channels/tokens
+三表)、routes 拆 `POST /api/chat`(fire-and-forget 202) + `GET /api/chat/stream`
+(订阅+回放) + `POST /api/sessions/{id}/abort`、cancel 语义反转(断连不停只 abort 停)。
+关键:不改帧协议、不改前端渲染、不改 sse.py 翻译(Q6'=C 的兑现)。
 
 ## 待决设计问题
 
