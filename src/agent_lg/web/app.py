@@ -13,6 +13,7 @@ from agent_lg.config.settings import Settings, get_settings
 from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
 from agent_lg.runtime.checkpoint import make_repl_serde
+from agent_lg.cli.subagent_assembly import assemble_subagent_tool
 from agent_lg.tools.assembly import assemble_tools
 from agent_lg.web.deps import WebState
 from agent_lg.web.routes import router
@@ -31,10 +32,15 @@ def create_app(*, settings: Settings | None = None, mount_static: bool = True) -
     tools, _registry = asyncio.run(
         assemble_tools(settings=settings, mcp_manager=None)
     )
+    # 装配 spawn_subagent(与 CLI repl.py 同款契约):main_tools 不含 spawn_subagent,
+    # assemble_subagent_tool 追加它。默认子 tools 不含 spawn_subagent → 递归层数=1。
+    tools_for_main_agent = assemble_subagent_tool(
+        settings, tools, llm, timeout=settings.subagent_timeout_default_sec
+    )
 
     graph = build_react_graph(
         llm=llm,
-        tools=tools,
+        tools=tools_for_main_agent,
         checkpointer=InMemorySaver(serde=make_repl_serde()),
     )
 
