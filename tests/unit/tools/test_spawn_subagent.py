@@ -154,8 +154,15 @@ async def test_tool_invocation_calls_run_subagent(
         settings=settings,
         llm=fake_llm,
     )
-    result = await tool_obj.ainvoke({"agent_name": "researcher", "prompt": "task X"})
+    result = await tool_obj.ainvoke({
+        "name": "spawn_subagent",
+        "args": {"agent_name": "researcher", "prompt": "task X"},
+        "type": "tool_call",
+        "id": "tc-test",
+    })
 
     assert captured["agent_name"] == "researcher"
     assert captured["prompt"] == "task X"
-    assert "fake" in result
+    # ToolCall 格式调用时 ainvoke 返回 ToolMessage；取 content 断言
+    content = result.content if hasattr(result, "content") else str(result)
+    assert "fake" in content

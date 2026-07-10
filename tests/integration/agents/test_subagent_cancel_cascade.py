@@ -146,6 +146,7 @@ async def test_root_token_cancel_broadcasts_to_subagent_slow_tool() -> None:
         run_subagent(
             agent_name="slow_agent",
             prompt="任务",
+            tool_call_id="test-tc",
             subagent_registry=registry,
             main_tools=[_slow_tool],
             settings=settings,

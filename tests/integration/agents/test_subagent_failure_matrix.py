@@ -240,6 +240,7 @@ async def test_run_subagent_internal_timeout_returns_xml_status_error(
     result = await run_subagent(
         agent_name="agent",
         prompt="任务",
+        tool_call_id="test-tc",
         subagent_registry=registry,
         main_tools=main_tools_before,
         settings=settings,

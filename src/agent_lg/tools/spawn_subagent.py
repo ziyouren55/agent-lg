@@ -11,8 +11,10 @@ description 里动态罗列已注册的 subagent name + description 段 —— L
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from langchain_core.language_models import BaseChatModel
-from langchain_core.tools import BaseTool, tool
+from langchain_core.tools import BaseTool, InjectedToolCallId, tool
 
 from agent_lg.agents.executor import run_subagent
 from agent_lg.agents.registry import SubAgentRegistry
@@ -60,15 +62,22 @@ def make_spawn_subagent_tool(
     )
 
     @tool("spawn_subagent", description=tool_description)
-    async def spawn_subagent(agent_name: str, prompt: str) -> str:
+    async def spawn_subagent(
+        agent_name: str,
+        prompt: str,
+        tool_call_id: Annotated[str, InjectedToolCallId],
+    ) -> str:
         """
         Args:
             agent_name: 见 tool description。
             prompt: 给 subagent 的任务描述。写得越具体越好。
         """
+        # tool_call_id 由 ToolNode 运行时自动注入（InjectedToolCallId），
+        # LLM 看不到此参数。透传给 executor 建立父子语义边界（Q11-B'）。
         return await run_subagent(
             agent_name=agent_name,
             prompt=prompt,
+            tool_call_id=tool_call_id,
             subagent_registry=subagent_registry,
             main_tools=main_tools,
             settings=settings,

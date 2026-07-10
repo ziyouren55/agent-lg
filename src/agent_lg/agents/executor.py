@@ -86,6 +86,7 @@ async def run_subagent(
     *,
     agent_name: str,
     prompt: str,
+    tool_call_id: str,
     subagent_registry: SubAgentRegistry,
     main_tools: list[BaseTool],
     settings: Settings,
@@ -96,6 +97,9 @@ async def run_subagent(
     参数:
         agent_name: 由主 LLM 从 spawn_subagent tool schema 里挑选。
         prompt: 主 LLM 给子的 task 描述。
+        tool_call_id: 主 LLM 调 spawn_subagent 时的 tool_call id（ToolNode 经
+            InjectedToolCallId 注入）。写进 child metadata + subagent_event data，
+            建立父子语义边界（Q11-B'：web 嵌套 / CLI debug / archive 轨迹）。
         subagent_registry: 装配阶段构造的 registry(CLI 层持有)。
         main_tools: **装配前** 的主 tools 列表(不含 spawn_subagent 本身)。
             executor 按 spec.allowed_tools 过滤,子 subagent 拿到的是过滤后子集。
@@ -158,6 +162,7 @@ async def run_subagent(
             "agent_lg_subagent": True,
             "agent_lg_subagent_task_id": task_id,
             "agent_lg_subagent_agent_name": agent_name,
+            "agent_lg_subagent_parent_tool_call_id": tool_call_id,
         },
     }
     child_recursion_cfg = RuntimeRecursionConfig.from_settings(settings)
@@ -171,6 +176,7 @@ async def run_subagent(
             "task_id": task_id,
             "agent_name": agent_name,
             "phase": "start",
+            "parent_tool_call_id": tool_call_id,
             "prompt": prompt,
         },
     )
@@ -216,6 +222,7 @@ async def run_subagent(
                     "task_id": task_id,
                     "agent_name": agent_name,
                     "phase": "inner",
+                    "parent_tool_call_id": tool_call_id,
                     "inner": ev,
                 },
             )
@@ -254,6 +261,7 @@ async def run_subagent(
             "task_id": task_id,
             "agent_name": agent_name,
             "phase": "end",
+            "parent_tool_call_id": tool_call_id,
             "status": status,
             "steps": llm_step_count,
             "tool_calls": tool_call_count,

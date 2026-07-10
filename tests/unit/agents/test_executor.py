@@ -183,6 +183,7 @@ async def test_run_subagent_unknown_agent_name_raises_valueerror() -> None:
         await run_subagent(
             agent_name="nonexistent",
             prompt="任务",
+            tool_call_id="test-tc",
             subagent_registry=registry,
             main_tools=tools,
             settings=settings,
@@ -206,6 +207,7 @@ async def test_run_subagent_no_tools_left_after_filter_raises() -> None:
         await run_subagent(
             agent_name="bad_agent",
             prompt="任务",
+            tool_call_id="test-tc",
             subagent_registry=registry,
             main_tools=tools,
             settings=settings,
@@ -232,6 +234,7 @@ async def test_run_subagent_completed_returns_xml() -> None:
     result = await run_subagent(
         agent_name="researcher",
         prompt="研究 X",
+        tool_call_id="test-tc",
         subagent_registry=registry,
         main_tools=tools,
         settings=settings,
@@ -259,6 +262,7 @@ async def test_run_subagent_exception_returns_error_xml() -> None:
     result = await run_subagent(
         agent_name="researcher",
         prompt="研究 X",
+        tool_call_id="test-tc",
         subagent_registry=registry,
         main_tools=tools,
         settings=settings,
@@ -280,6 +284,7 @@ async def test_run_subagent_transcript_isolation() -> None:
     result = await run_subagent(
         agent_name="researcher",
         prompt="任务",
+        tool_call_id="test-tc",
         subagent_registry=registry,
         main_tools=tools,
         settings=settings,
@@ -312,6 +317,7 @@ async def test_run_subagent_recursion_exhausted_returns_error_xml(
     result = await run_subagent(
         agent_name="researcher",
         prompt="任务",
+        tool_call_id="test-tc",
         subagent_registry=registry,
         main_tools=tools,
         settings=settings,
@@ -342,6 +348,7 @@ async def test_run_subagent_timeout_returns_error_xml(
     result = await run_subagent(
         agent_name="researcher",
         prompt="任务",
+        tool_call_id="test-tc",
         subagent_registry=registry,
         main_tools=tools,
         settings=settings,
@@ -373,6 +380,7 @@ async def test_run_subagent_cancelled_error_passes_through(
         await run_subagent(
             agent_name="researcher",
             prompt="任务",
+            tool_call_id="test-tc",
             subagent_registry=registry,
             main_tools=tools,
             settings=settings,

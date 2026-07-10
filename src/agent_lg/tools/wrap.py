@@ -38,9 +38,22 @@ def wrap_tool(t: BaseTool, *, timeout: float) -> BaseTool:
 
     async def _runner(**kwargs: Any) -> Any:
         current_token().raise_if_cancelled()
+        # 若内层工具含 InjectedToolCallId，ainvoke 必须用 ToolCall 格式（含
+        # 顶层 tool_call_id 字段）。_runner 从 ToolNode 收到 tool_call_id kwarg
+        # 时，将其提到顶层并用 ToolCall dict 调内层；否则走普通 dict。
+        tool_call_id = kwargs.pop("tool_call_id", None)
+        if tool_call_id is not None:
+            invoke_input: Any = {
+                "name": t.name,
+                "args": kwargs,
+                "type": "tool_call",
+                "id": tool_call_id,
+            }
+        else:
+            invoke_input = kwargs
         try:
             return await asyncio.wait_for(
-                t.ainvoke(kwargs),
+                t.ainvoke(invoke_input),
                 timeout=timeout,
             )
         except asyncio.TimeoutError as exc:
