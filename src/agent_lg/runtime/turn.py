@@ -44,6 +44,7 @@ from agent_lg.transcript import (
     ToolResult,
     Transcript,
     TurnEnd,
+    UserText,
 )
 from agent_lg.utils.event_log import EventLogSink, open_session
 from agent_lg.runtime.recursion import RuntimeRecursionConfig
@@ -426,6 +427,8 @@ async def run_turn(
     token: CancellationToken | None = None,
     sink: EventLogSink | None = None,
     recursion_config: RuntimeRecursionConfig | None = None,
+    history_parts: list[Part] | None = None,
+    archive_thread_id: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """跑一轮 agent，吐 LangGraph astream_events v2 的事件流。支持续杯。
 
@@ -442,6 +445,12 @@ async def run_turn(
             共享（一次启动一个文件）；None 时自建一个临时 sink（oneshot / 测试）。
         recursion_config: 可选续杯配置。None 时从 settings 构造即用即弃实例。
             REPL 模式由 Repl 实例持有并跨轮共享（/recursion 命令可改写）。
+        history_parts: 可选。web 场景传 archive 读来的全量历史 Parts(已 sanitize)。
+            None(CLI)时 inputs 走 initial_react_state(只本轮 UserText,靠 checkpoint
+            累积);非 None(web)时 inputs.transcript = [*history_parts, 本轮 UserText],
+            且 archive 入口只写本轮新 Part(不重写 history_parts,防 archive 二次增长)。
+        archive_thread_id: 可选。archive 文件名用它(web 传稳定 session_id,与临时
+            checkpoint thread_id 解耦)。None 时回退 thread_id(CLI 原行为)。
 
     Yields:
         astream_events v2 的事件 dict（on_chat_model_end / on_tool_end /
@@ -461,23 +470,35 @@ async def run_turn(
     """
     settings = get_settings()
     cfg = recursion_config or RuntimeRecursionConfig.from_settings(settings)
-    inputs = initial_react_state(user_input)
+
+    if history_parts is not None:
+        # web:历史(已 sanitize)+ 本轮 UserText。临时空 checkpoint namespace 上,
+        # operator.add reducer 使 [*history, 本轮] 等价 seed。
+        new_user = UserText(content=user_input)
+        base = initial_react_state(user_input)
+        inputs = {**base, "transcript": [*history_parts, new_user]}
+        _entry_archive_parts: list[Part] = [new_user]   # archive 入口只写本轮新 Part
+    else:
+        # CLI:只本轮 UserText,靠 checkpoint 跨轮累积。
+        inputs = initial_react_state(user_input)
+        _entry_archive_parts = list(inputs["transcript"])   # 原行为:写全部(就是本轮)
 
     config: dict[str, Any] = {"recursion_limit": cfg.soft_limit}
     if thread_id is not None:
         config["configurable"] = {"thread_id": thread_id}
 
-    # Archive：旁路只读归档。enabled 且有 thread_id 才真写文件。
+    # Archive：旁路只读归档。enabled 且有 archive_tid 才真写文件。
     # 新增节点时必须扩 _ARCHIVE_NODE_NAMES 白名单——否则该节点产生的 Part
     # 不会被归档（集成测试会守住这个契约）。
     archive_writer: ArchiveWriter | NullWriter
-    if settings.archive_enabled and thread_id is not None:
+    archive_tid = archive_thread_id or thread_id
+    if settings.archive_enabled and archive_tid is not None:
         archive_writer = ArchiveWriter(
-            thread_id=thread_id,
+            thread_id=archive_tid,
             archive_dir=resolve_archive_dir(settings),
         )
         archive_writer.ensure_session(initial_user_input=user_input)
-        archive_writer.append_new(inputs["transcript"])
+        archive_writer.append_new(_entry_archive_parts)
     else:
         archive_writer = NullWriter()
 
