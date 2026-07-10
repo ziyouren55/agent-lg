@@ -1,0 +1,78 @@
+"""HTTP 端点：POST /api/chat/stream（SSE 合并端点）+ GET /api/sessions。
+
+GET /api/sessions/{thread_id} 历史投影在 Task 7 补，本 task 先占位 501。
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+from agent_lg.archive.reader import list_sessions
+from agent_lg.runtime.cancellation import CancellationToken
+from agent_lg.web.channel import EventChannel
+from agent_lg.web.deps import WebState, get_web_state
+from agent_lg.web.driver import drive_turn
+
+router = APIRouter(prefix="/api")
+
+
+class ChatRequest(BaseModel):
+    session_id: str | None = None
+    text: str
+
+
+@router.post("/chat/stream")
+async def chat_stream(
+    req: ChatRequest,
+    web_state: WebState = Depends(get_web_state),
+) -> StreamingResponse:
+    session_id = req.session_id or uuid4().hex
+    channel = EventChannel()
+    web_state.channels[session_id] = channel
+    token = CancellationToken()
+
+    producer = asyncio.create_task(drive_turn(
+        web_state=web_state, session_id=session_id, text=req.text, token=token,
+    ))
+
+    async def _sse() -> AsyncIterator[str]:
+        yield ": connected\n\n"  # SSE 注释心跳，稳定中间层连接
+        try:
+            async for frame in channel.subscribe():
+                yield f"data: {frame.model_dump_json()}\n\n"
+        finally:
+            # 断连（客户端关页）→ cancel token（连接驱动，spec Q5）
+            if not producer.done():
+                token.cancel()
+            web_state.channels.pop(session_id, None)
+
+    return StreamingResponse(_sse(), media_type="text/event-stream")
+
+
+@router.get("/sessions")
+async def sessions(web_state: WebState = Depends(get_web_state)) -> list[dict]:
+    entries = list_sessions(web_state.archive_dir)
+    return [
+        {
+            "thread_id": e.thread_id,
+            "title": e.title,
+            "updated_at": e.updated_at.isoformat(),
+            "part_count": e.part_count,
+        }
+        for e in entries
+    ]
+
+
+@router.get("/sessions/{thread_id}")
+async def session_detail(
+    thread_id: str,
+    web_state: WebState = Depends(get_web_state),
+) -> dict:
+    # Task 7 补历史投影；本 task 占位。
+    raise HTTPException(status_code=501, detail="history projection: Task 7")

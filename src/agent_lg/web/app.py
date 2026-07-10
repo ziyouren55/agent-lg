@@ -1,0 +1,48 @@
+"""FastAPI 工厂（照 build_react_graph 工厂模式，不在 import 时建 graph）。"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from fastapi import FastAPI
+from langgraph.checkpoint.memory import InMemorySaver
+
+from agent_lg.archive.paths import resolve_archive_dir
+from agent_lg.config.settings import Settings, get_settings
+from agent_lg.graphs import build_react_graph
+from agent_lg.llm import create_chat_model
+from agent_lg.runtime.checkpoint import make_repl_serde
+from agent_lg.tools.assembly import assemble_tools
+from agent_lg.web.deps import WebState
+from agent_lg.web.routes import router
+
+_logger = logging.getLogger(__name__)
+
+
+def create_app(*, settings: Settings | None = None, mount_static: bool = True) -> FastAPI:
+    """构造 FastAPI app。mount_static=True 时挂 frontend/dist（Task 8 补）。"""
+    settings = settings or get_settings()
+    llm = create_chat_model()
+
+    # assemble_tools 是 async 函数，需在事件循环中调用
+    # 一版 web 用内置工具（不接 MCP，YAGNI；接 MCP 是 Future Work）
+    tools, _registry = asyncio.get_event_loop().run_until_complete(
+        assemble_tools(settings=settings, mcp_manager=None)
+    )
+
+    graph = build_react_graph(
+        llm=llm,
+        tools=tools,
+        checkpointer=InMemorySaver(serde=make_repl_serde()),
+    )
+
+    app = FastAPI(title="agent-lg web")
+    app.state.web = WebState(
+        app=graph,
+        archive_dir=resolve_archive_dir(settings),
+        settings=settings,
+    )
+    app.include_router(router)
+    # mount_static: Task 8 补 StaticFiles(frontend/dist)。
+    return app
