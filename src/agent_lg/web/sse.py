@@ -21,6 +21,7 @@ from agent_lg.web.frames import (
     ExtensionGrantedFrame,
     Frame,
     RecursionLimitFrame,
+    SubagentFrame,
     ThinkingFrame,
     ToolCallFrame,
     ToolResultFrame,
@@ -136,7 +137,7 @@ class SseTranslator:
                 breaker_tripped=bool(out.get("breaker_tripped", False)),
             )]
         if kind == "on_custom_event" and event.get("name") == "subagent_event":
-            return []  # Task 5 覆盖
+            return self._render_subagent(event)
         return []
 
     def _render_ai(self, msg: AIMessage) -> list[Frame]:
@@ -164,6 +165,43 @@ class SseTranslator:
             frames.append(self._next(AnswerEndFrame, markdown=text))
             self._saw_delta = False
         return frames
+
+    def _render_subagent(self, event: dict) -> list[Frame]:
+        """subagent_event 通路 A → SubagentFrame（对齐 render.py:344-403）。
+
+        坑2：inner 的 data.inner 是整个原始 event dict（含 LangChain 对象）。
+        只抽标量展示字段（on_tool_start 的 name），绝不把 inner 原样塞进帧。
+        """
+        data = event.get("data", {}) or {}
+        phase = data.get("phase")
+        agent_name = str(data.get("agent_name", "?"))
+        task_id = str(data.get("task_id", "?"))
+        parent = data.get("parent_tool_call_id")
+        parent_tool_call_id = str(parent) if parent is not None else None
+
+        if phase == "start":
+            return [self._next(
+                SubagentFrame, phase="start", agent_name=agent_name,
+                task_id=task_id, parent_tool_call_id=parent_tool_call_id,
+            )]
+        if phase == "end":
+            return [self._next(
+                SubagentFrame, phase="end", agent_name=agent_name,
+                task_id=task_id, parent_tool_call_id=parent_tool_call_id,
+                steps=int(data.get("steps", 0)),
+                tool_calls=int(data.get("tool_calls", 0)),
+                duration=float(data.get("duration_sec", 0.0)),
+            )]
+        if phase == "inner":
+            inner = data.get("inner", {}) or {}
+            if inner.get("event") == "on_tool_start":
+                return [self._next(
+                    SubagentFrame, phase="inner", agent_name=agent_name,
+                    task_id=task_id, parent_tool_call_id=parent_tool_call_id,
+                    tool_name=str(inner.get("name", "?")),
+                )]
+            return []  # 其他 inner event（对齐 render.py:398-400）
+        return []  # 未知 phase 向前兼容
 
     def flush_answer(self) -> list[Frame]:
         """driver 在 done 前调；一版 answer_end 已定稿，通常返空。预留兜底。"""

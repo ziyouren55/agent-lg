@@ -109,8 +109,12 @@ def test_unknown_event_yields_nothing() -> None:
     assert tr.translate({"event": "on_chain_start", "name": "whatever"}) == []
 
 
-def test_subagent_event_placeholder_yields_nothing_in_task2() -> None:
-    """Task 2 阶段 subagent 帧未实现，返空（Task 5 补）。"""
+def test_subagent_event_routes_to_subagent_frame() -> None:
+    """Task 5 实现后，subagent_event 产 SubagentFrame（不再返空）。"""
+    from agent_lg.web.frames import SubagentFrame
     tr = SseTranslator(session_id="s1")
     ev = {"event": "on_custom_event", "name": "subagent_event", "data": {"phase": "start"}}
-    assert tr.translate(ev) == []
+    frames = tr.translate(ev)
+    assert len(frames) == 1
+    assert isinstance(frames[0], SubagentFrame)
+    assert frames[0].phase == "start"
