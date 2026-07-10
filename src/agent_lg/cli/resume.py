@@ -21,7 +21,8 @@ from rich.table import Table
 
 from agent_lg.archive.loader import LoadedSession, load_for_resume
 from agent_lg.archive.reader import list_sessions
-from agent_lg.cli.session_picker import _relative_time, pick_session
+from agent_lg.cli.format import relative_time
+from agent_lg.cli.session_picker import pick_session
 from agent_lg.errors import ResumeError
 
 logger = logging.getLogger(__name__)
@@ -107,7 +108,7 @@ def format_resume_banner(loaded: LoadedSession) -> str:
     """
     entry = loaded.index_entry
     short_id = entry.thread_id[:8]
-    rel = _relative_time(entry.updated_at)
+    rel = relative_time(entry.updated_at)
     lines = [
         "[dim]┌─ Resumed session " + "─" * 40 + "[/dim]",
         f"[dim]│[/dim] [bold]{short_id}[/bold]  ·  {entry.part_count} msgs  ·  updated {rel}",
@@ -136,7 +137,7 @@ def list_sessions_command(archive_dir: Path, console: Console) -> int:
         for e in entries:
             table.add_row(
                 e.thread_id[:8],
-                _relative_time(e.updated_at),
+                relative_time(e.updated_at),
                 str(e.part_count),
                 e.title or "(untitled)",
             )
