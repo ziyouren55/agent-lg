@@ -298,7 +298,7 @@ async def test_e2e_filesystem_manager_start_before_assemble(
 
     async def _run() -> list[str]:
         await manager.start()
-        tools, _registry = await assemble_tools(
+        tools, _registry, _skill_registry = await assemble_tools(
             settings, mcp_manager=manager
         )
         return [t.name for t in tools]

@@ -37,7 +37,7 @@ def create_app(*, settings: Settings | None = None, mount_static: bool = True) -
             await mcp_manager.start()  # 形态①：每 client 起 _lifecycle task
         try:
             # start-before-assemble（同 CLI Option A）：MCP 连好才拉工具
-            tools, _registry = await assemble_tools(
+            tools, _registry, _skill_registry = await assemble_tools(
                 settings=settings, mcp_manager=mcp_manager
             )
             tools_for_main = assemble_subagent_tool(

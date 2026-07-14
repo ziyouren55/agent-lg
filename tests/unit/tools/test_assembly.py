@@ -4,7 +4,6 @@ from __future__ import annotations
 import os
 from unittest.mock import MagicMock
 
-import pytest
 from langchain_core.tools import StructuredTool
 
 
@@ -27,7 +26,7 @@ async def test_assemble_tools_without_mcp_manager_matches_baseline() -> None:
     """mcp_manager=None → 行为等同 Plan A 的 assemble_tools。"""
     from agent_lg.tools.assembly import assemble_tools
 
-    tools, registry = await assemble_tools(_fake_settings(), mcp_manager=None)
+    tools, registry, _skill_registry = await assemble_tools(_fake_settings(), mcp_manager=None)
     # 至少内置工具都在
     names = {t.name for t in tools}
     assert "read_file" in names
@@ -47,7 +46,7 @@ async def test_assemble_tools_with_mcp_manager_appends_mcp_tools() -> None:
     fake_client.config.timeout = None
     fake_manager.servers.return_value = {"fs": fake_client}
 
-    tools, _reg = await assemble_tools(_fake_settings(), mcp_manager=fake_manager)
+    tools, _reg, _skill_reg = await assemble_tools(_fake_settings(), mcp_manager=fake_manager)
     names = {t.name for t in tools}
     assert "mcp__fs__read_file" in names
     assert "read_file" in names  # 内置也在
@@ -89,7 +88,7 @@ async def test_assemble_tools_mcp_uses_per_server_timeout() -> None:
 
     settings = _fake_settings()
     try:
-        tools, _ = await assembly_module.assemble_tools(
+        tools, _, _skill_reg = await assembly_module.assemble_tools(
             settings, mcp_manager=fake_manager,
         )
     finally:

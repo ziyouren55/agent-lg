@@ -45,7 +45,7 @@ async def test_estimate_vs_real_input_tokens_within_25pct() -> None:
     """
     settings = get_settings()
     llm = create_chat_model()
-    tools, _registry = await assemble_tools(settings)
+    tools, _registry, _skill_registry = await assemble_tools(settings)
 
     tools_schema_text = build_tools_schema_text(tools)
     assert tools_schema_text is not None, "no tools registered; e2e fixture broken"

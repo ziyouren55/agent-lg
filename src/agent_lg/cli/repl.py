@@ -581,7 +581,7 @@ async def run_repl(args: argparse.Namespace) -> None:
             from agent_lg.cli.banner import print_mcp_banner
             await print_mcp_banner(console, mcp_manager, debug=settings.mcp_debug)
 
-        tools, registry = await assemble_tools(settings, mcp_manager=mcp_manager)
+        tools, registry, skill_registry = await assemble_tools(settings, mcp_manager=mcp_manager)
         console.print(
             f"[dim]loaded {len(tools)} tools from {len(registry)} sources[/dim]"
         )

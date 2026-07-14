@@ -81,4 +81,4 @@ def test_default_values_unchanged(base_env: None) -> None:
     """无 env 设置时,新字段保持原 default 行为。"""
     s = Settings()  # type: ignore[call-arg]
     assert s.tool_output_max_chars_for_llm == 2000
-    assert s.protected_tools_for_llm == ["task_write"]
+    assert s.protected_tools_for_llm == ["task_write", "skill"]

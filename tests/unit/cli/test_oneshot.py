@@ -79,7 +79,7 @@ async def test_oneshot_runs_to_completion(monkeypatch: pytest.MonkeyPatch) -> No
         return sentinel_app
 
     async def _fake_assemble_tools(settings, mcp_manager=None):
-        return [], []
+        return [], [], None
 
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", _build_app)
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_renderer", lambda console, debug: fake_renderer)
@@ -127,7 +127,7 @@ async def test_run_oneshot_starts_manager_before_assemble(
 
     async def _fake_assemble(settings, mcp_manager=None):
         calls.append("assemble")
-        return ([], [])
+        return ([], [], None)
 
     sentinel_app = object()
 
@@ -174,7 +174,7 @@ async def test_run_oneshot_starts_manager_before_assemble(
         raise ConfigError("missing LLM_API_KEY")
 
     async def _fake_assemble_tools(settings, mcp_manager=None):
-        return [], []
+        return [], [], None
 
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", _boom)
     monkeypatch.setattr(oneshot_mod, "load_dotenv", lambda: None)
@@ -198,7 +198,7 @@ async def test_oneshot_propagates_error_from_run_turn(monkeypatch: pytest.Monkey
         return sentinel_app
 
     async def _fake_assemble_tools(settings, mcp_manager=None):
-        return [], []
+        return [], [], None
 
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", _build_app)
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_renderer", lambda console, debug: fake_renderer)
