@@ -107,9 +107,7 @@ async def test_lifecycle_connect_park_disconnect_no_anyio_warning(
             f"跨 task 调用 list_directory 应返回 str,实际 {type(result)}"
         )
 
-        # caplog 捕获 disconnect 期间的 warning
-        with caplog.at_level(logging.WARNING):
-            await client.disconnect()
+        await client.disconnect()
 
         # 用 getMessage() 触发 %-格式化,避免未格式化的 args 漏检(与现有测一致)
         bad = [
@@ -120,12 +118,15 @@ async def test_lifecycle_connect_park_disconnect_no_anyio_warning(
         ]
         assert not bad, f"disconnect 泄漏 anyio scope warning: {bad}"
 
-    try:
-        await asyncio.wait_for(_run(), timeout=90)
-    finally:
-        # 确保测试失败时 lifecycle task 也被清理
-        if client._lifecycle_task is not None:
-            await client.disconnect()
+    # caplog 包裹整个 _run()——connect + 跨 task call + disconnect 全程受守护
+    # 与 test_filesystem_e2e.py::test_e2e_filesystem_disconnect_clean 结构一致
+    with caplog.at_level(logging.WARNING, logger="agent_lg.mcp.client"):
+        try:
+            await asyncio.wait_for(_run(), timeout=90)
+        finally:
+            # 确保测试失败时 lifecycle task 也被清理
+            if client._lifecycle_task is not None:
+                await client.disconnect()
 
 
 async def test_lifecycle_reconnect_round_trip(workspace: Path) -> None:
@@ -154,4 +155,8 @@ async def test_lifecycle_reconnect_round_trip(workspace: Path) -> None:
         )
         await client.disconnect()
 
-    await asyncio.wait_for(_run(), timeout=120)
+    try:
+        await asyncio.wait_for(_run(), timeout=120)
+    finally:
+        if client._lifecycle_task is not None:
+            await client.disconnect()
