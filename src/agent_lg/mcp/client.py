@@ -115,24 +115,39 @@ class McpClient:
     async def _enter_connection(self, stack: AsyncExitStack) -> None:
         """把 transport/session enter 进传入的 stack,拉工具列表。失败抛异常。
 
-        原 _try_connect_once,改为共用 _lifecycle 的 stack(不再自建/自 aclose)。
+        每次尝试用 per-attempt 临时 stack:失败立即 aclose(不泄漏 transport);
+        成功才把清理职责 pop_all() 转移进外层 lifecycle stack(disconnect 统一关)。
+        aclose 全程在 _lifecycle task 内,anyio 同-task 契约不破。
         """
-        transport_cm = self._transport_factory(self._config)
-        streams = await stack.enter_async_context(transport_cm)
-        read_stream = streams[0]
-        write_stream = streams[1]
-        list_roots_callback = self._build_roots_callback()
-        session = self._session_factory(
-            read_stream, write_stream, list_roots_callback=list_roots_callback,
-        )
-        self._session = await stack.enter_async_context(session)
-        self._register_roots_handler(self._session)
-        await self._session.initialize()
-        tools_result = await self._session.list_tools()
-        self._tools = [
-            mcp_tool_to_base_tool(t, server_name=self._name, call_fn=self._call_tool_impl)
-            for t in tools_result.tools
-        ]
+        attempt = AsyncExitStack()
+        try:
+            transport_cm = self._transport_factory(self._config)
+            streams = await attempt.enter_async_context(transport_cm)
+            read_stream = streams[0]
+            write_stream = streams[1]
+            list_roots_callback = self._build_roots_callback()
+            session = self._session_factory(
+                read_stream, write_stream, list_roots_callback=list_roots_callback,
+            )
+            self._session = await attempt.enter_async_context(session)
+            self._register_roots_handler(self._session)
+            await self._session.initialize()
+            tools_result = await self._session.list_tools()
+            self._tools = [
+                mcp_tool_to_base_tool(t, server_name=self._name, call_fn=self._call_tool_impl)
+                for t in tools_result.tools
+            ]
+        except BaseException:
+            # 本次尝试失败:立即关掉这次已入栈的 transport/session(不泄漏),异常上抛。
+            # BaseException 确保 CancelledError 也能触发清理,但不吞——raise 继续传播。
+            await attempt.aclose()
+            raise
+        else:
+            # 成功:把 attempt 已管理的 CM 清理职责转移进外层 lifecycle stack。
+            # pop_all() 把 attempt 内所有回调迁移到新 stack 并返回该新 stack,
+            # attempt 本身变空(退出本函数不会重复关)。
+            # 外层 stack aclose(disconnect)时统一关闭。
+            stack.push_async_callback(attempt.pop_all().aclose)
 
     async def _lifecycle(self) -> None:
         """连接的专属常驻 task:enter → park → exit 全在本 task,满足 anyio 同-task 契约。

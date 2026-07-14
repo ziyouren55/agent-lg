@@ -501,3 +501,91 @@ async def test_client_connect_passes_list_roots_callback_to_session_factory(
     assert uri.startswith("file://")
 
     await client.disconnect()
+
+
+# ---------- remote 重连 transport 泄漏回归测 ----------
+
+async def test_remote_retry_failed_transport_is_closed_not_leaked(make_mcp_tool) -> None:
+    """回归测:remote transport __aenter__ 成功但后续步骤(initialize)失败时,
+    失败那次的 transport 应在重试前被立即关闭,不累积僵尸 transport。
+
+    Bug 场景(修复前):_enter_connection 把 transport 直接 enter 进共享的
+    lifecycle stack;若 initialize() 抛,transport 停留在 stack 里不关,
+    下一次重试叠一个新 transport——僵尸 transport 只在最终 disconnect 才清。
+
+    验证方法:
+    - 每次工厂调用返回独立的可追踪 FakeTransportCM 实例
+    - FailingInitSession:前 N 次 initialize 抛,第 N+1 次成功
+    - 断言:第 1/2 次 transport CM 在 client 连好(connect() 返回)时已 exited
+    - 断言:最终 status=connected,disconnect 后成功那次 transport 也 exited
+    """
+    from tests.unit.mcp.conftest import FailingInitSession, FakeTransportCM
+    from agent_lg.mcp.config import HttpServerConfig
+
+    # 每次调用 transport_factory 返回一个新的可追踪实例
+    transport_instances: list[FakeTransportCM] = []
+
+    def _transport_factory(_config):
+        cm = FakeTransportCM()
+        transport_instances.append(cm)
+        return cm
+
+    # session_factory 每次返回新 FailingInitSession:前 2 次 initialize 失败
+    # 总共会被调用 3 次;第 1/2 次 initialize 抛,第 3 次成功
+    session_call_count = {"n": 0}
+    ok_session = FailingInitSession(tools=[make_mcp_tool()], fail_times=0)
+    fail_sessions = [
+        FailingInitSession(tools=[], fail_times=1),  # 第 1 次调用:initialize 抛
+        FailingInitSession(tools=[], fail_times=1),  # 第 2 次调用:initialize 抛
+    ]
+
+    def _session_factory(*args, **kwargs):
+        n = session_call_count["n"]
+        session_call_count["n"] += 1
+        if n < len(fail_sessions):
+            return fail_sessions[n]
+        return ok_session
+
+    cfg = HttpServerConfig(url="https://x.example/mcp")
+
+    async def _no_sleep(_sec: float) -> None:
+        return None
+
+    client = McpClient(
+        name="remote",
+        config=cfg,
+        timeout_default=60,
+        transport_factory=_transport_factory,
+        session_factory=_session_factory,
+        reconnect_sleep_fn=_no_sleep,
+    )
+
+    await client.connect()
+
+    # 连接成功后应有 3 次 transport 实例(对应 3 次 _enter_connection 尝试)
+    assert len(transport_instances) == 3, (
+        f"应重试 3 次,实际创建 {len(transport_instances)} 个 transport"
+    )
+
+    # 关键断言:失败的前两次 transport 在 connect() 返回时就应已被 aclose
+    # (修复前:它们还留在共享 stack 里,exited=False → 证明泄漏)
+    assert transport_instances[0].exited, (
+        "第 1 次失败 transport 应在重试前立即被 aclose(修复前此断言失败→证明泄漏)"
+    )
+    assert transport_instances[1].exited, (
+        "第 2 次失败 transport 应在重试前立即被 aclose(修复前此断言失败→证明泄漏)"
+    )
+
+    # 成功的第 3 次 transport 此时应仍 open(连接活着)
+    assert transport_instances[2].entered and not transport_instances[2].exited, (
+        "第 3 次(成功)transport 应在 disconnect 前保持 open"
+    )
+
+    assert client.status is McpServerStatus.connected
+
+    await client.disconnect()
+
+    # disconnect 后成功那次 transport 也应被关闭
+    assert transport_instances[2].exited, (
+        "disconnect 后成功的 transport 应被 aclose"
+    )

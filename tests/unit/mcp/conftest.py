@@ -123,3 +123,46 @@ def fake_session_factory():
         return session
 
     return _factory, created
+
+
+class FailingInitSession:
+    """transport __aenter__ 成功,但前 fail_times 次 initialize() 抛异常的 session。
+
+    用于回归测 remote 重连路径下的 transport 泄漏:
+    transport 进了 stack 但后续 initialize 失败 → 失败的 transport 应立即被关闭。
+    第 fail_times+1 次 initialize 成功。
+    """
+
+    def __init__(self, tools=None, fail_times: int = 0, error_type=ConnectionError):
+        self._tools = tools or []
+        self._fail_times = fail_times
+        self._error_type = error_type
+        self._init_call_count = 0
+        self.initialized = False
+        self.registered_roots: list[str] | None = None
+
+    def set_roots_handler(self, handler) -> None:  # type: ignore[no-untyped-def]
+        """FakeSession 兼容接口。"""
+        result = handler()
+        self.registered_roots = [
+            getattr(r, "uri", r) if not isinstance(r, str) else r
+            for r in result
+        ]
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def initialize(self):
+        self._init_call_count += 1
+        if self._init_call_count <= self._fail_times:
+            raise self._error_type(
+                f"initialize failure #{self._init_call_count}"
+            )
+        self.initialized = True
+
+    async def list_tools(self):
+        from types import SimpleNamespace
+        return SimpleNamespace(tools=list(self._tools))
