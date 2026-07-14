@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import logging
 
 from dotenv import load_dotenv
@@ -100,11 +99,7 @@ async def run_oneshot(args: argparse.Namespace) -> None:
     finally:
         await renderer.finalize()
         if mcp_manager is not None:
-            # 2026-07-08:方案三 shield 拆除是错的。MCP stdio_client 的 anyio
-            # TaskGroup shutdown 时自身有 scope cancel 传播,与 SIGINT 无关 ——
-            # /exit 也会撞。恢复 shield 补丁(见 repl.py 里的详细说明)。
-            try:
-                await asyncio.shield(mcp_manager.stop())
-            except asyncio.CancelledError:
-                pass
+            # 形态① lifecycle task:enter/exit 同 task,shutdown 不撞 anyio scope,
+            # 无需 shield(见 repl.py 同段说明)。
+            await mcp_manager.stop()
 

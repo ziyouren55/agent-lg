@@ -110,6 +110,9 @@ class Repl:
         # 改成 flag: _handle_idle_interrupt 双击时置 True,主循环检测后 return
         # —— 与 Ctrl+D / /exit 已在用的正常 return 路径对齐,asyncio 无 cancel
         # 传播,stop() 里 anyio scope 关得干净。
+        # (2026-07-14 更新:形态① lifecycle task 落地后 stop() 的 aclose 已在各
+        #  _lifecycle task 内、与外层 cancel 隔离,不再撞 anyio scope;此处仍保留
+        #  flag 路径,因它同时保证 renderer 收尾等干净 return 语义。)
         self._should_exit = False
         # 启动时建 sink，整个 session 共享（一次启动一个日志文件）
         if settings is not None:
@@ -365,6 +368,8 @@ class Repl:
         finally: await mcp_manager.stop() 里的 AsyncExitStack.aclose() 撞
         anyio task-affinity 契约。走 flag 后主循环 return,与 Ctrl+D / /exit
         对齐,stop() 内 anyio scope 关得干净。
+        (2026-07-14:形态① 后 stop() 不再撞 anyio scope;flag 路径保留是为
+        renderer 收尾等干净 return 语义。)
         """
         now = time.monotonic()
         if (
@@ -639,18 +644,7 @@ async def run_repl(args: argparse.Namespace) -> None:
         await repl.run()
     finally:
         if mcp_manager is not None:
-            # 2026-07-08 手测发现:方案三 shield 拆除是错的。即使不走 SIGINT
-            # 路径(比如 /exit),`await mcp_manager.stop()` 仍会撞
-            # `Attempted to exit a cancel scope that isn't the current tasks's
-            # current cancel scope` —— 根因是 MCP stdio_client 里 anyio
-            # TaskGroup 与 subprocess 生命周期在 shutdown 阶段自身的 scope
-            # cancel 传播,与 SIGINT 无关。方案三 e2e 4 条全绿是因为 e2e 用
-            # 空 _NoOpApp driver 不启 MCP,盲点。
-            #
-            # 恢复 shield 补丁(commit b77371f 时代):shield 内部起独立 task
-            # 跑 stop(),anyio scope 关闭时与外层 cancel 传播隔离。CancelledError
-            # 是正常路径的终态,吞掉。
-            try:
-                await asyncio.shield(mcp_manager.stop())
-            except asyncio.CancelledError:
-                pass
+            # 形态① lifecycle task:每个 MCP 连接由专属 _lifecycle task 托管,
+            # enter/exit 同 task,shutdown 时 aclose 与外层 cancel 传播隔离 ——
+            # 不再撞 anyio scope,直接 await stop 即可,无需 shield。
+            await mcp_manager.stop()
