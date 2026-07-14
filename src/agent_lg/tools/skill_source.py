@@ -1,6 +1,6 @@
 """skill 元工具 + SkillSource(照 spawn_subagent 动态 description + RagSource 退化)。
 
-skill 系统的 tool 层入口:一个 skill(name, args?) 元工具,description 承载 catalog
+skill 系统的 tool 层入口:一个 skill(name, arguments?) 元工具,description 承载 catalog
 (渐进披露 Level 1),invoke 时读 body(Level 2)作为 ToolResult 回喂。
 """
 
@@ -23,7 +23,7 @@ def make_skill_tool(registry: SkillRegistry) -> BaseTool:
         "加载一个 skill 的完整指令并照其执行。skill 是可复用的任务专属指令包。\n"
         "何时用:任务匹配下列某个 skill 的场景时,先 invoke 它拿到完整步骤再做。\n\n"
         f"可用 skills:\n{catalog}\n\n"
-        "调用 skill(name=...) 加载该 skill 的完整指令;可选 args 传参。"
+        "调用 skill(name=...) 加载该 skill 的完整指令;可选 arguments 传参(替换 body 里 $ARGUMENTS)。"
     )
 
     @tool("skill", description=description)
