@@ -133,6 +133,21 @@ astream_events 翻译成语义帧走 SSE，前端 `frontend/`(vite+vue+pinia)极
 - 帧协议 + channel 接口按二版拆分形态设计,二版零返工
 - 关联:spec `mydocs/specs/2026-07-10-web-shell-design.md`、plan `.../2026-07-10-web-shell-phase1-plan.md`(均本地不追踪)
 
+### Web 壳 —— MCP 接入(形态① lifecycle task,已完成,2026-07-14)
+
+Web 壳 Phase 1 遗留缺口③(MCP 未接入 web)收口。难点根因是 **Python MCP SDK 的 anyio
+结构化并发契约**:`stdio_client` CM 的 enter/exit 必须同一 asyncio task。CLI 靠"一进程一
+主 task"搭顺风车(代价:shutdown 要 shield 补丁),web 每请求一 task 照 CLI 逻辑硬塞必炸。
+**形态① 根治**:每个 `McpClient` 一个专属常驻 `_lifecycle` task 托管连接(enter → park →
+exit 全在该 task),把连接归属从隐式巧合变成显式稳定。web 的 MCP + graph 装配挪进 FastAPI
+lifespan(uvicorn 真 loop);顺带拆掉 CLI 的 `asyncio.shield` 补丁。真 stdio MCP server 集成测
+守护 anyio 契约(历史盲点——单元测 fake transport 逃过真 SDK)。详见 changelog 2026-07-14 段。
+
+- 全进程共享一个 McpManager(对齐 opencode 实例级 / CC 进程级,单用户单进程塌缩为全局一份)
+- turn 跨 task 借 session 调 `call_tool` 安全(anyio 只约束开关连接,不约束用连接)
+- 非目标(留 backlog,形态①已铺路):懒加载、运行时 reload/enable/disable web 端点、Manager 并发启动
+- 关联:spec `mydocs/specs/2026-07-14-mcp-web-lifecycle-refactor-design.md`、plan `.../2026-07-14-mcp-web-lifecycle-refactor-plan.md`、anyio 笔记 `mydocs/problems/2026-07-07-mcp-anyio-task-affinity.md`(均本地不追踪)
+
 **Web 壳 Phase 2（未做，独立 plan）**:后台续跑(切走不中断)——channel 扩多订阅
 broadcaster + `from_seq` 回放、runtime 长成 `SessionRuntime`(active/channels/tokens
 三表)、routes 拆 `POST /api/chat`(fire-and-forget 202) + `GET /api/chat/stream`

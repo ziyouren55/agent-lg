@@ -1,5 +1,32 @@
 # 变更记录
 
+## 2026-07-14 —— MCP 接入 web:形态① lifecycle task 根治 anyio 契约(feat/mcp-web-lifecycle 分支)
+
+**背景**:Web 壳 Phase 1 手测遗留缺口③——MCP 未接入 web。①(上下文重建)②(subagent)已在 2026-07-10 修,③当时明确推迟为独立 spec,因为 MCP 是**带外部生命周期的有状态子进程**,与 web 常驻多请求进程的进程模型根本不同。分支 `feat/mcp-web-lifecycle`,基于 main HEAD `326afc1`,Subagent-Driven 5 task。
+
+**根因(brainstorm 结论)**:难点不在"多接一个工具源",而在 **Python MCP SDK 的 anyio 结构化并发契约**——`stdio_client` 内部把 `stdout_reader`/`stdin_writer` 装进 anyio task group,要求 CM 的 `__aenter__`(连接)与 `__aexit__`(断开)**必须在同一个 asyncio task**(cancel-scope task-affinity)。CLI 能不改就跑是因为 `run_repl` 从头到尾是一个 task,MCP 搭了主 task 的顺风车(代价:shutdown 仍要 `asyncio.shield` 补丁止血);web 是每请求一个 task,照 CLI 逻辑硬塞会让连接在临时 turn task 里 enter、task 死后 anyio scope 归属死 task → shutdown 撞 `"Attempted to exit cancel scope in a different task"`。对照 opencode/CC:TS MCP SDK 用 Node child_process + Promise 无 task-affinity,是语言生态差异非 opencode 更聪明;共享粒度上单用户单进程 web 塌缩为**全进程共享一份**。
+
+**改造(形态① lifecycle task)**:
+
+- **`McpClient` 内部改造**(`mcp/client.py`):给每个 client 一个专属常驻 `_lifecycle` asyncio task 托管连接——`async with AsyncExitStack(): enter → set ready → await stop(park) → exit`,enter 和 exit 都在这一个 task 内,anyio 同-task 契约恒满足。`connect()` 起 task + 阻塞到 ready;`disconnect()` set stop + join task。对外签名语义**逐字不变**,`McpManager`/CLI/web 无感。`_try_connect_once` 重命名 `_enter_connection`(接外部 stack,不自 aclose);删 `self._stack`。remote 重连的 backoff 移入 `_lifecycle`(仍本 task,契约不破)。
+- **turn 跨 task 借 session 发 call_tool 安全**:anyio 约束的是 CM 的 enter/exit(开关连接),不约束 scope 存活期对 stream 的读写(用连接)。park 期间 session 由 `_lifecycle` 持有并保持 connected,turn task 借它调 `call_tool` 安全——真 stdio 集成测实证。
+- **web lifespan 装配**(`web/app.py`):MCP + graph + WebState 从同步 `create_app` 临时 loop 挪进 FastAPI **lifespan**(uvicorn 真 loop)。临时 loop 关则 anyio scope 悬空,故 MCP 只能在 lifespan 连。start-before-assemble(同 CLI Option A)。`WebState` 加只读 `tool_names`(可观测)。`mcp_enabled=False` 退化路径等价 Phase 1。
+- **拆 CLI shield 补丁**(`cli/repl.py` + `cli/oneshot.py`):形态①保证 enter/exit 同 task,shutdown 不再撞 anyio scope,`asyncio.shield(mcp_manager.stop())` + 吞 `CancelledError` 补丁还原为直接 `await mcp_manager.stop()`。`_should_exit` flag 机制良性保留(注释补形态①更新说明)。
+
+**守护契约测试(历史盲点的防线)**:两个漏网 anyio warning + Plan B 那次都因单元测用 `FakeTransportCM`(无 anyio)逃过真 SDK 契约。本次加**真 stdio MCP server 集成测**(`test_lifecycle_task.py`):connect → 显式另起 task 调 call_tool(验跨 task 借用)→ disconnect 全程无 `"different task"`/`"cancel scope"` warning;connect→disconnect→connect reconnect round-trip。有 npx 时真跑实证,caplog 覆盖全流程。web 端到端(`test_mcp_lifespan.py`):TestClient 触发 lifespan,断言 graph 工具表含 `mcp__fs__` 工具 + 干净起停。
+
+**连带修复**:lifespan 只在 `with TestClient(app):` 触发,6 个现有 web 集成测的裸 `TestClient(app)` → `with TestClient(app) as client:`;3 个测的 `_settings()` 补 `MCP_ENABLED=False` 保确定性(不依赖本机无 mcp.json)。
+
+**测试**:全套件 **1171 passed / 7 skipped**(比开工 +8:4 lifecycle 单元 + 2 真 stdio 契约 + 2 web lifespan,零回归;真 stdio 契约测本环境有 npx 真跑绿实证 anyio 无 warning)。ruff clean。
+
+**涉及文件**:`mcp/client.py`(形态① core)、`web/app.py`(lifespan)、`web/deps.py`(tool_names)、`cli/repl.py` + `cli/oneshot.py`(拆补丁)、`tests/unit/mcp/test_client_lifecycle.py` + `tests/integration/mcp/test_lifecycle_task.py` + `tests/integration/web/test_mcp_lifespan.py`(新增)+ 6 web 集成测(lifespan 连带)。
+
+**非目标(明确留 backlog,形态①已铺路)**:懒加载(用到才连)、运行时 reload/enable/disable 的 web HTTP 端点(对齐 opencode `handlers/mcp.ts`)、Manager 级并发启动、web `--mcp-config` 参数。
+
+**关联**:spec `mydocs/specs/2026-07-14-mcp-web-lifecycle-refactor-design.md`、plan `mydocs/plans/2026-07-14-mcp-web-lifecycle-refactor-plan.md`、anyio 根因笔记 `mydocs/problems/2026-07-07-mcp-anyio-task-affinity.md`(§5/§6 早给出 lifecycle-task 方向)(均本地不追踪)
+
+---
+
 ## 2026-07-10 —— Web 壳收尾修复:每 turn 从 archive 重建上下文 + 装 subagent
 
 **背景**:Web 壳 Phase 1 手测暴露 `create_app` 装配相对 CLI 缺两块——① 打开已有会话继续对话时 LLM 感知不到之前的上下文;② web 没装 `spawn_subagent` 工具(用户让它开 subagent 只能答"我没这能力")。同根:`create_app` 是"最小能跑"装配,没跟 CLI 对齐。续在 `feat/web-shell-phase1` 分支,3 commits。

@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import asyncio
 
-import pytest
-
 from agent_lg.mcp.client import McpClient
 from agent_lg.mcp.config import StdioServerConfig
 from agent_lg.mcp.types import McpServerStatus
