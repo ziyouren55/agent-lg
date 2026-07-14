@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
+from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 
 from agent_lg.web.app import create_app
@@ -42,7 +43,10 @@ def test_web_graph_has_spawn_subagent_tool(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(app_mod, "build_react_graph", _spy)
 
-    create_app(settings=_settings(tmp_path), mount_static=False)
+    # lifespan 化后 graph 在 startup 才建，必须进 with 块触发 lifespan
+    app = create_app(settings=_settings(tmp_path), mount_static=False)
+    with TestClient(app):
+        pass  # lifespan startup 在此触发，captured["tools"] 在 startup 期间被填充
 
     tool_names = {t.name for t in captured["tools"]}
     assert "spawn_subagent" in tool_names

@@ -63,11 +63,11 @@ def test_reopen_session_rebuilds_history_into_run_turn(tmp_path, monkeypatch) ->
     monkeypatch.setattr(driver_mod, "run_turn", _spy)
 
     app = create_app(settings=s, mount_static=False)
-    client = TestClient(app)
-    with client.stream("POST", "/api/chat/stream",
-                       json={"session_id": "sess1", "text": "新问题"}) as resp:
-        assert resp.status_code == 200
-        "".join(resp.iter_text())
+    with TestClient(app) as client:  # lifespan 化后 with 触发 startup/shutdown
+        with client.stream("POST", "/api/chat/stream",
+                           json={"session_id": "sess1", "text": "新问题"}) as resp:
+            assert resp.status_code == 200
+            "".join(resp.iter_text())
 
     # 契约:run_turn 收到历史 Parts
     hp = captured["history_parts"]
@@ -96,9 +96,9 @@ def test_new_session_empty_history(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(driver_mod, "run_turn", _spy)
 
     app = create_app(settings=s, mount_static=False)
-    client = TestClient(app)
-    with client.stream("POST", "/api/chat/stream", json={"text": "首次提问"}) as resp:
-        assert resp.status_code == 200
-        "".join(resp.iter_text())
+    with TestClient(app) as client:  # lifespan 化后 with 触发 startup/shutdown
+        with client.stream("POST", "/api/chat/stream", json={"text": "首次提问"}) as resp:
+            assert resp.status_code == 200
+            "".join(resp.iter_text())
 
     assert captured["history_parts"] == []

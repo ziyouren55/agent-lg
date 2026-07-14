@@ -20,8 +20,8 @@ def _settings(tmp_path):
 
 def test_sessions_empty_archive_returns_empty_list(tmp_path) -> None:
     app = create_app(settings=_settings(tmp_path), mount_static=False)
-    client = TestClient(app)
-    resp = client.get("/api/sessions")
+    with TestClient(app) as client:  # lifespan 化后 with 触发 startup/shutdown
+        resp = client.get("/api/sessions")
     assert resp.status_code == 200
     assert resp.json() == []
 
@@ -40,8 +40,8 @@ def test_sessions_lists_written_session(tmp_path) -> None:
     w.append_new([UserText(content="hello")])
 
     app = create_app(settings=s, mount_static=False)
-    client = TestClient(app)
-    resp = client.get("/api/sessions")
+    with TestClient(app) as client:  # lifespan 化后 with 触发 startup/shutdown
+        resp = client.get("/api/sessions")
     assert resp.status_code == 200
     data = resp.json()
     assert len(data) == 1

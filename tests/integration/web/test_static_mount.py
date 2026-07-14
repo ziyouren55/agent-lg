@@ -18,8 +18,8 @@ def _settings(tmp_path):
 
 def test_no_static_mode_api_still_works(tmp_path) -> None:
     app = create_app(settings=_settings(tmp_path), mount_static=False)
-    client = TestClient(app)
-    assert client.get("/api/sessions").status_code == 200
+    with TestClient(app) as client:  # lifespan 化后 with 触发 startup/shutdown
+        assert client.get("/api/sessions").status_code == 200
 
 
 def test_api_not_shadowed_when_static_mounted(tmp_path, monkeypatch) -> None:
@@ -29,5 +29,5 @@ def test_api_not_shadowed_when_static_mounted(tmp_path, monkeypatch) -> None:
     「mount_static=True 不破坏 /api」。dist 存在场景留手测（Task 10）。
     """
     app = create_app(settings=_settings(tmp_path), mount_static=True)
-    client = TestClient(app)
-    assert client.get("/api/sessions").status_code == 200
+    with TestClient(app) as client:  # lifespan 化后 with 触发 startup/shutdown
+        assert client.get("/api/sessions").status_code == 200

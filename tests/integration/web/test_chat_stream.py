@@ -42,11 +42,10 @@ def test_chat_stream_yields_answer_end_and_done(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("agent_lg.web.app.create_chat_model", lambda: fake)
 
     app = create_app(settings=_settings(tmp_path), mount_static=False)
-    client = TestClient(app)
-
-    with client.stream("POST", "/api/chat/stream", json={"text": "hi"}) as resp:
-        assert resp.status_code == 200
-        body = "".join(resp.iter_text())
+    with TestClient(app) as client:  # lifespan 化后 with 触发 startup/shutdown
+        with client.stream("POST", "/api/chat/stream", json={"text": "hi"}) as resp:
+            assert resp.status_code == 200
+            body = "".join(resp.iter_text())
 
     frames = _parse_sse(body)
     types = [f["type"] for f in frames]
@@ -61,10 +60,9 @@ def test_chat_stream_reuses_session_id_when_provided(tmp_path, monkeypatch) -> N
     fake = _FakeLLM(responses=[AIMessage(content="ok")])
     monkeypatch.setattr("agent_lg.web.app.create_chat_model", lambda: fake)
     app = create_app(settings=_settings(tmp_path), mount_static=False)
-    client = TestClient(app)
-
-    with client.stream("POST", "/api/chat/stream",
-                       json={"session_id": "fixed123", "text": "hi"}) as resp:
-        body = "".join(resp.iter_text())
+    with TestClient(app) as client:  # lifespan 化后 with 触发 startup/shutdown
+        with client.stream("POST", "/api/chat/stream",
+                           json={"session_id": "fixed123", "text": "hi"}) as resp:
+            body = "".join(resp.iter_text())
     frames = _parse_sse(body)
     assert all(f["session_id"] == "fixed123" for f in frames)

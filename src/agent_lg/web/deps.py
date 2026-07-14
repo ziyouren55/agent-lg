@@ -20,6 +20,7 @@ class WebState:
     archive_dir: Path
     settings: Settings
     channels: dict[str, EventChannel] = field(default_factory=dict)
+    tool_names: list[str] = field(default_factory=list)  # 可观测/测试用；routes 不依赖
 
 
 def get_web_state(request: Request) -> WebState:

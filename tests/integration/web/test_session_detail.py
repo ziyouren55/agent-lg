@@ -29,8 +29,8 @@ def test_session_detail_returns_frames(tmp_path) -> None:
     w.append_new([UserText(content="q1"), AssistantText(content="a1")])
 
     app = create_app(settings=s, mount_static=False)
-    client = TestClient(app)
-    resp = client.get("/api/sessions/hist1")
+    with TestClient(app) as client:  # lifespan 化后 with 触发 startup/shutdown
+        resp = client.get("/api/sessions/hist1")
     assert resp.status_code == 200
     data = resp.json()
     assert data["session_id"] == "hist1"
@@ -41,6 +41,6 @@ def test_session_detail_returns_frames(tmp_path) -> None:
 
 def test_session_detail_404_unknown(tmp_path) -> None:
     app = create_app(settings=_settings(tmp_path), mount_static=False)
-    client = TestClient(app)
-    resp = client.get("/api/sessions/nope")
+    with TestClient(app) as client:  # lifespan 化后 with 触发 startup/shutdown
+        resp = client.get("/api/sessions/nope")
     assert resp.status_code == 404

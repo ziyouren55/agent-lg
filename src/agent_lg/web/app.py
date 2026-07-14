@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from langgraph.checkpoint.memory import InMemorySaver
 
 from agent_lg.archive.paths import resolve_archive_dir
+from agent_lg.cli.subagent_assembly import assemble_subagent_tool
 from agent_lg.config.settings import Settings, get_settings
 from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
+from agent_lg.mcp import McpManager
 from agent_lg.runtime.checkpoint import make_repl_serde
-from agent_lg.cli.subagent_assembly import assemble_subagent_tool
 from agent_lg.tools.assembly import assemble_tools
 from agent_lg.web.deps import WebState
 from agent_lg.web.routes import router
@@ -22,34 +23,43 @@ _logger = logging.getLogger(__name__)
 
 
 def create_app(*, settings: Settings | None = None, mount_static: bool = True) -> FastAPI:
-    """构造 FastAPI app。mount_static=True 时挂 frontend/dist（Task 8 补）。"""
+    """构造 FastAPI app。MCP + graph 装配在 lifespan（uvicorn 真 loop）内做。"""
     settings = settings or get_settings()
     llm = create_chat_model()
 
-    # assemble_tools 是 async；create_app 是同步工厂，用 asyncio.run 起临时 loop
-    # 装配工具（工厂在 uvicorn/TestClient 的 loop 之外被同步调用）
-    # 一版 web 用内置工具（不接 MCP，YAGNI；接 MCP 是 Future Work）
-    tools, _registry = asyncio.run(
-        assemble_tools(settings=settings, mcp_manager=None)
-    )
-    # 装配 spawn_subagent(与 CLI repl.py 同款契约):main_tools 不含 spawn_subagent,
-    # assemble_subagent_tool 追加它。默认子 tools 不含 spawn_subagent → 递归层数=1。
-    tools_for_main_agent = assemble_subagent_tool(
-        settings, tools, llm, timeout=settings.subagent_timeout_default_sec
-    )
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        # 在 uvicorn 真 loop 内，MCP 连接全程绑这一个 lifespan task。
+        # （create_app 的同步临时 loop 不能建 MCP 连接——loop 关则 anyio scope 悬空。）
+        mcp_manager: McpManager | None = None
+        if getattr(settings, "mcp_enabled", False):
+            mcp_manager = McpManager(settings=settings, cli_config_path=None)
+            await mcp_manager.start()  # 形态①：每 client 起 _lifecycle task
+        try:
+            # start-before-assemble（同 CLI Option A）：MCP 连好才拉工具
+            tools, _registry = await assemble_tools(
+                settings=settings, mcp_manager=mcp_manager
+            )
+            tools_for_main = assemble_subagent_tool(
+                settings, tools, llm, timeout=settings.subagent_timeout_default_sec
+            )
+            graph = build_react_graph(
+                llm=llm,
+                tools=tools_for_main,
+                checkpointer=InMemorySaver(serde=make_repl_serde()),
+            )
+            app.state.web = WebState(
+                app=graph,
+                archive_dir=resolve_archive_dir(settings),
+                settings=settings,
+                tool_names=[t.name for t in tools_for_main],  # 测试/可观测用
+            )
+            yield  # app 运行期，turn 复用 graph 里的 MCP 工具
+        finally:
+            if mcp_manager is not None:
+                await mcp_manager.stop()  # 形态①：enter/exit 同 task，无需 shield
 
-    graph = build_react_graph(
-        llm=llm,
-        tools=tools_for_main_agent,
-        checkpointer=InMemorySaver(serde=make_repl_serde()),
-    )
-
-    app = FastAPI(title="agent-lg web")
-    app.state.web = WebState(
-        app=graph,
-        archive_dir=resolve_archive_dir(settings),
-        settings=settings,
-    )
+    app = FastAPI(title="agent-lg web", lifespan=lifespan)
     app.include_router(router)
     # mount_static=True 时若 frontend/dist 存在，挂静态文件 + SPA fallback（Task 8）
     if mount_static:
