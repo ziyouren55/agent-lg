@@ -59,6 +59,15 @@
 - E2E 测试：真实 LLM，用 `E2E=true` 环境变量门控，默认跳过
 - 日常 `uv run pytest` 跑单元 + 集成；`E2E=true uv run pytest tests/e2e` 跑 E2E
 
+### 三条红线（防"全绿骗过 review"的虚假测试，2026-07-15 立）
+
+历史上多次踩坑"非单元测试全绿但测不出真实 bug"，根因统一是**被 mock/绕过的那一层恰好是被测契约**。因此定三条硬红线（审计依据 `mydocs/problems/2026-07-14-fake-test-audit.md`）：
+
+1. **禁止 mock 掉被测层本身**：测试声称验证的契约，不能落在被它 mock/monkeypatch/空壳掉的那层里（那样 bug 恰好藏在被换掉的层里，永远测不出）。`mock LLM` 是项目允许的边界；但若被 mock 的正是被测契约（如 monkeypatch `run_agent_stream` 来"验证"它内部行为），就是虚假测试。
+2. **E2E 不许空壳 + syscall 抄近路**：E2E 的触发通路必须匹配真实用户/真实运行时行为。例：终端 Ctrl+C 空闲期走 pt raw-mode 的 `\x03` 字节（用真 pty 写），不能用 `os.kill(pid, SIGINT)` 直发信号抄近路（那是任务期通路，绕过空闲期 binding 层）。App/依赖也不能全用空壳替身。
+3. **缺环境不许静默 skip**：靠 `skipif(缺 npx/dist/key)` 静默跳过 = "写了不跑"，比断言弱更隐蔽。缺依赖时改 `xfail(strict=True)` 或专门 CI job 保证至少一处真跑，别让整条测试在常规 CI 里从不执行。
+
+
 ## 变更记录纪律
 
 每完成一个里程碑：
