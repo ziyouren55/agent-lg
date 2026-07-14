@@ -15,6 +15,7 @@ def _settings(tmp_path):
         LLM_MODEL_ID="m", LLM_API_PROVIDER="litellm", LLM_MODEL_PROVIDER="openai",
         # archive 字段的真实 alias 是 AGENT_LG_ARCHIVE_ENABLED / AGENT_LG_ARCHIVE_DIR
         AGENT_LG_ARCHIVE_ENABLED=True, AGENT_LG_ARCHIVE_DIR=str(tmp_path / "archive"),
+        MCP_ENABLED=False,  # 显式关闭 MCP，避免测试尝试连真实 MCP server
     )
 
 

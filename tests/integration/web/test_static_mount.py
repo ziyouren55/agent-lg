@@ -13,6 +13,7 @@ def _settings(tmp_path):
         _env_file=None, LLM_API_KEY="k", LLM_BASE_URL="http://t",
         LLM_MODEL_ID="m", LLM_API_PROVIDER="litellm", LLM_MODEL_PROVIDER="openai",
         ARCHIVE_ENABLED=True, ARCHIVE_DIR=str(tmp_path / "archive"),
+        MCP_ENABLED=False,  # 显式关闭 MCP，避免测试尝试连真实 MCP server
     )
 
 
