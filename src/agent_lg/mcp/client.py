@@ -77,9 +77,12 @@ class McpClient:
         self._tools: list[BaseTool] = []
         self._started_at: datetime | None = None
 
-        # AsyncExitStack 管理 transport CM + session CM 两层
-        self._stack: AsyncExitStack | None = None
         self._session: Any | None = None
+        # 形态①:连接由专属 _lifecycle task 托管,保证 anyio CM enter/exit 同 task。
+        # _stack 不再由 connect/disconnect 直接持有;改由 _lifecycle 内 async with 管理。
+        self._lifecycle_task: asyncio.Task[None] | None = None
+        self._ready: asyncio.Event | None = None   # 连好/连失败 → set,解除 connect 阻塞
+        self._stop: asyncio.Event | None = None     # disconnect set → _lifecycle 退出 with
 
     # ---------- read-only accessors ----------
 
@@ -109,57 +112,76 @@ class McpClient:
 
     # ---------- lifecycle ----------
 
-    async def _try_connect_once(self) -> None:
-        """单次连接尝试。成功 → 设置 _stack / _session / _tools / 状态。
+    async def _enter_connection(self, stack: AsyncExitStack) -> None:
+        """把 transport/session enter 进传入的 stack,拉工具列表。失败抛异常。
 
-        失败 → 抛异常给 caller(reconnect_with_backoff 或 connect 本身)。
-        异常不在此处吞咽。
+        原 _try_connect_once,改为共用 _lifecycle 的 stack(不再自建/自 aclose)。
         """
+        transport_cm = self._transport_factory(self._config)
+        streams = await stack.enter_async_context(transport_cm)
+        read_stream = streams[0]
+        write_stream = streams[1]
+        list_roots_callback = self._build_roots_callback()
+        session = self._session_factory(
+            read_stream, write_stream, list_roots_callback=list_roots_callback,
+        )
+        self._session = await stack.enter_async_context(session)
+        self._register_roots_handler(self._session)
+        await self._session.initialize()
+        tools_result = await self._session.list_tools()
+        self._tools = [
+            mcp_tool_to_base_tool(t, server_name=self._name, call_fn=self._call_tool_impl)
+            for t in tools_result.tools
+        ]
+
+    async def _lifecycle(self) -> None:
+        """连接的专属常驻 task:enter → park → exit 全在本 task,满足 anyio 同-task 契约。
+
+        - 成功:async with 内建连接、拉工具、set ready、await stop(park)。
+        - 失败:异常记 failed + error,仍 set ready(别让 connect() 卡死)。
+        - stop 到来:退出 async with,__aexit__(aclose)在本 task 内跑。
+
+        remote(http/sse)重连在本方法内做 backoff(仍本 task,契约不破);
+        stdio 单次尝试(子进程死了重连意义不大,同现状)。
+        """
+        assert self._ready is not None and self._stop is not None
+        is_remote = isinstance(self._config, (HttpServerConfig, SseServerConfig))
         stack = AsyncExitStack()
         try:
-            transport_cm = self._transport_factory(self._config)
-            streams = await stack.enter_async_context(transport_cm)
-            # streams: (read, write) 或 (read, write, get_session_id) —— 只用前两
-            read_stream = streams[0]
-            write_stream = streams[1]
-
-            # Build the SDK-shaped list_roots_callback for real ClientSession.
-            # This is the production wiring path (mcp.ClientSession accepts
-            # list_roots_callback at __init__ time, not post-construction).
-            list_roots_callback = self._build_roots_callback()
-
-            session = self._session_factory(
-                read_stream, write_stream,
-                list_roots_callback=list_roots_callback,
-            )
-            self._session = await stack.enter_async_context(session)
-
-            # Keep the FakeSession-compatible post-construction path too —
-            # it's what the tests exercise via set_roots_handler.
-            self._register_roots_handler(self._session)
-
-            await self._session.initialize()
-
-            tools_result = await self._session.list_tools()
-            raw_tools = tools_result.tools
-            self._tools = [
-                mcp_tool_to_base_tool(
-                    t, server_name=self._name, call_fn=self._call_tool_impl,
-                )
-                for t in raw_tools
-            ]
-
-            self._stack = stack
-            self._status = McpServerStatus.connected
-            self._started_at = datetime.now(tz=timezone.utc)
-            self._error = None
-        except Exception:
-            # 尽力清理已入栈的 CM,异常向上抛
-            try:
-                await stack.aclose()
-            except Exception:  # noqa: BLE001
-                pass
-            raise
+            async with stack:
+                if is_remote:
+                    sleep_fn = self._reconnect_sleep_fn or asyncio.sleep
+                    ok = await reconnect_with_backoff(
+                        lambda: self._enter_connection(stack),
+                        delays_sec=[1.0, 2.0, 4.0],
+                        sleep_fn=sleep_fn,
+                    )
+                    if not ok:
+                        raise McpError("connection failed after retries")
+                else:
+                    await self._enter_connection(stack)  # stdio 单次,失败抛到下面 except
+                # 连接建立成功
+                self._status = McpServerStatus.connected
+                self._started_at = datetime.now(tz=timezone.utc)
+                self._error = None
+                self._ready.set()          # 通知 connect():连好了
+                await self._stop.wait()     # park:连接活着,turn 借 session 发请求
+            # 退出 async with → aclose 在本 task,anyio 满足
+        except Exception as exc:  # noqa: BLE001
+            self._status = McpServerStatus.failed
+            self._error = str(exc)
+            self._tools = []
+            self._session = None
+            _logger.warning("mcp server %r lifecycle failed: %s", self._name, exc)
+        finally:
+            # 清理运行态(_stack 已随 async with 退出关闭)
+            self._session = None
+            self._tools = []
+            # 正常断开:connected → disabled;failed 不覆盖(维持现状语义)
+            if self._status is McpServerStatus.connected:
+                self._status = McpServerStatus.disabled
+            if not self._ready.is_set():
+                self._ready.set()   # 兜底:任何未 set 路径都解除 connect 阻塞
 
     def _build_roots_callback(self) -> Callable[[object], Awaitable[object]] | None:
         """Return an async callable matching the SDK's list_roots_callback signature.
@@ -217,81 +239,31 @@ class McpClient:
             )
 
     async def connect(self) -> None:
-        """建立连接、initialize、拉 tool 列表。
-
-        - reconnect-safety 守护:如已有 _stack,先 disconnect 排空
-        - stdio: 单次尝试,失败即 failed(子进程死了重连意义不大)
-        - remote(http/sse): reconnect_with_backoff 3 次(1s/2s/4s)
-        - 所有异常 → 记 failed + error,不 raise(caller 是 Manager,
-          它遍历所有 client 时不该被单个失败打断)
-        """
-        if self._stack is not None:
-            # Reconnect path — drain the previous stack before starting a new one.
-            await self.disconnect()
-
-        is_remote = isinstance(self._config, (HttpServerConfig, SseServerConfig))
-
-        if is_remote:
-            sleep_fn = self._reconnect_sleep_fn or asyncio.sleep
-            ok = await reconnect_with_backoff(
-                self._try_connect_once,
-                delays_sec=[1.0, 2.0, 4.0],
-                sleep_fn=sleep_fn,
-            )
-            if not ok:
-                # backoff 已用尽;每次失败已在 reconnect_with_backoff 里 warning 过
-                self._status = McpServerStatus.failed
-                self._error = "connection failed after retries"
-                self._tools = []
-                self._session = None
-                self._stack = None
-                _logger.warning(
-                    "mcp server %r failed to connect after backoff", self._name,
-                )
-                return
-        else:
-            # stdio: 单次尝试
-            try:
-                await self._try_connect_once()
-            except Exception as exc:  # noqa: BLE001
-                self._status = McpServerStatus.failed
-                self._error = str(exc)
-                self._tools = []
-                self._session = None
-                self._stack = None
-                _logger.warning(
-                    "mcp server %r failed to connect: %s", self._name, exc
-                )
-                return
-
-        _logger.info(
-            "mcp server %r connected with %d tools",
-            self._name, len(self._tools),
+        """起 _lifecycle task,阻塞到 ready(连好或连失败)。对外行为等价原实现。"""
+        if self._lifecycle_task is not None:
+            await self.disconnect()   # reconnect-safety,同现状
+        self._ready = asyncio.Event()
+        self._stop = asyncio.Event()
+        self._status = McpServerStatus.connecting
+        self._lifecycle_task = asyncio.create_task(
+            self._lifecycle(), name=f"mcp-lifecycle-{self._name}"
         )
+        await self._ready.wait()   # 阻塞到连好/失败,等价原 connect 的"连好才返回"
 
     async def disconnect(self) -> None:
-        """关闭 session + transport。
-
-        - 未连接或已 disconnect → no-op
-        - connected 路径:关闭后 status 设为 disabled,让 Manager 层能区分
-          "运行时被 disable"vs"failed"vs"从未 connect"。
-        - failed 状态不被覆盖(由 connect() 自身维护)。
-        """
-        if self._stack is None:
+        """set stop → await task join。aclose 在 _lifecycle task 内跑,不在这里。"""
+        if self._lifecycle_task is None:
             return
+        if self._stop is not None:
+            self._stop.set()
         try:
-            await self._stack.aclose()
+            await self._lifecycle_task   # join;__aexit__(aclose)在 task 内执行
         except Exception as exc:  # noqa: BLE001
-            _logger.warning(
-                "mcp server %r disconnect error: %s", self._name, exc
-            )
+            _logger.warning("mcp server %r disconnect join error: %s", self._name, exc)
         finally:
-            self._stack = None
-            self._session = None
-            self._tools = []
-            # Only set disabled when transitioning from connected; do not overwrite failed.
-            if self._status is McpServerStatus.connected:
-                self._status = McpServerStatus.disabled
+            self._lifecycle_task = None
+            self._ready = None
+            self._stop = None
 
     async def _call_tool_impl(self, tool_name: str, args: dict[str, Any]) -> str:
         """给 adapter 用的回调。BaseTool ainvoke → 这里 → SDK session.call_tool。
