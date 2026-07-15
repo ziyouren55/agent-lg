@@ -16,6 +16,7 @@ from agent_lg.transcript import (
     AssistantText,
     Cancelled,
     Compaction,
+    FilePart,
     Part,
     StepStart,
     ToolCall,
@@ -38,7 +39,8 @@ _PartUnion = Annotated[
     | StepStart
     | TurnEnd
     | Compaction
-    | Cancelled,
+    | Cancelled
+    | FilePart,
     Field(discriminator="type"),
 ]
 _PartAdapter: TypeAdapter[Part] = TypeAdapter(_PartUnion)

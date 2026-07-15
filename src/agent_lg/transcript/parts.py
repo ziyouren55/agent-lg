@@ -84,4 +84,17 @@ class Cancelled(_PartBase):
     reason: str  # 开放字符串而非 Literal:未来 timeout/network_error 等扩展无需改 schema,derive 有 fallback
 
 
-Part = UserText | AssistantText | ToolCall | ToolResult | StepStart | TurnEnd | Compaction | Cancelled
+class FilePart(_PartBase):
+    """用户输入里的媒体附件(图片/PDF)。中立表示,不绑 provider。
+
+    字节不在这里 —— ref 指向 blob 层(<archive>/blobs/<hash>.<ext>)。
+    图片和 PDF 同型,靠 mime 区分(照 opencode FilePart 思路)。
+    设计见 mydocs/specs/2026-07-15-multimodal-input-design.md §2.1。
+    """
+    type: Literal["file"] = "file"
+    mime: str                    # "image/png" | "image/jpeg" | "application/pdf" | ...
+    ref: str                     # blob 引用: "blob:<sha256>"
+    filename: str | None = None  # 原始文件名(展示 + PDF 部分 provider 需要)
+
+
+Part = UserText | AssistantText | ToolCall | ToolResult | StepStart | TurnEnd | Compaction | Cancelled | FilePart
