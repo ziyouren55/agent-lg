@@ -202,7 +202,10 @@ class Transcript:
                         status=_map_tool_status(part.status),
                     )
                     messages.append(tool_msg)
-                    # openai 分支:媒体抽出,另拼一条合成 HumanMessage 紧跟其后
+                    # openai 分支:媒体抽出,另拼一条合成 HumanMessage 紧跟其后。
+                    # NOTE(future openai): 当前仅 anthropic 可达(openai 在 compat.prepare_messages 先报错)。
+                    # 将来接 openai 时,多 tool_call 批次里若媒体 ToolResult 不是最后一个,内联插 HumanMessage
+                    # 会打断同一 AIMessage 的 sibling ToolMessage 连续性(OpenAI 400)。届时须改为累积后统一 flush 到连续 ToolMessage 段之后。
                     extracted = _extract_unsupported_media(part, protocol)
                     if extracted:
                         messages.append(

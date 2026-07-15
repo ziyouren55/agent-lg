@@ -73,6 +73,19 @@ def test_empty_attachments_is_plain_tool_message(tmp_path):
     assert tool_msgs[0].content == "plain text"  # byte-for-byte plain string
 
 
+def test_protocol_none_ignores_attachments_plain_string(tmp_path):
+    """protocol=None (media_mode=False) → attachments 被忽略,返回纯字符串 ToolMessage。"""
+    archive = tmp_path / "archive"
+    fp = _store_png(archive)
+    tr = ToolResult(tool_call_id="c1", tool_name="read_media_file",
+                    content="已加载媒体文件 x.png", attachments=[fp])
+    msgs = Transcript(parts=[tr]).to_messages(protocol=None, archive_dir=archive)
+    tool_msgs = [m for m in msgs if isinstance(m, ToolMessage)]
+    assert len(tool_msgs) == 1
+    assert tool_msgs[0].content == "已加载媒体文件 x.png"  # 纯字符串,非 block list
+    assert not any(isinstance(m, HumanMessage) for m in msgs)
+
+
 def test_openai_pdf_in_tool_result_degrades_to_placeholder(tmp_path):
     archive = tmp_path / "archive"
     # store a fake pdf blob

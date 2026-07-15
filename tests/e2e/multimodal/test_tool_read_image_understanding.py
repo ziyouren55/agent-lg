@@ -25,6 +25,7 @@ import os
 import struct
 import uuid
 import zlib
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -79,7 +80,7 @@ def _last_llm_content(events: list[dict[str, Any]]) -> str:
 )
 @pytest.mark.asyncio
 async def test_agent_reads_image_via_tool_and_sees_color(
-    tmp_path: Any,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """真 anthropic — agent 用 read_media_file 读一张纯红图,回答须提及红色(red/红)。"""
