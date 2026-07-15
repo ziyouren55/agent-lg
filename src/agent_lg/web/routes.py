@@ -9,9 +9,12 @@ import asyncio
 from collections.abc import AsyncIterator
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+
+from agent_lg.media.blob import store_blob
+from agent_lg.transcript import FilePart
 
 from agent_lg.archive.reader import list_sessions, load_session
 from agent_lg.runtime.cancellation import CancellationToken
@@ -23,9 +26,16 @@ from agent_lg.web.history import project_history
 router = APIRouter(prefix="/api")
 
 
+class AttachmentRef(BaseModel):
+    ref: str
+    mime: str
+    filename: str | None = None
+
+
 class ChatRequest(BaseModel):
     session_id: str | None = None
     text: str
+    attachments: list[AttachmentRef] | None = None
 
 
 @router.post("/chat/stream")
@@ -38,8 +48,16 @@ async def chat_stream(
     web_state.channels[session_id] = channel
     token = CancellationToken()
 
+    attachments: list[FilePart] | None = None
+    if req.attachments:
+        attachments = [
+            FilePart(mime=a.mime, ref=a.ref, filename=a.filename)
+            for a in req.attachments
+        ]
+
     producer = asyncio.create_task(drive_turn(
         web_state=web_state, session_id=session_id, text=req.text, token=token,
+        attachments=attachments,
     ))
 
     async def _sse() -> AsyncIterator[str]:
@@ -54,6 +72,18 @@ async def chat_stream(
             web_state.channels.pop(session_id, None)
 
     return StreamingResponse(_sse(), media_type="text/event-stream")
+
+
+@router.post("/upload")
+async def upload(
+    file: UploadFile = File(...),
+    web_state: WebState = Depends(get_web_state),
+) -> dict[str, str]:
+    """收 multipart 字节 → store_blob → 返回 ref/mime/filename，前端消息带 ref。"""
+    data = await file.read()
+    mime = file.content_type or "application/octet-stream"
+    ref = store_blob(web_state.archive_dir, data, mime)
+    return {"ref": ref, "mime": mime, "filename": file.filename or ""}
 
 
 @router.get("/sessions")

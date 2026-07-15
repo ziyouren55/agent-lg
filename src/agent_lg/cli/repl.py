@@ -335,6 +335,23 @@ class Repl:
                 self._resume_lock_stack = None
 
     async def _run_turn(self, prompt: str, token: CancellationToken) -> None:
+        attachments = []
+        if self.settings is not None:
+            from agent_lg.archive.paths import resolve_archive_dir
+            from agent_lg.cli.attachments import parse_attachments
+            from agent_lg.errors import MediaError
+            try:
+                prompt, attachments = parse_attachments(
+                    prompt, resolve_archive_dir(self.settings)
+                )
+            except MediaError as exc:
+                self.console.print(Panel(
+                    f"{type(exc).__name__}: {exc}",
+                    title="附件错误",
+                    border_style="red",
+                ))
+                await self.renderer.finalize()
+                return
         try:
             await self.renderer.render(
                 run_turn(
@@ -343,6 +360,7 @@ class Repl:
                     token=token,
                     sink=self._sink,
                     recursion_config=self.recursion_config,
+                    attachments=attachments or None,
                 )
             )
         except AgentError as exc:

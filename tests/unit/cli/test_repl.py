@@ -154,6 +154,7 @@ def _install_fake_run_turn(
         token: Any = None,
         sink: Any = None,
         recursion_config: Any = None,
+        attachments: Any = None,
     ):
         idx = len(calls)
         calls.append(

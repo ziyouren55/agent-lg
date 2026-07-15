@@ -18,6 +18,7 @@ from agent_lg.archive.sanitize import sanitize_transcript
 from agent_lg.runtime.cancellation import CancellationToken
 from agent_lg.runtime.turn import run_turn
 from agent_lg.transcript.parts import Part
+from agent_lg.transcript import FilePart
 from agent_lg.web.deps import WebState
 from agent_lg.web.frames import DoneFrame, ErrorFrame
 from agent_lg.web.sse import SseTranslator
@@ -31,6 +32,7 @@ async def drive_turn(
     session_id: str,
     text: str,
     token: CancellationToken,
+    attachments: list[FilePart] | None = None,
 ) -> None:
     """跑一 turn，翻译事件推 channel。结束 publish done + close。"""
     channel = web_state.channels[session_id]
@@ -56,6 +58,7 @@ async def drive_turn(
             archive_thread_id=session_id,
             history_parts=history_parts,
             token=token,
+            attachments=attachments,
         ):
             for frame in translator.translate(ev):
                 seq_holder["seq"] = frame.seq + 1
