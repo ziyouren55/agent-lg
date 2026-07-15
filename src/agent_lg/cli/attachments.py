@@ -39,22 +39,26 @@ def _mime_for(path: Path) -> str:
 
 
 def parse_attachments(line: str, archive_dir: Path) -> tuple[str, list[FilePart]]:
-    """从 line 提取 @<path> token → 读字节（校验大小+类型）→ store_blob → FilePart。
+    """从 line 提取 @<path> token，仅当路径指向真实存在的文件时才当附件。
 
-    返回 (去掉 @token 的文本, FilePart 列表)。
-    路径不存在 / 读失败 → MediaError；类型不支持 → MediaUnsupportedError；
-    超大 → MediaError。调用方兜底展示，不让 REPL 崩。
+    @后不是真实文件 → 当普通文字保留（不抛错），因 @ 在自然语言/代码里常见。
+    真实文件但类型不支持 / 超大 → 抛 MediaUnsupportedError / MediaError
+    （用户明显想传该文件，应给明确反馈）。
+    返回 (剥掉已识别附件 token 的文本, FilePart 列表)。
     """
     parts: list[FilePart] = []
-    for match in _AT_TOKEN.finditer(line):
+
+    def _sub(match: re.Match[str]) -> str:
         raw = match.group(1)
         path = Path(raw).expanduser()
         if not path.is_file():
-            raise MediaError(f"附件路径不存在: {raw}")
+            return match.group(0)  # 不是真实文件 → 原样保留（含 @）
         mime = _mime_for(path)
         data = path.read_bytes()
-        validate_media(mime, len(data))
+        validate_media(mime, len(data))  # 真实文件不合规才抛
         ref = store_blob(archive_dir, data, mime)
         parts.append(FilePart(mime=mime, ref=ref, filename=path.name))
-    cleaned = _AT_TOKEN.sub("", line).strip()
+        return ""  # 已识别为附件 → 从文字剥掉
+
+    cleaned = _AT_TOKEN.sub(_sub, line).strip()
     return cleaned, parts
