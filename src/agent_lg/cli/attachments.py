@@ -13,12 +13,24 @@ from agent_lg.media.blob import store_blob
 from agent_lg.transcript import FilePart
 
 # 大小上限（align Anthropic）：图 ≤10MB、PDF ≤32MB（spec §4）。
-_MAX_IMAGE_BYTES = 10 * 1024 * 1024
-_MAX_PDF_BYTES = 32 * 1024 * 1024
-_SUPPORTED_MIMES = frozenset(
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_PDF_BYTES = 32 * 1024 * 1024
+SUPPORTED_MIMES = frozenset(
     {"image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"}
 )
 _AT_TOKEN = re.compile(r"@(\S+)")
+
+
+def validate_media(mime: str, size: int) -> None:
+    """校验 mime 在白名单 + size 不超上限。不合规抛 MediaUnsupportedError / MediaError。
+
+    CLI 与 web 上传共用，保证大小上限单点不漂移。
+    """
+    if mime not in SUPPORTED_MIMES:
+        raise MediaUnsupportedError(f"不支持的附件类型: {mime}")
+    cap = MAX_PDF_BYTES if mime == "application/pdf" else MAX_IMAGE_BYTES
+    if size > cap:
+        raise MediaError(f"附件过大({size} 字节 > {cap})")
 
 
 def _mime_for(path: Path) -> str:
@@ -40,12 +52,8 @@ def parse_attachments(line: str, archive_dir: Path) -> tuple[str, list[FilePart]
         if not path.is_file():
             raise MediaError(f"附件路径不存在: {raw}")
         mime = _mime_for(path)
-        if mime not in _SUPPORTED_MIMES:
-            raise MediaUnsupportedError(f"不支持的附件类型 {mime}: {raw}")
         data = path.read_bytes()
-        cap = _MAX_PDF_BYTES if mime == "application/pdf" else _MAX_IMAGE_BYTES
-        if len(data) > cap:
-            raise MediaError(f"附件过大({len(data)} 字节 > {cap}): {raw}")
+        validate_media(mime, len(data))
         ref = store_blob(archive_dir, data, mime)
         parts.append(FilePart(mime=mime, ref=ref, filename=path.name))
     cleaned = _AT_TOKEN.sub("", line).strip()

@@ -13,6 +13,8 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from agent_lg.cli.attachments import validate_media
+from agent_lg.errors import MediaError
 from agent_lg.media.blob import store_blob
 from agent_lg.transcript import FilePart
 
@@ -79,9 +81,13 @@ async def upload(
     file: UploadFile = File(...),
     web_state: WebState = Depends(get_web_state),
 ) -> dict[str, str]:
-    """收 multipart 字节 → store_blob → 返回 ref/mime/filename，前端消息带 ref。"""
+    """收 multipart 字节 → 校验类型/大小 → store_blob → 返回 ref/mime/filename。"""
     data = await file.read()
     mime = file.content_type or "application/octet-stream"
+    try:
+        validate_media(mime, len(data))
+    except MediaError as exc:  # 含 MediaUnsupportedError 子类
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     ref = store_blob(web_state.archive_dir, data, mime)
     return {"ref": ref, "mime": mime, "filename": file.filename or ""}
 
