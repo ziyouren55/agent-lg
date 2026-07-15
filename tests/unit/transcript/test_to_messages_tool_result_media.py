@@ -1,4 +1,6 @@
 # tests/unit/transcript/test_to_messages_tool_result_media.py
+import struct
+import zlib
 from pathlib import Path
 
 from langchain_core.messages import HumanMessage, ToolMessage
@@ -10,7 +12,6 @@ from agent_lg.transcript.transcript import Transcript
 
 def _store_png(archive: Path) -> FilePart:
     # minimal 1x1 PNG bytes; content doesn't matter for structure assertions
-    import struct, zlib
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag+data) & 0xFFFFFFFF)
     png = (b"\x89PNG\r\n\x1a\n"

@@ -24,7 +24,6 @@ from ._internal import (
     _file_part_block_or_placeholder,
     _make_ai_message,
     _map_tool_status,
-    _supports_media_in_tool_result,
     _synthetic_media_human_message,
     _tool_result_content_blocks,
 )
