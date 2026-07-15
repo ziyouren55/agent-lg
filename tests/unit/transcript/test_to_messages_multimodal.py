@@ -92,3 +92,32 @@ def test_helper_raises_media_unsupported_directly(tmp_path):
     fp = FilePart(mime="application/pdf", ref=ref, filename="d.pdf")
     with pytest.raises(MediaUnsupportedError):
         _file_part_to_block(fp, "openai", tmp_path)
+
+
+def test_unknown_mime_degrades_to_text_placeholder(tmp_path):
+    # 未知 mime(非 image/非 pdf)走 _file_part_to_block 最后一行 raise,
+    # 被 to_messages 的 placeholder wrapper 兜住 → 文本占位,不崩。
+    ref = store_blob(tmp_path, b"video-bytes", "video/mp4")
+    fp = FilePart(mime="video/mp4", ref=ref, filename="clip.mp4")
+    t = Transcript.from_parts([UserText(content="看视频"), fp])
+    msgs = t.to_messages(protocol="anthropic", archive_dir=tmp_path)
+    block = msgs[0].content[1]
+    assert block["type"] == "text"
+    assert "clip.mp4" in block["text"]
+
+
+def test_multiple_fileparts_after_one_usertext_merge_into_one_message(tmp_path):
+    # UserText 后连续 2 个 FilePart 应合成一个 HumanMessage(1 text + 2 image blocks),
+    # 守护 lookahead 循环的 i 指针无 off-by-one。
+    ref1 = store_blob(tmp_path, b"img-one", "image/png")
+    ref2 = store_blob(tmp_path, b"img-two", "image/jpeg")
+    fp1 = FilePart(mime="image/png", ref=ref1, filename="a.png")
+    fp2 = FilePart(mime="image/jpeg", ref=ref2, filename="b.jpg")
+    t = Transcript.from_parts([UserText(content="看这两张"), fp1, fp2])
+    msgs = t.to_messages(protocol="anthropic", archive_dir=tmp_path)
+    assert len(msgs) == 1  # 合成一个,不是三个
+    blocks = msgs[0].content
+    assert len(blocks) == 3  # text + image + image
+    assert blocks[0] == {"type": "text", "text": "看这两张"}
+    assert blocks[1]["type"] == "image" and blocks[1]["mime_type"] == "image/png"
+    assert blocks[2]["type"] == "image" and blocks[2]["mime_type"] == "image/jpeg"
