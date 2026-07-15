@@ -29,6 +29,7 @@ workspace/
 .cache/
 .agent-lg/
 .chroma
+.superpowers/
 
 # Testing
 .pytest_cache/
