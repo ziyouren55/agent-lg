@@ -126,3 +126,49 @@ async def test_wrap_content_tool_zero_regression():
     assert isinstance(out, ToolMessage)
     assert out.content == "got hi"
     assert getattr(out, "artifact", None) is None
+
+
+@pytest.mark.asyncio
+async def test_wrap_async_content_and_artifact_preserved():
+    """async content_and_artifact 工具:artifact 同样存活(走 .coroutine 直调)。"""
+    @tool(response_format="content_and_artifact")
+    async def amedia(x: str) -> tuple[str, list]:
+        """async media tool"""
+        return f"summary {x}", [{"ref": "blob:async"}]
+
+    wrapped = wrap_tool(amedia, timeout=30.0)
+    out = await wrapped.ainvoke(
+        {"name": "amedia", "args": {"x": "hi"}, "type": "tool_call", "id": "c3"}
+    )
+    assert isinstance(out, ToolMessage)
+    assert out.content == "summary hi"
+    assert out.artifact == [{"ref": "blob:async"}]
+
+
+@pytest.mark.asyncio
+async def test_content_and_artifact_emits_single_tool_end_event():
+    """content_and_artifact 工具在事件流里只 emit 一次 on_tool_end(带 ToolMessage)。
+
+    根因回归守护:wrap 的旧实现用 `t.ainvoke(ToolCall)` 调内层,会把内层的
+    on_tool_end 冒泡出来,导致外层 wrapper 自己 astream 时出现两次带 ToolMessage
+    的 on_tool_end —— CLI render 的 isinstance(ToolMessage) 过滤挡不住,面板画两次。
+    根治后 _runner 直接调底层 func/coroutine 拿 (content, artifact),不嵌套事件。
+    """
+    @tool(response_format="content_and_artifact")
+    def media(x: str) -> tuple[str, list]:
+        """media tool"""
+        return f"summary {x}", [{"ref": "blob:xyz"}]
+
+    wrapped = wrap_tool(media, timeout=30.0)
+    tool_end_with_toolmessage = 0
+    async for ev in wrapped.astream_events(
+        {"name": "media", "args": {"x": "hi"}, "type": "tool_call", "id": "c4"},
+        version="v2",
+    ):
+        if ev.get("event") == "on_tool_end" and isinstance(
+            ev["data"]["output"], ToolMessage
+        ):
+            tool_end_with_toolmessage += 1
+    assert tool_end_with_toolmessage == 1, (
+        f"应只 emit 一次带 ToolMessage 的 on_tool_end,实际 {tool_end_with_toolmessage} 次"
+    )

@@ -36,31 +36,47 @@ def wrap_tool(t: BaseTool, *, timeout: float) -> BaseTool:
     给"包一层"用的标准入口。
 
     response_format 透传:content_and_artifact 工具(如 read_media_file)必须保留
-    该契约,否则 artifact 被吞。内层 ainvoke 用普通 dict 调会返回 str(吞 artifact),
-    用 ToolCall 格式调才返回带 artifact 的 ToolMessage;外层解包 ToolCall 时不保证
-    透传 tool_call_id,故 content_and_artifact 分支用合成 id 稳定走 ToolCall 路径。
+    该契约,否则 artifact 被吞。为拿回 (content, artifact) 且**不冒泡内层事件**,
+    直接调内层 StructuredTool 的底层 .func/.coroutine(它们原样返回 tuple),而非
+    t.ainvoke() —— 后者会嵌套触发内层 on_tool_end,导致外层 astream 出现两次带
+    ToolMessage 的 on_tool_end(CLI render 挡不住 → 面板画两次)。
     见 mydocs/specs/2026-07-15-multimodal-tool-result-design.md §2.3。
     """
     response_format = getattr(t, "response_format", "content")
+    # content_and_artifact 分支直调底层原函数(不触发嵌套事件);仅 StructuredTool
+    # 挂 .func/.coroutine。非 StructuredTool 的 c_and_a 工具(理论上,当前项目无)
+    # 无底层函数可直调,兜底走 ToolCall-ainvoke(功能正确,代价是那次会冒泡内层事件)。
+    inner_func = getattr(t, "func", None)
+    inner_coro = getattr(t, "coroutine", None)
 
     async def _runner(**kwargs: Any) -> Any:
         current_token().raise_if_cancelled()
         tool_call_id = kwargs.pop("tool_call_id", None)
         try:
             if response_format == "content_and_artifact":
-                # 用 ToolCall 格式调内层才能拿回 artifact(普通 dict 会吞掉它)。
-                # 外层不保证透传 tool_call_id,fallback 合成 id 稳定走 ToolCall 路径。
-                tm = await asyncio.wait_for(
-                    t.ainvoke({
-                        "name": t.name,
-                        "args": kwargs,
-                        "type": "tool_call",
-                        "id": tool_call_id or "wrap-synthetic",
-                    }),
-                    timeout=timeout,
-                )
-                # 返回 (content, artifact) tuple 让外层 StructuredTool 二次封装。
-                return tm.content, tm.artifact
+                # 直调底层原函数拿 (content, artifact),不经 t.ainvoke → 不冒泡内层事件。
+                if inner_coro is not None:
+                    content_artifact = await asyncio.wait_for(
+                        inner_coro(**kwargs), timeout=timeout
+                    )
+                elif inner_func is not None:
+                    content_artifact = await asyncio.wait_for(
+                        asyncio.to_thread(inner_func, **kwargs), timeout=timeout
+                    )
+                else:
+                    # 兜底:无底层函数(非 StructuredTool),退回 ToolCall-ainvoke。
+                    tm = await asyncio.wait_for(
+                        t.ainvoke({
+                            "name": t.name,
+                            "args": kwargs,
+                            "type": "tool_call",
+                            "id": tool_call_id or "wrap-synthetic",
+                        }),
+                        timeout=timeout,
+                    )
+                    return tm.content, tm.artifact
+                # 底层原函数返回 (content, artifact) tuple,外层 StructuredTool 二次封装。
+                return content_artifact
             # content 工具:原逻辑不变。若内层含 InjectedToolCallId,ainvoke 必须用
             # ToolCall 格式(含顶层 tool_call_id)。
             if tool_call_id is not None:
