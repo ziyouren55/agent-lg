@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { streamChat } from '../composables/useChat'
+import type { Attachment } from '../composables/useChat'
 import type { Frame } from '../frames'
 
 export interface ToolCallCard {
@@ -203,7 +204,7 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  async function send(text: string): Promise<void> {
+  async function send(text: string, attachments?: Attachment[]): Promise<void> {
     if (isStreaming.value || !text.trim()) return
     isStreaming.value = true
 
@@ -217,7 +218,11 @@ export const useChatStore = defineStore('chat', () => {
     const controller = new AbortController()
     try {
       await streamChat(
-        { session_id: currentSessionId.value ?? undefined, text },
+        {
+          session_id: currentSessionId.value ?? undefined,
+          text,
+          ...(attachments && attachments.length > 0 ? { attachments } : {}),
+        },
         (frame) => applyFrame(frame),
         controller.signal,
       )

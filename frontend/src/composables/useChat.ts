@@ -1,8 +1,30 @@
 import type { Frame } from '../frames'
 
+export interface Attachment {
+  ref: string
+  mime: string
+  filename?: string
+}
+
+/** Upload a file to /api/upload, returns the attachment ref metadata. */
+export async function uploadFile(file: File): Promise<Attachment> {
+  const form = new FormData()
+  form.append('file', file)
+  const resp = await fetch('/api/upload', { method: 'POST', body: form })
+  if (!resp.ok) {
+    let detail = resp.statusText
+    try {
+      const json = await resp.json() as { detail?: string }
+      if (json.detail) detail = json.detail
+    } catch { /* ignore parse errors */ }
+    throw new Error(`Upload failed: ${detail}`)
+  }
+  return resp.json() as Promise<Attachment>
+}
+
 // SSE 解析：从 fetch response stream 读 data: 行，逐帧回调。
 export async function streamChat(
-  body: { session_id?: string; text: string },
+  body: { session_id?: string; text: string; attachments?: Attachment[] },
   onFrame: (f: Frame) => void,
   signal?: AbortSignal,
 ): Promise<void> {
