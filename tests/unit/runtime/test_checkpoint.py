@@ -12,38 +12,22 @@
 from __future__ import annotations
 
 from agent_lg.runtime.checkpoint import ALLOWED_MSGPACK_TYPES
-from agent_lg.transcript.parts import (
-    AssistantText,
-    Cancelled,
-    Compaction,
-    TurnEnd,
-    StepStart,
-    ToolCall,
-    ToolResult,
-    UserText,
-)
 
 
 def test_all_part_types_are_in_msgpack_allowlist() -> None:
-    """transcript 模块定义的所有具体 Part 类都必须出现在白名单 tuple 里。
+    """Part 联合里每个成员都必须在 ALLOWED_MSGPACK_TYPES 白名单里。
 
-    加新 Part 类型时这条会挂——提示同步 ALLOWED_MSGPACK_TYPES。
-    用 hardcode 的 6 类列表（而非反射 Part Union）是为了让"加了新类没加白名单"
-    在测试里立刻失败，而不是反射 Union 自动收集导致漏检。
+    动态从 Part 联合派生成员(不手写清单)——这样加新 Part 类型时若忘了同步
+    白名单,本测自动挂,不会像手写清单那样连测试一起漏。
+    历史 bug: FilePart 曾漏进白名单,跨 turn checkpoint 反序列化退化成 dict。
     """
-    all_part_types = {
-        UserText,
-        AssistantText,
-        ToolCall,
-        ToolResult,
-        StepStart,
-        TurnEnd,
-        Compaction,
-        Cancelled,
-    }
+    from typing import get_args
+    from agent_lg.transcript import Part
+
+    part_members = set(get_args(Part))
     allowlist_set = set(ALLOWED_MSGPACK_TYPES)
-    missing = all_part_types - allowlist_set
+    missing = part_members - allowlist_set
     assert not missing, (
         f"Part 类型 {missing} 没在 runtime.checkpoint.ALLOWED_MSGPACK_TYPES 里——"
-        "跨轮 checkpoint 反序列化会默默丢失这些类型的数据"
+        f"加新 Part 类型必须同步白名单,否则跨轮 checkpoint 反序列化默默退化成 dict。"
     )

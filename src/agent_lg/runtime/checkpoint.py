@@ -19,6 +19,7 @@ from agent_lg.transcript import (
     AssistantText,
     Cancelled,
     Compaction,
+    FilePart,
     StepStart,
     ToolCall,
     ToolResult,
@@ -39,6 +40,7 @@ ALLOWED_MSGPACK_TYPES: tuple[type, ...] = (
     StepStart,
     TurnEnd,
     Cancelled,
+    FilePart,
 )
 
 
