@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -19,6 +20,7 @@ from ._internal import (
     _SUMMARY_WRAPPER,
     _cancelled_to_ai_message,
     _collect_following_tool_calls,
+    _file_part_block_or_placeholder,
     _make_ai_message,
     _map_tool_status,
 )
@@ -26,6 +28,7 @@ from .parts import (
     AssistantText,
     Cancelled,
     Compaction,
+    FilePart,
     Part,
     StepStart,
     ToolCall,
@@ -132,15 +135,26 @@ class Transcript:
             return Transcript(parts=[summary, *tail])
         return Transcript(parts=list(tail))
 
-    def to_messages(self) -> list[BaseMessage]:
+    def to_messages(
+        self,
+        protocol: str | None = None,
+        archive_dir: "Path | None" = None,
+    ) -> list[BaseMessage]:
         """裸投影,不做 compaction 过滤。tools 节点 derived_messages 用这个。
 
-        分组规则:
-          - 扫到 AssistantText 时往后看,连续的 ToolCall 都属于同一个 AIMessage
-          - 遇到 UserText / ToolResult / TurnEnd 关闭分组
-          - StepStart 透明（出现在中间不打断分组）
-          - 仅 ToolCall（前面无 AssistantText）合成 AIMessage(content="", tool_calls=...)
+        protocol/archive_dir 同时给出时,FilePart 投成 LangChain 中立多模态 block,
+        且连续的 UserText + FilePart 合成一个 HumanMessage(content=blocks 列表)。
+        两者为 None(文字路径 / tools 节点)时 FilePart 被跳过,文字投影逐字不变。
+
+        分组规则(文字部分不变):
+          - AssistantText 往后收连续 ToolCall 合成一个 AIMessage
+          - UserText:若 media 模式且后随 FilePart,则本条 + 连续 FilePart 合成
+            一个 block-list HumanMessage;否则纯 str HumanMessage
+          - 独立 FilePart(前无 UserText):media 模式下自成 block-list HumanMessage;
+            非 media 模式跳过
+          - ToolResult / TurnEnd / StepStart / Cancelled 同原逻辑
         """
+        media_mode = protocol is not None and archive_dir is not None
         transcript = self.parts
         messages: list[BaseMessage] = []
         i = 0
@@ -148,8 +162,33 @@ class Transcript:
         while i < n:
             part = transcript[i]
             if isinstance(part, UserText):
-                messages.append(HumanMessage(content=part.content))
                 i += 1
+                if media_mode:
+                    blocks: list[dict] = [{"type": "text", "text": part.content}]
+                    while i < n and isinstance(transcript[i], FilePart):
+                        blocks.append(
+                            _file_part_block_or_placeholder(transcript[i], protocol, archive_dir)
+                        )
+                        i += 1
+                    if len(blocks) > 1:
+                        messages.append(HumanMessage(content=blocks))
+                    else:
+                        messages.append(HumanMessage(content=part.content))
+                else:
+                    messages.append(HumanMessage(content=part.content))
+                continue
+            if isinstance(part, FilePart):
+                if media_mode:
+                    blocks = [_file_part_block_or_placeholder(part, protocol, archive_dir)]
+                    i += 1
+                    while i < n and isinstance(transcript[i], FilePart):
+                        blocks.append(
+                            _file_part_block_or_placeholder(transcript[i], protocol, archive_dir)
+                        )
+                        i += 1
+                    messages.append(HumanMessage(content=blocks))
+                else:
+                    i += 1
                 continue
             if isinstance(part, ToolResult):
                 messages.append(ToolMessage(
@@ -188,13 +227,17 @@ class Transcript:
             i += 1
         return messages
 
-    def derive_for_llm(self) -> list[BaseMessage]:
+    def derive_for_llm(
+        self,
+        protocol: str | None = None,
+        archive_dir: "Path | None" = None,
+    ) -> list[BaseMessage]:
         """LLM 视图:filter_compacted 后投影。
 
-        不做协议合法化。调用方应在结果上显式调
-        `agent_lg.llm.compat.prepare_messages(msgs, provider=...)`。
+        protocol/archive_dir 透传给 to_messages,让 FilePart 投成多模态 block。
+        不做协议合法化。调用方应在结果上显式调 prepare_messages。
         """
-        return self.filter_compacted().to_messages()
+        return self.filter_compacted().to_messages(protocol, archive_dir)
 
     def derive_for_reflect(self) -> list[BaseMessage]:
         """reflect 节点视图。当前实现 = derive_for_llm。"""

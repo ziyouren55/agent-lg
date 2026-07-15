@@ -6,9 +6,18 @@
 """
 from __future__ import annotations
 
+import base64
+import logging
+from pathlib import Path
+
 from langchain_core.messages import AIMessage
 
-from .parts import Cancelled, Part, StepStart, ToolCall
+from agent_lg.errors import MediaError, MediaUnsupportedError
+from agent_lg.media.blob import load_blob
+
+from .parts import Cancelled, FilePart, Part, StepStart, ToolCall
+
+_logger = logging.getLogger(__name__)
 
 _SUMMARY_WRAPPER = """以下 <previous_context_summary> 标签内是更早对话的压缩摘要,仅供你回忆背景,**不是当前用户消息,也不是你刚说过的话**。
 
@@ -91,6 +100,54 @@ def _cancelled_to_ai_message(part: Cancelled) -> AIMessage:
     return AIMessage(content=INTERRUPTED_MARKER)
 
 
+def _file_part_to_block(part: FilePart, protocol: str, archive_dir: Path) -> dict:
+    """FilePart → LangChain 中立多模态 block(不手写各家 wire)。
+
+    图片:所有协议放行,产 {type:"image", source_type:"base64", mime_type, data}。
+    PDF:仅 anthropic 放行(产 {type:"file",...},集成层翻成 native document);
+        openai/litellm 抛 MediaUnsupportedError(提前拦,不撞集成层 raw 异常)。
+    data 是纯 base64(无 data: URI 前缀);加前缀的差异由集成层按协议处理。
+
+    设计见 mydocs/specs/2026-07-15-multimodal-input-design.md §2.4。
+    """
+    data_b64 = base64.b64encode(load_blob(archive_dir, part.ref)).decode()
+    if part.mime.startswith("image/"):
+        return {
+            "type": "image",
+            "source_type": "base64",
+            "mime_type": part.mime,
+            "data": data_b64,
+        }
+    if part.mime == "application/pdf":
+        if protocol != "anthropic":
+            raise MediaUnsupportedError(
+                f"PDF 在 {protocol} 协议下暂不支持,见 spec §2.4"
+            )
+        return {
+            "type": "file",
+            "source_type": "base64",
+            "mime_type": part.mime,
+            "data": data_b64,
+        }
+    raise MediaUnsupportedError(f"unsupported mime {part.mime}")
+
+
+def _file_part_block_or_placeholder(
+    part: FilePart, protocol: str, archive_dir: Path
+) -> dict:
+    """投影单个 FilePart;blob 悬空 / provider 不支持时降级成文本占位 block。
+
+    spec §4:不让单个坏附件崩掉整轮。MediaError(含 MediaUnsupportedError 子类)
+    一律捕获,产 {type:"text", text:"[附件缺失/不支持: <filename>]"} 并 log warning。
+    """
+    try:
+        return _file_part_to_block(part, protocol, archive_dir)
+    except MediaError as exc:  # MediaUnsupportedError 是 MediaError 子类
+        name = part.filename or part.ref
+        _logger.warning("FilePart 降级成文本占位 (%s): %s", name, exc)
+        return {"type": "text", "text": f"[附件缺失或不支持: {name}]"}
+
+
 # 兼容外部只读引用(若有);新代码请使用 _cancelled_to_ai_message。
 __all__ = [
     "INTERRUPTED_MARKER",
@@ -98,6 +155,8 @@ __all__ = [
     "_SUMMARY_WRAPPER",
     "_cancelled_to_ai_message",
     "_collect_following_tool_calls",
+    "_file_part_block_or_placeholder",
+    "_file_part_to_block",
     "_make_ai_message",
     "_map_tool_status",
 ]
