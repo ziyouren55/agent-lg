@@ -15,6 +15,7 @@ from agent_lg.transcript.parts import (
     AssistantText,
     Cancelled,
     Compaction,
+    FilePart,
     Part,
     StepStart,
     ToolCall,
@@ -41,6 +42,25 @@ except ImportError:
     )
 
 
+# 视觉 token 保守常量:tiktoken 估不了视觉 token(模型架构+分辨率决定),
+# 且绝不能把 base64 喂 cl100k_base(会算出几万假 token)。宁高勿低防溢出。
+# 精确视觉 token(Anthropic 宽×高/750、PDF 页数)记 Future(spec §2.5)。
+_VISUAL_TOKENS_IMAGE = 1600
+_VISUAL_TOKENS_PDF = 2000
+
+
+def _visual_token_budget(transcript: list[Part]) -> int:
+    """累加 transcript 里 FilePart 的保守视觉 token 预算(不经分词器)。"""
+    total = 0
+    for p in transcript:
+        if isinstance(p, FilePart):
+            if p.mime == "application/pdf":
+                total += _VISUAL_TOKENS_PDF
+            else:
+                total += _VISUAL_TOKENS_IMAGE
+    return total
+
+
 def estimate_chars(transcript: list[Part]) -> int:
     """累加 transcript 里"喂给模型会变成 token 的可见文本"。
 
@@ -57,6 +77,8 @@ def estimate_chars(transcript: list[Part]) -> int:
             total += len(part.content)
         elif isinstance(part, (StepStart, TurnEnd, Compaction, Cancelled)):
             pass
+        elif isinstance(part, FilePart):
+            pass  # 媒体字节不算 chars(chars 语义对媒体不适用)
         else:
             raise TypeError(f"estimate_chars: unhandled Part type {type(part).__name__}")
     return total
@@ -109,7 +131,10 @@ def estimate_tokens(
             chars_total += len(tools_schema_text)
         if system_prompt_text:
             chars_total += len(system_prompt_text)
-        return TokenEstimate(tokens=chars_total // 4, precision="chars")
+        return TokenEstimate(
+            tokens=chars_total // 4 + _visual_token_budget(transcript),
+            precision="chars",
+        )
     parts_text: list[str] = []
     body = _serialize_for_tokenize(transcript)
     if body:
@@ -121,7 +146,7 @@ def estimate_tokens(
     text = "\n".join(parts_text)
     raw = len(_ENC.encode(text)) if text else 0
     return TokenEstimate(
-        tokens=int(raw * calibration),
+        tokens=int(raw * calibration) + _visual_token_budget(transcript),
         precision="tokenizer",
     )
 
@@ -149,6 +174,8 @@ def _serialize_for_tokenize(transcript: list[Part]) -> str:
             parts.append(p.content)
         elif isinstance(p, (StepStart, TurnEnd, Compaction, Cancelled)):
             pass  # structural markers, no text content
+        elif isinstance(p, FilePart):
+            pass  # 绝不喂 base64 给 tokenizer(spec §2.5)
         else:
             raise TypeError(f"_serialize_for_tokenize: unhandled Part type {type(p).__name__}")
     return "\n".join(parts)
