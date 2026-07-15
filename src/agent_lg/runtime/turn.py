@@ -39,6 +39,7 @@ from agent_lg.runtime.cancellation import (
 from agent_lg.transcript import (
     AssistantText,
     Cancelled,
+    FilePart,
     INTERRUPTED_TOOL_MARKER,
     Part,
     ToolResult,
@@ -429,6 +430,7 @@ async def run_turn(
     recursion_config: RuntimeRecursionConfig | None = None,
     history_parts: list[Part] | None = None,
     archive_thread_id: str | None = None,
+    attachments: list[FilePart] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """跑一轮 agent，吐 LangGraph astream_events v2 的事件流。支持续杯。
 
@@ -451,6 +453,7 @@ async def run_turn(
             且 archive 入口只写本轮新 Part(不重写 history_parts,防 archive 二次增长)。
         archive_thread_id: 可选。archive 文件名用它(web 传稳定 session_id,与临时
             checkpoint thread_id 解耦)。None 时回退 thread_id(CLI 原行为)。
+        attachments: 可选媒体附件 FilePart 列表;None 时纯文字路径不变。
 
     Yields:
         astream_events v2 的事件 dict（on_chat_model_end / on_tool_end /
@@ -472,16 +475,16 @@ async def run_turn(
     cfg = recursion_config or RuntimeRecursionConfig.from_settings(settings)
 
     if history_parts is not None:
-        # web:历史(已 sanitize)+ 本轮 UserText。临时空 checkpoint namespace 上,
-        # operator.add reducer 使 [*history, 本轮] 等价 seed。
+        # web:历史(已 sanitize)+ 本轮 UserText + attachments。
         new_user = UserText(content=user_input)
-        base = initial_react_state(user_input)
-        inputs = {**base, "transcript": [*history_parts, new_user]}
-        _entry_archive_parts: list[Part] = [new_user]   # archive 入口只写本轮新 Part
+        base = initial_react_state(user_input, attachments)
+        new_parts: list[Part] = [new_user, *(attachments or [])]
+        inputs = {**base, "transcript": [*history_parts, *new_parts]}
+        _entry_archive_parts: list[Part] = list(new_parts)  # archive 入口写本轮新 Part
     else:
-        # CLI:只本轮 UserText,靠 checkpoint 跨轮累积。
-        inputs = initial_react_state(user_input)
-        _entry_archive_parts = list(inputs["transcript"])   # 原行为:写全部(就是本轮)
+        # CLI:只本轮 UserText + attachments,靠 checkpoint 跨轮累积。
+        inputs = initial_react_state(user_input, attachments)
+        _entry_archive_parts = list(inputs["transcript"])   # 本轮 UserText + attachments
 
     config: dict[str, Any] = {"recursion_limit": cfg.soft_limit}
     if thread_id is not None:

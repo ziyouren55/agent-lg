@@ -26,6 +26,7 @@ mydocs/specs/2026-05-31-reflection-minimal-fix-design.md（最小修复）。
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from langchain_core.language_models import BaseChatModel
@@ -36,6 +37,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode
 
+from agent_lg.archive.paths import resolve_archive_dir
 from agent_lg.compaction import (
     compact_transcript,
     should_compact,
@@ -230,10 +232,15 @@ def _make_call_llm(
     keep_turns: int = 2,
     tool_output_max_chars: int = 2000,
     protected_tools: frozenset[str] = frozenset({"task_write"}),
+    protocol: str | None = None,
+    archive_dir: Path | None = None,
 ) -> CallLLMNode:
     """call_llm 节点工厂。
 
     入口断言 + prune + 调 client.call(system, messages, tools) → 写 transcript。
+
+    protocol/archive_dir: 透传给 derive_for_llm，让 FilePart 投成多模态 block。
+    两者为 None（文字路径）时 FilePart 被跳过，投影逐字不变。
 
     与 PR1 对比的变化：
     - 不再持 chat (Runnable)，持 client (LLMClient) + tools（用于每次调
@@ -267,7 +274,7 @@ def _make_call_llm(
             tool_output_max_chars=tool_output_max_chars,
             protected_tools=protected_tools,
         )
-        pruned = Transcript.from_parts(pruned_parts).derive_for_llm()
+        pruned = Transcript.from_parts(pruned_parts).derive_for_llm(protocol, archive_dir)
         # StepStart 在调 LLM 前一刻写入——即便 LLM 抛异常也算"开始过这一步"。
         new_parts: list[Part] = [StepStart()]
         reply = await client.call(
@@ -395,6 +402,8 @@ def build_react_graph(
             keep_turns=prune_keep_turns,
             tool_output_max_chars=prune_max_chars,
             protected_tools=protected,
+            protocol=resolve_client_protocol(settings),
+            archive_dir=resolve_archive_dir(settings),
         ),
     )
     # handle_tool_errors=True：工具抛任意异常都包成 ToolMessage 喂回 LLM，

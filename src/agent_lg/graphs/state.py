@@ -17,7 +17,7 @@ from typing import Annotated, Any, TypedDict
 
 from agent_lg.context.prune import PruneStats
 from agent_lg.graphs.reflection.schema import ReflectionEvent
-from agent_lg.transcript import Part, UserText
+from agent_lg.transcript import FilePart, Part, UserText
 
 
 class ReactState(TypedDict):
@@ -49,14 +49,22 @@ class ReactState(TypedDict):
     compact_failure_streak: Annotated[int, lambda _old, new: new]
 
 
-def initial_react_state(user_input: str) -> ReactState:
+def initial_react_state(
+    user_input: str,
+    attachments: list[FilePart] | None = None,
+) -> ReactState:
     """造一个 ReactState 初始字典。
 
-    所有调一轮 ReAct graph 的入口（CLI / runtime / 未来 Subagent）都该用这个，
-    不要自己拼字段——schema 演进时谁自己拼谁要跟着改。
+    attachments: 可选媒体附件(图片/PDF FilePart)。None 时逐字等价原行为
+    (纯文字路径零影响)。initial transcript = [UserText(user_input), *attachments]。
+
+    所有调一轮 ReAct graph 的入口(CLI / runtime / Subagent)都该用这个。
     """
+    transcript: list[Part] = [UserText(content=user_input)]
+    if attachments:
+        transcript.extend(attachments)
     return {
-        "transcript": [UserText(content=user_input)],
+        "transcript": transcript,
         "reflection_count": 0,
         "reflection_events": [],
         "prune_events": [],
