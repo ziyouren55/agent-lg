@@ -152,3 +152,32 @@ def test_tool_message_non_string_content_stringified() -> None:
     # 内容不丢但已 stringify
     assert isinstance(part.content, str)
     assert "text" in part.content and "hi" in part.content
+
+
+def test_part_from_tool_message_reads_artifact_file_parts() -> None:
+    from agent_lg.transcript.parts import FilePart
+
+    fp = FilePart(mime="image/png", ref="blob:abc", filename="x.png")
+    msg = ToolMessage(
+        content="已加载媒体文件 x.png", tool_call_id="c1", name="read_media_file",
+        artifact=[fp],
+    )
+    tr = part_from_tool_message(msg)
+    assert tr.content == "已加载媒体文件 x.png"
+    assert len(tr.attachments) == 1
+    assert tr.attachments[0].ref == "blob:abc"
+
+
+def test_part_from_tool_message_no_artifact_empty_attachments() -> None:
+    msg = ToolMessage(content="plain result", tool_call_id="c2", name="read_file")
+    tr = part_from_tool_message(msg)
+    assert tr.attachments == []
+
+
+def test_part_from_tool_message_ignores_non_file_part_artifact() -> None:
+    # artifact present but not FilePart list → defensive empty
+    msg = ToolMessage(
+        content="x", tool_call_id="c3", name="whatever", artifact={"not": "a list"}
+    )
+    tr = part_from_tool_message(msg)
+    assert tr.attachments == []
