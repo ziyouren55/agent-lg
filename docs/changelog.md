@@ -1,5 +1,31 @@
 # 变更记录
 
+## 2026-07-16 —— 多模态双方向:输入附件 + agent 自主加载(feat/multimodal-input + feat/multimodal-tool-result,一并合入 main)
+
+**背景**:让 agent 能看图/PDF。分两个方向、两个分支顺次完成,最终 fast-forward 一并合入 main(HEAD `057d700`,从 `ac068c4` 快进)。设计见 `mydocs/specs/2026-07-15-multimodal-input-design.md` 与 `mydocs/specs/2026-07-15-multimodal-tool-result-design.md`。
+
+**核心架构(两方向共用)**:中立表示 + 旁挂 blob + 投影分协议。
+- **中立 `FilePart`**(`transcript/parts.py`):`{type:"file", mime, ref, filename}`,不绑 provider;图/PDF 同型靠 mime 分。
+- **旁挂 blob 层**(`media/blob.py`,新增模块):content-address(sha256)存 `<archive_dir>/blobs/`,JSONL 只存 `ref` → 行瘦可 grep、load 不读字节。CLI 与 web 共用。
+- **投影分协议单点**(`transcript/_internal.py` + `transcript.py`):anthropic 产原生 image/document block;openai 图走 image_url、PDF 降级占位。所有 provider 差异集中在投影层。
+
+**方向一 · 输入(用户发图)**:
+- CLI `@<路径>` 解析(`cli/attachments.py`,支持引号/空格贪婪回退/`@提及`保留)、web 上传端点(`web/routes.py`,共用 `validate_media` 大小上限)。
+- `run_turn` / `initial_react_state` 加 `attachments` 可选参数(向后兼容);投影时注入 protocol + archive_dir。
+- 视觉 token 保守预算(`compaction/estimate.py`),base64 绝不喂 tokenizer。
+- E2E:真 anthropic 看红 PNG 答「红色」。
+
+**方向二 · 工具结果(agent 自主加载)**:
+- 新增 `read_media_file(path)` 工具(`tools/media_read.py`):整文件读进 blob(绕文本上限),返回 `(摘要, [FilePart])` 经 LangGraph `content_and_artifact` 机制;工厂 `make_read_media_tool(archive_dir)` 装配注入。
+- `ToolResult` 加 `attachments: list[FilePart]`(复用输入方向 FilePart+blob);`emit.part_from_tool_message` 读 artifact 收进 attachments。
+- 投影双路径:anthropic 把媒体塑进 `ToolMessage.content` block-list(原生 tool_result 多模态,实测 langchain-anthropic 1.4.6 支持);openai/litellm 抽出到紧跟的合成 HumanMessage。
+- `wrap_tool` 透传 `response_format` 保住 artifact;后续根因修复:content_and_artifact 分支直调底层 `.func`/`.coroutine` 拿 tuple,消除内层事件冒泡导致的 tool_result 面板重复渲染(commit `057d700`)。
+- E2E:真 anthropic 调 `read_media_file` 看红图答「红」,`on_tool_end` 确认工具真被调。
+
+**非目标(记 Future)**:RAG 索引图片、AssistantText 多模态(模型产图)、音频/视频、openai PDF 渲染降级、精确视觉 token 计费、删会话连带清 blob、MCP 工具结果媒体透传。
+
+**质量**:两分支各走 Subagent-Driven(输入 14 task / 工具结果 9 task),每 task spec+质量双 review,末尾 whole-branch review(opus,Ready to merge)。全套件 1288 passed / 9 skipped,ruff clean。手测清单 `mydocs/manual-tests/multimodal-input.md` + `multimodal-tool-result.md`。
+
 ## 2026-07-14 —— skill 系统 MVP:元工具 + catalog 渐进披露(feat/skill-system 分支)
 
 **背景**:接入 skill 系统,对标 Claude Code / opencode 的 Agent Skills——skill = 一份 `SKILL.md`(frontmatter `name`/`description` + markdown body + 可选携带脚本/资源),把"可复用的任务专属指令包"按需注入 agent。双入口:① 模型按 catalog 自动 invoke;② 用户 `/skill <name>` 手动触发。分支 `feat/skill-system`,基于 main HEAD `8c8381f`(mcp-web-lifecycle 已合入),Subagent-Driven 4 task。
