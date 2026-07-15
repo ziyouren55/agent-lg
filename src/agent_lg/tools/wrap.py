@@ -34,24 +34,44 @@ def wrap_tool(t: BaseTool, *, timeout: float) -> BaseTool:
     用 StructuredTool.from_function 重建(不子类化 BaseTool)——
     pydantic v2 下 BaseTool 子类化有坑,from_function 是 LangChain 文档里
     给"包一层"用的标准入口。
+
+    response_format 透传:content_and_artifact 工具(如 read_media_file)必须保留
+    该契约,否则 artifact 被吞。内层 ainvoke 用普通 dict 调会返回 str(吞 artifact),
+    用 ToolCall 格式调才返回带 artifact 的 ToolMessage;外层解包 ToolCall 时不保证
+    透传 tool_call_id,故 content_and_artifact 分支用合成 id 稳定走 ToolCall 路径。
+    见 mydocs/specs/2026-07-15-multimodal-tool-result-design.md §2.3。
     """
+    response_format = getattr(t, "response_format", "content")
 
     async def _runner(**kwargs: Any) -> Any:
         current_token().raise_if_cancelled()
-        # 若内层工具含 InjectedToolCallId，ainvoke 必须用 ToolCall 格式（含
-        # 顶层 tool_call_id 字段）。_runner 从 ToolNode 收到 tool_call_id kwarg
-        # 时，将其提到顶层并用 ToolCall dict 调内层；否则走普通 dict。
         tool_call_id = kwargs.pop("tool_call_id", None)
-        if tool_call_id is not None:
-            invoke_input: Any = {
-                "name": t.name,
-                "args": kwargs,
-                "type": "tool_call",
-                "id": tool_call_id,
-            }
-        else:
-            invoke_input = kwargs
         try:
+            if response_format == "content_and_artifact":
+                # 用 ToolCall 格式调内层才能拿回 artifact(普通 dict 会吞掉它)。
+                # 外层不保证透传 tool_call_id,fallback 合成 id 稳定走 ToolCall 路径。
+                tm = await asyncio.wait_for(
+                    t.ainvoke({
+                        "name": t.name,
+                        "args": kwargs,
+                        "type": "tool_call",
+                        "id": tool_call_id or "wrap-synthetic",
+                    }),
+                    timeout=timeout,
+                )
+                # 返回 (content, artifact) tuple 让外层 StructuredTool 二次封装。
+                return tm.content, tm.artifact
+            # content 工具:原逻辑不变。若内层含 InjectedToolCallId,ainvoke 必须用
+            # ToolCall 格式(含顶层 tool_call_id)。
+            if tool_call_id is not None:
+                invoke_input: Any = {
+                    "name": t.name,
+                    "args": kwargs,
+                    "type": "tool_call",
+                    "id": tool_call_id,
+                }
+            else:
+                invoke_input = kwargs
             return await asyncio.wait_for(
                 t.ainvoke(invoke_input),
                 timeout=timeout,
@@ -66,6 +86,7 @@ def wrap_tool(t: BaseTool, *, timeout: float) -> BaseTool:
         name=t.name,
         description=t.description,
         args_schema=t.args_schema,
+        response_format=response_format,
     )
 
 
