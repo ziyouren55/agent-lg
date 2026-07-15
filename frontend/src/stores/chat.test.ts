@@ -1,8 +1,9 @@
 // frontend/src/stores/chat.test.ts
 import { setActivePinia, createPinia } from 'pinia'
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { useChatStore } from './chat'
 import type { Frame } from '../frames'
+import * as useChatModule from '../composables/useChat'
 
 describe('subagent nesting', () => {
   beforeEach(() => { setActivePinia(createPinia()) })
@@ -54,5 +55,57 @@ describe('subagent nesting', () => {
     // Should not throw
     store.applyFrame({ type: 'subagent', session_id: 's', seq: 0, phase: 'start', agent_name: 'x', task_id: 't1', parent_tool_call_id: null, steps: null, tool_calls: null, duration: null, tool_name: null })
     expect(store.messages).toHaveLength(0)
+  })
+})
+
+describe('send with attachments', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    // Mock fetch to prevent actual network calls during store lifecycle
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify([]), { status: 200 }),
+    ))
+  })
+
+  it('allows sending with attachments only (empty text)', async () => {
+    const store = useChatStore()
+    store.currentSessionId = 's1'
+
+    const streamChatMock = vi.fn(async (body: unknown, onFrame: (f: Frame) => void) => {
+      // Simulate receiving a done frame to end the stream
+      onFrame({ type: 'done', session_id: 's1', seq: 0 })
+    })
+    vi.spyOn(useChatModule, 'streamChat').mockImplementation(streamChatMock)
+
+    const attachment = { ref: 'ref-1', mime: 'image/png', filename: 'test.png' }
+    await store.send('', [attachment])
+
+    // Verify streamChat was called (not filtered by guard)
+    expect(streamChatMock).toHaveBeenCalled()
+    const callArgs = streamChatMock.mock.calls[0]
+    const body = callArgs[0] as { text: string; attachments?: typeof attachment[] }
+    expect(body.attachments).toEqual([attachment])
+  })
+
+  it('rejects sending when both text and attachments are empty', async () => {
+    const store = useChatStore()
+    const streamChatMock = vi.fn()
+    vi.spyOn(useChatModule, 'streamChat').mockImplementation(streamChatMock)
+
+    await store.send('', undefined)
+
+    // Verify streamChat was NOT called (filtered by guard)
+    expect(streamChatMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects sending when text is whitespace-only and no attachments', async () => {
+    const store = useChatStore()
+    const streamChatMock = vi.fn()
+    vi.spyOn(useChatModule, 'streamChat').mockImplementation(streamChatMock)
+
+    await store.send('   ', [])
+
+    // Verify streamChat was NOT called (filtered by guard)
+    expect(streamChatMock).not.toHaveBeenCalled()
   })
 })

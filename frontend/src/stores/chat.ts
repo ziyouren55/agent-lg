@@ -205,7 +205,7 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function send(text: string, attachments?: Attachment[]): Promise<void> {
-    if (isStreaming.value || !text.trim()) return
+    if (isStreaming.value || (!text.trim() && (!attachments || attachments.length === 0))) return
     isStreaming.value = true
 
     // Echo user message immediately
