@@ -52,3 +52,36 @@ def test_at_mention_preserved_alongside_real_attachment(tmp_path):
     assert str(img) not in text      # 真附件 token 被剥掉
     assert len(parts) == 1
     assert parts[0].mime == "image/png"
+
+
+def test_at_path_with_space_in_filename(tmp_path):
+    # macOS 截图式文件名（带空格）能被识别成附件。
+    img = tmp_path / "截屏 2026 shot.png"
+    img.write_bytes(b"\x89PNG fake")
+    text, parts = parse_attachments(f"@{img} 看看这个内容", tmp_path)
+    assert len(parts) == 1, f"带空格路径未识别: parts={parts}"
+    assert parts[0].mime == "image/png"
+    assert text.strip() == "看看这个内容", f"尾随文字处理错: {text!r}"
+
+
+def test_at_quoted_path_with_space(tmp_path):
+    img = tmp_path / "my pic.png"
+    img.write_bytes(b"\x89PNG fake")
+    text, parts = parse_attachments(f'@"{img}" 描述一下', tmp_path)
+    assert len(parts) == 1
+    assert text.strip() == "描述一下"
+
+
+def test_at_mention_with_space_still_kept_as_text(tmp_path):
+    # @提及后跟空格文字，但没有真实文件 → 全当文字保留（回退砍到空仍非文件）。
+    text, parts = parse_attachments("讲讲 @main 这个函数", tmp_path)
+    assert parts == []
+    assert "@main" in text
+
+
+def test_at_bare_path_no_space_still_works(tmp_path):
+    # 向后兼容：无空格裸路径照常。
+    img = tmp_path / "plain.png"
+    img.write_bytes(b"\x89PNG fake")
+    text, parts = parse_attachments(f"看 @{img}", tmp_path)
+    assert len(parts) == 1 and text.strip() == "看"
