@@ -36,6 +36,7 @@ class ToolResult(_PartBase):
     tool_name: str
     content: str
     status: Literal["ok", "error", "cancelled"] = "ok"
+    attachments: list["FilePart"] = Field(default_factory=list)
 
 
 class StepStart(_PartBase):

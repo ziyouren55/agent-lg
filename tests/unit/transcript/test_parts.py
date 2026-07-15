@@ -13,7 +13,7 @@ from agent_lg.transcript import (
     ToolResult,
     UserText,
 )
-from agent_lg.transcript.parts import Compaction
+from agent_lg.transcript.parts import Compaction, FilePart
 
 
 class TestUserText:
@@ -256,3 +256,21 @@ def test_cancelled_part_round_trip_json():
 def test_turn_end_reason_supports_cancelled():
     sf = TurnEnd(reason="cancelled")
     assert sf.reason == "cancelled"
+
+
+def test_tool_result_attachments_default_empty():
+    tr = ToolResult(tool_call_id="c1", tool_name="read_media_file", content="ok")
+    assert tr.attachments == []
+
+
+def test_tool_result_carries_file_parts_round_trip():
+    fp = FilePart(mime="image/png", ref="blob:abc", filename="x.png")
+    tr = ToolResult(
+        tool_call_id="c1", tool_name="read_media_file", content="ok", attachments=[fp]
+    )
+    # pydantic JSON round-trip preserves nested FilePart
+    dumped = tr.model_dump_json()
+    restored = ToolResult.model_validate_json(dumped)
+    assert len(restored.attachments) == 1
+    assert restored.attachments[0].ref == "blob:abc"
+    assert restored.attachments[0].mime == "image/png"
