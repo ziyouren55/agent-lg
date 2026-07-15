@@ -43,3 +43,18 @@ class SessionLockError(AgentError):
 
 class ResumeError(AgentError):
     """resume 请求解析失败(无 session / 多命中 / 无匹配等)。"""
+
+
+class MediaError(AgentError):
+    """媒体(图片/PDF)子系统错误的统一边界。
+
+    例如 blob ref 悬空(load_blob 找不到字节)、mime 无法推 ext 等。
+    投影层捕获后可降级成文本占位,不让整轮崩。
+    """
+
+
+class MediaUnsupportedError(MediaError):
+    """当前 provider 协议不支持该媒体类型(如 PDF 在 openai 协议下)。
+
+    投影层提前拦截,给干净降级信息,而非撞集成层 raw UnsupportedFunctionalityError。
+    """

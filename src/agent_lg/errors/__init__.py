@@ -5,6 +5,8 @@ from agent_lg.errors.types import (
     CompactionError,
     ConfigError,
     McpError,
+    MediaError,
+    MediaUnsupportedError,
     ResumeError,
     SessionLockError,
     ToolError,
@@ -15,7 +17,10 @@ __all__ = [
     "CompactionError",
     "ConfigError",
     "McpError",
+    "MediaError",
+    "MediaUnsupportedError",
     "ResumeError",
     "SessionLockError",
     "ToolError",
 ]
+
