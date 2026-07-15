@@ -10,12 +10,12 @@ import base64
 import logging
 from pathlib import Path
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 from agent_lg.errors import MediaError, MediaUnsupportedError
 from agent_lg.media.blob import load_blob
 
-from .parts import Cancelled, FilePart, Part, StepStart, ToolCall
+from .parts import Cancelled, FilePart, Part, StepStart, ToolCall, ToolResult
 
 _logger = logging.getLogger(__name__)
 
@@ -148,16 +148,63 @@ def _file_part_block_or_placeholder(
         return {"type": "text", "text": f"[附件缺失或不支持: {name}]"}
 
 
+_SYNTHETIC_TOOL_MEDIA_PROMPT = "以下是上一步工具读取的媒体文件内容:"
+
+
+def _supports_media_in_tool_result(protocol: str) -> bool:
+    """provider 能力矩阵:anthropic 原生 tool_result 吃 image/document block(实测确认)。
+    openai 兼容层 tool role 只吃纯文本 → False。照 opencode supportsMediaInToolResult。"""
+    return protocol == "anthropic"
+
+
+def _tool_result_content_blocks(
+    part: "ToolResult", protocol: str, archive_dir: "Path"
+) -> list[dict] | str:
+    """产 ToolMessage.content。
+    anthropic:文字 block + 媒体 block 混合列表(复用 _file_part_block_or_placeholder)。
+    非 anthropic:只返摘要文字 str(媒体走 _extract_unsupported_media 抽出到 HumanMessage)。"""
+    if not _supports_media_in_tool_result(protocol):
+        return part.content
+    blocks: list[dict] = [{"type": "text", "text": part.content}]
+    for fp in part.attachments:
+        blocks.append(_file_part_block_or_placeholder(fp, protocol, archive_dir))
+    return blocks
+
+
+def _extract_unsupported_media(part: "ToolResult", protocol: str) -> list["FilePart"]:
+    """非 anthropic:返回需抽出到 HumanMessage 的 FilePart(全部 attachments)。
+    anthropic:空(已在 tool_result 里)。"""
+    if _supports_media_in_tool_result(protocol):
+        return []
+    return list(part.attachments)
+
+
+def _synthetic_media_human_message(
+    parts: list["FilePart"], protocol: str, archive_dir: "Path"
+) -> "HumanMessage":
+    """把抽出的媒体拼成一条合成 HumanMessage(照 opencode SYNTHETIC_ATTACHMENT_PROMPT)。
+    文字块说明来源 + 各 media block。复用 _file_part_block_or_placeholder。"""
+    blocks: list[dict] = [{"type": "text", "text": _SYNTHETIC_TOOL_MEDIA_PROMPT}]
+    for fp in parts:
+        blocks.append(_file_part_block_or_placeholder(fp, protocol, archive_dir))
+    return HumanMessage(content=blocks)
+
+
 # 兼容外部只读引用(若有);新代码请使用 _cancelled_to_ai_message。
 __all__ = [
     "INTERRUPTED_MARKER",
     "INTERRUPTED_TOOL_MARKER",
     "_SUMMARY_WRAPPER",
+    "_SYNTHETIC_TOOL_MEDIA_PROMPT",
     "_cancelled_to_ai_message",
     "_collect_following_tool_calls",
+    "_extract_unsupported_media",
     "_file_part_block_or_placeholder",
     "_file_part_to_block",
     "_make_ai_message",
     "_map_tool_status",
+    "_supports_media_in_tool_result",
+    "_synthetic_media_human_message",
+    "_tool_result_content_blocks",
 ]
 

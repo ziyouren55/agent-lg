@@ -20,9 +20,13 @@ from ._internal import (
     _SUMMARY_WRAPPER,
     _cancelled_to_ai_message,
     _collect_following_tool_calls,
+    _extract_unsupported_media,
     _file_part_block_or_placeholder,
     _make_ai_message,
     _map_tool_status,
+    _supports_media_in_tool_result,
+    _synthetic_media_human_message,
+    _tool_result_content_blocks,
 )
 from .parts import (
     AssistantText,
@@ -191,12 +195,27 @@ class Transcript:
                     i += 1
                 continue
             if isinstance(part, ToolResult):
-                messages.append(ToolMessage(
-                    content=part.content,
-                    tool_call_id=part.tool_call_id,
-                    name=part.tool_name,
-                    status=_map_tool_status(part.status),
-                ))
+                if media_mode and part.attachments:
+                    tool_msg = ToolMessage(
+                        content=_tool_result_content_blocks(part, protocol, archive_dir),
+                        tool_call_id=part.tool_call_id,
+                        name=part.tool_name,
+                        status=_map_tool_status(part.status),
+                    )
+                    messages.append(tool_msg)
+                    # openai 分支:媒体抽出,另拼一条合成 HumanMessage 紧跟其后
+                    extracted = _extract_unsupported_media(part, protocol)
+                    if extracted:
+                        messages.append(
+                            _synthetic_media_human_message(extracted, protocol, archive_dir)
+                        )
+                else:
+                    messages.append(ToolMessage(
+                        content=part.content,
+                        tool_call_id=part.tool_call_id,
+                        name=part.tool_name,
+                        status=_map_tool_status(part.status),
+                    ))
                 i += 1
                 continue
             if isinstance(part, (StepStart, TurnEnd)):
