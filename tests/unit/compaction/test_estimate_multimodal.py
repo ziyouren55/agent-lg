@@ -29,4 +29,4 @@ def test_estimate_tokens_adds_visual_budget_for_image():
 def test_estimate_tokens_adds_larger_budget_for_pdf():
     with_pdf = estimate_tokens([FilePart(mime="application/pdf", ref="blob:p")]).tokens
     with_image = estimate_tokens([FilePart(mime="image/png", ref="blob:a")]).tokens
-    assert with_pdf >= with_image
+    assert with_pdf > with_image  # PDF 预算严格大于图片(2000 > 1600)
