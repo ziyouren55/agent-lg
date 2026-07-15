@@ -60,3 +60,15 @@ def test_combined() -> None:
         TurnEnd(),
     ])
     assert n >= 3 + 4 + 1  # name "x" 至少 1
+
+
+def test_visual_budget_counts_tool_result_attachments() -> None:
+    """视觉预算应累加 ToolResult.attachments 里的嵌套媒体。"""
+    from agent_lg.compaction.estimate import _visual_token_budget, _VISUAL_TOKENS_IMAGE
+    from agent_lg.transcript.parts import FilePart
+
+    fp = FilePart(mime="image/png", ref="blob:abc", filename="x.png")
+    tr = ToolResult(tool_call_id="c1", tool_name="read_media_file",
+                    content="ok", attachments=[fp])
+    budget = _visual_token_budget([tr])
+    assert budget == _VISUAL_TOKENS_IMAGE  # the nested image is counted

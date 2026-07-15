@@ -50,14 +50,20 @@ _VISUAL_TOKENS_PDF = 2000
 
 
 def _visual_token_budget(transcript: list[Part]) -> int:
-    """累加 transcript 里 FilePart 的保守视觉 token 预算(不经分词器)。"""
+    """累加 transcript 里 FilePart 的保守视觉 token 预算(不经分词器)。
+    含 ToolResult.attachments 里的嵌套 FilePart(工具读回的媒体)。"""
     total = 0
+
+    def _add(fp: FilePart) -> None:
+        nonlocal total
+        total += _VISUAL_TOKENS_PDF if fp.mime == "application/pdf" else _VISUAL_TOKENS_IMAGE
+
     for p in transcript:
         if isinstance(p, FilePart):
-            if p.mime == "application/pdf":
-                total += _VISUAL_TOKENS_PDF
-            else:
-                total += _VISUAL_TOKENS_IMAGE
+            _add(p)
+        elif isinstance(p, ToolResult):
+            for fp in p.attachments:
+                _add(fp)
     return total
 
 
