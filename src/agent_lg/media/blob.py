@@ -37,14 +37,14 @@ def _hash_from_ref(ref: str) -> str:
 def store_blob(archive_dir: Path, data: bytes, mime: str) -> str:
     """字节写 <archive_dir>/blobs/<sha256>.<ext>,返回 ref "blob:<sha256>"。
 
-    content-address:同内容 → 同 hash → 同 ref;已存在则跳过写(幂等去重)。
+    content-address:同内容 → 同 hash → 同 ref;已存在(任意 ext)则跳过写(防同内容不同 mime 写多份)。
     """
     digest = hashlib.sha256(data).hexdigest()
     blobs_dir = archive_dir / "blobs"
     blobs_dir.mkdir(parents=True, exist_ok=True)
-    path = blobs_dir / f"{digest}.{_ext_for_mime(mime)}"
-    if not path.exists():
-        path.write_bytes(data)
+    # 幂等去重:同 digest 只要已有任意 ext 的文件就不再写(防同内容不同 mime 写多份)。
+    if not any(blobs_dir.glob(f"{digest}.*")):
+        (blobs_dir / f"{digest}.{_ext_for_mime(mime)}").write_bytes(data)
     return f"{_REF_PREFIX}{digest}"
 
 
