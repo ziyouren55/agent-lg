@@ -589,7 +589,7 @@ async def test_run_repl_starts_manager_before_assemble(
 
     async def _fake_assemble(settings, mcp_manager=None):
         calls.append("assemble")
-        return ([], [])
+        return ([], [], None)
 
     def _fake_create_chat_model():
         return object()
@@ -843,7 +843,7 @@ async def test_run_repl_archive_disabled_skips_resume(
 
     async def _fake_assemble(settings, mcp_manager=None):
         calls.append("assemble")
-        return ([], [])
+        return ([], [], None)
 
     def _fake_create_chat_model():
         return object()

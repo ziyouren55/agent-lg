@@ -6,7 +6,7 @@
 > Phase 1 实际落地的范围跟原计划有出入，本文以"实际做了什么"为准；原计划里
 > 漏掉的 reflection 节点重新调度到 Phase 2A 主线，已完成。
 >
-> **当前位置**:Phase 1 + Phase 1.5 + Phase 2A + Phase 2B + Phase 2B.1 已完成,**下一步进 Phase 3(上下文工程 + 记忆分层)**——施工前先 brainstorm 出 spec。
+> **当前位置**:Phase 1 + Phase 1.5 + Phase 2A + Phase 2B + Phase 2B.1 + Web 壳 Phase 1 + MCP(CLI/web)+ **Skill 系统 MVP** 已完成,**下一步进 Phase 3(上下文工程 + 记忆分层)**——施工前先 brainstorm 出 spec。
 
 ## Phase 1 —— 核心图 + 单模式（已完成）
 
@@ -153,6 +153,16 @@ broadcaster + `from_seq` 回放、runtime 长成 `SessionRuntime`(active/channel
 三表)、routes 拆 `POST /api/chat`(fire-and-forget 202) + `GET /api/chat/stream`
 (订阅+回放) + `POST /api/sessions/{id}/abort`、cancel 语义反转(断连不停只 abort 停)。
 关键:不改帧协议、不改前端渲染、不改 sse.py 翻译(Q6'=C 的兑现)。
+
+## Skill 系统（MVP 已完成，2026-07-14）
+
+对标 Claude Code / opencode 的 Agent Skills:skill = 一份 `SKILL.md`(frontmatter `name`/`description` + markdown body + 可选携带脚本/资源),把"可复用的任务专属指令包"按需注入 agent。双入口:模型按 catalog 自动 invoke + 用户 `/skill <name>` 手动触发。核心 = **渐进披露**(catalog 常驻、body invoke 时才读盘)。详见 changelog 2026-07-14 段。
+
+- 独立 `src/agent_lg/skills/` 子系统(spec/frontmatter/loader/registry/catalog)+ 元工具 `skill(name,arguments?)`(单个,description 承载 catalog)+ `/skill` slash。
+- body 走 ToolResult + 进 prune 保护名单防截断;不碰静态 system prompt;与 subagent 正交。
+- 磁盘分层发现(project/user)**兼容 `.claude/skills/`**——零成本复用 CC skill 生态(已实证)。
+- MVP 非目标(backlog):context:fork / 权限规则 / allowed-tools 强制白名单 / 条件激活 paths / compact 存活 / catalog 预算截断 / shell 注入 / MCP 桥接 / 远程分发。
+- 关联:spec `mydocs/specs/2026-07-14-skill-system-design.md`、plan `.../2026-07-14-skill-system-plan.md`(本地不追踪)。
 
 ## 待决设计问题
 

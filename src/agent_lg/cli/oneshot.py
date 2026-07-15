@@ -88,7 +88,7 @@ async def run_oneshot(args: argparse.Namespace) -> None:
             await print_mcp_banner(console, mcp_manager, debug=settings.mcp_debug)
 
         # 工具装配集中在顶层做一次(含 MCP tools)
-        tools, registry = await assemble_tools(settings, mcp_manager=mcp_manager)
+        tools, registry, _skill_registry = await assemble_tools(settings, mcp_manager=mcp_manager)
         _logger.info("loaded %d tools from %d sources", len(tools), len(registry))
 
         # _build_oneshot_app 内部负责 subagent 装配(Phase 2B §2.9)

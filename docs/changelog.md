@@ -1,5 +1,35 @@
 # 变更记录
 
+## 2026-07-14 —— skill 系统 MVP:元工具 + catalog 渐进披露(feat/skill-system 分支)
+
+**背景**:接入 skill 系统,对标 Claude Code / opencode 的 Agent Skills——skill = 一份 `SKILL.md`(frontmatter `name`/`description` + markdown body + 可选携带脚本/资源),把"可复用的任务专属指令包"按需注入 agent。双入口:① 模型按 catalog 自动 invoke;② 用户 `/skill <name>` 手动触发。分支 `feat/skill-system`,基于 main HEAD `8c8381f`(mcp-web-lifecycle 已合入),Subagent-Driven 4 task。
+
+**调研基础**:一手读 CC 源码(`../Claude_code/claude-code/src/{skills,tools/SkillTool}`)+ opencode(`../opencode/.../skill`)。关键发现:CC 的 `SkillTool` 是**单个元工具**,body 不走 tool_result(只回占位符),而经侧通道作 `isMeta` user message 追加进历史;catalog(name+description)惰性注入、只占上下文 1% 预算。opencode 直接把 body 作元工具返回值。两者本质都是"工具执行后往 message 列表塞 body"——对 LangGraph 天然契合。
+
+**核心价值 = 渐进披露**:启动只把 skill 的 `name`+`description`(catalog)常驻上下文(每个约一行),body 只在 skill 被 invoke 时才读盘注入,携带脚本/资源只给 base-dir 路径让模型按需自取。这让 agent 挂几十上百个 skill 而不撑爆常驻上下文——这是 skill 区别于"一堆平铺工具"的本质。
+
+**落地**:
+
+- **独立子系统 `src/agent_lg/skills/`**(领域中立):`spec.py`(SkillSpec frozen dataclass)、`frontmatter.py`(**手写**极简解析,不引 pyyaml)、`loader.py`(分层发现 project→user→`.claude` 兼容,first-wins)、`registry.py`(SkillRegistry,first-wins 忽略重名)、`catalog.py`(生成 name:description 清单,排除 disable_model_invocation)。
+- **元工具 `skill(name, arguments?)`**(`tools/skill_source.py`):单个元工具(非每 skill 一个,避免撑 tool schema),description 动态承载 catalog(照 spawn_subagent 模式);invoke 时读盘组装 body(base-dir 前缀 + `$ARGUMENTS` 替换)作 ToolResult 回喂;未知 name / user-only → ToolError。`SkillSource` 照 RagSource 退化(无 skill 返 [])。(参数名用 `arguments` 而非 `args`——langchain 保留 `args`。)
+- **body 防截断**:`skill` 加进 prune `protected_tools_for_llm` 默认名单(同 task_write),prune 永不截断 skill body。body 走 ToolResult **不碰静态 system prompt**(规避 reflection inject_hint 的 mid-stream SystemMessage 污染前车之鉴)。
+- **用户入口 `/skill`**(`cli/slash_skill.py`,照 slash_mcp):无参列 catalog 表格 / `<name> [args]` 触发(body 作一轮输入喂 `repl._run_turn`)/ user_invocable=false 拒绝 / 未知提示。Repl 挂 `_skill_registry`(照 `_mcp_manager`)。
+- **与 subagent 正交**:subagent=派发独立执行体,skill=注入主 agent 指令包,两者不引用。
+
+**连带改动**:`assemble_tools` 返回从二元组改**三元组** `(tools, registry, skill_registry)`——连带所有调用点(web/oneshot/repl + 6 处测试真调点 + test_oneshot/test_repl 的 mock 替身)解包同步更新。
+
+**验证亮点**:端到端 sanity check 实证——本机 `~/.claude/skills/` 下已有的真实 CC skill(servicenow-report / sn2jira-report)被自动发现(source=claude),坐实"兼容 `.claude/skills/` 零成本复用 CC 生态"契约。
+
+**测试**:全套件 **1219 passed / 7 skipped**(比开工 +47:skills 内核 28 单元 + skill_source 7 单元 + 装配 3 集成 + /skill slash 9 单元,零回归)。新增 skill 文件 ruff clean(slash.py 那 7 条 E702 是 pre-existing `913716ba`,非本次)。
+
+**涉及文件**:`skills/`(6 文件新增)、`tools/skill_source.py`(新增)、`cli/slash_skill.py`(新增)、`tools/assembly.py`(挂 SkillSource + 三元组)、`config/settings.py`(protected_tools 加 skill)、`cli/slash.py`(末尾 import)、`cli/repl.py`(挂 skill_registry)。
+
+**MVP 非目标(留 backlog)**:context:fork(复用 subagent)/ 权限规则系统 / allowed-tools 强制白名单 / 条件激活 paths / compact 存活 / catalog 预算截断 / `!command` shell 注入 / `${VAR}` 变量 / MCP prompt 桥接 / 远程 skill 分发 / skillify 生成器 / bundled skills / `/skill` 触发 turn 的 Ctrl+C cancel 集成。
+
+**关联**:spec `mydocs/specs/2026-07-14-skill-system-design.md`、plan `mydocs/plans/2026-07-14-skill-system-plan.md`、手测 `mydocs/manual-tests/skills.md`(均本地不追踪)。
+
+---
+
 ## 2026-07-14 —— MCP 接入 web:形态① lifecycle task 根治 anyio 契约(feat/mcp-web-lifecycle 分支)
 
 **背景**:Web 壳 Phase 1 手测遗留缺口③——MCP 未接入 web。①(上下文重建)②(subagent)已在 2026-07-10 修,③当时明确推迟为独立 spec,因为 MCP 是**带外部生命周期的有状态子进程**,与 web 常驻多请求进程的进程模型根本不同。分支 `feat/mcp-web-lifecycle`,基于 main HEAD `326afc1`,Subagent-Driven 5 task。

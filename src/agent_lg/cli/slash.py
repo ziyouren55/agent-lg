@@ -471,6 +471,7 @@ async def _cmd_sessions(repl: "Repl", args: list[str]) -> bool:
 # 触发 slash_mcp 里的 @_register 副作用(装饰器往 _COMMANDS 塞项)
 # 放在最后是为了保证前面 slash.py 自身的命令注册先完成。
 import agent_lg.cli.slash_mcp  # noqa: F401
+import agent_lg.cli.slash_skill  # noqa: E402,F401  末尾 import 触发 @_register 副作用
 
 
 async def dispatch(line: str, repl: "Repl") -> bool:

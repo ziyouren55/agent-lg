@@ -2,6 +2,26 @@
 
 > 进行中的任务。完成的条目移到 `changelog.md`。
 
+## 上一 phase —— Skill 系统 MVP 完成:元工具 + catalog 渐进披露(已归档 changelog / roadmap)
+
+Spec:`mydocs/specs/2026-07-14-skill-system-design.md`(本地不追踪,Q1-Q7)
+Plan:`mydocs/plans/2026-07-14-skill-system-plan.md`(本地不追踪,4 tasks)
+分支 `feat/skill-system`,基于 main HEAD `8c8381f`。目标合入 main。
+
+**已完成(changelog 2026-07-14)**:对标 CC/oc Agent Skills。独立 `skills/` 子系统 + 元工具 `skill(name,arguments?)`(单个,description 承载 catalog 渐进披露)+ `/skill` slash 双入口。body 走 ToolResult + 进 prune 保护名单防截断,不碰静态 prompt,与 subagent 正交。磁盘分层发现兼容 `.claude/skills/`(实证复用真实 CC skill)。全套件 1219 passed / 7 skipped(+47 skill 测)。
+
+**遗留 backlog**(skill 系统,均非阻塞,触发需求再做):
+
+- **context:fork**:skill 跑独立 subagent 子图(复用 `agents/executor`)。触发:需要 skill 隔离执行不污染主上下文。
+- **权限规则系统**:CC 的 allow/ask/deny + prefix 通配 + skill 携带脚本的授权 UI。触发:skill 携带高危脚本。
+- **allowed-tools 强制白名单**:MVP 仅解析存储 SkillSpec.allowed_tools,不强制过滤;进入 skill 期间临时换工具集(与 subagent allowed_tools 机制统一)。
+- **catalog 预算/增量**(R1):catalog 进元工具 description → 常驻 token,skill 多(几十)撑 schema。CC 做了 1% 预算+截断+只发新 skill。触发:skill 数量大觉得 schema 臃肿。
+- **compact 存活**(R2):skill body 作 ToolResult 落进 compact 窗口会被摘要吃掉(prune 保护≠compact 保护)。CC 用 invoked_skills 压缩后重注入。触发:长会话里 skill 指令被 compact 丢失致行为漂移。
+- **body 大小上限**(R3):`wrap_tool` 不限工具输出,超长 SKILL.md 整段进上下文。触发:出现超大 body。
+- **`/skill` 触发 turn 的 Ctrl+C cancel 集成**(R4):`/skill <name>` 触发新建局部 token 未注册 `self._current_token`,Ctrl+C 期间无响应(用户可等待)。非数据损坏。触发:用户抱怨 /skill 触发的长 turn 无法中断。
+- **`!command` shell 注入 + `${VAR}` 变量**:body 里嵌 live 状态(CC/oc 都有)。
+- **MCP prompt → skill 桥接** / **远程 skill 分发**(opencode skills.urls)/ **skillify 生成器** / **bundled skills**。
+
 ## 上一 phase —— Web 壳 Phase 1 完成:vite+vue + FastAPI SSE(已归档 changelog / roadmap)
 
 Spec:`mydocs/specs/2026-07-10-web-shell-design.md`(本地不追踪,Q1-Q11)

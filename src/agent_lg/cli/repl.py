@@ -21,7 +21,7 @@ import sys
 import time
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 from uuid import uuid4
 
 from dotenv import load_dotenv
@@ -54,6 +54,9 @@ from agent_lg.utils.event_log import EventLogSink, open_session
 from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
 from agent_lg.archive.loader import LoadedSession
 
+if TYPE_CHECKING:
+    from agent_lg.skills import SkillRegistry  # 注解用，运行时不 import 避免循环
+
 _logger = logging.getLogger(__name__)
 
 DOUBLE_INTERRUPT_WINDOW_SEC = 1.0
@@ -74,8 +77,10 @@ class Repl:
         mcp_manager: McpManager | None = None,
         resume_from: LoadedSession | None = None,       # resume: 从已有 session 恢复
         archive_dir: Path | None = None,                # /resume slash 命令需要在 REPL 内查 archive
+        skill_registry: SkillRegistry | None = None,   # /skill slash 命令复用，避免二次 discover
     ) -> None:
         self._mcp_manager = mcp_manager
+        self._skill_registry = skill_registry
         self.app = app
         self.console = console
         self.renderer_factory = renderer_factory
@@ -581,7 +586,7 @@ async def run_repl(args: argparse.Namespace) -> None:
             from agent_lg.cli.banner import print_mcp_banner
             await print_mcp_banner(console, mcp_manager, debug=settings.mcp_debug)
 
-        tools, registry = await assemble_tools(settings, mcp_manager=mcp_manager)
+        tools, registry, skill_registry = await assemble_tools(settings, mcp_manager=mcp_manager)
         console.print(
             f"[dim]loaded {len(tools)} tools from {len(registry)} sources[/dim]"
         )
@@ -639,6 +644,7 @@ async def run_repl(args: argparse.Namespace) -> None:
             mcp_manager=mcp_manager,
             resume_from=resume_loaded,   # resume: 首轮灌 checkpointer + 打 banner
             archive_dir=archive_dir,     # /resume slash 命令查 archive 需要
+            skill_registry=skill_registry,  # /skill slash 命令复用，避免二次 discover
         )
         repl_holder["repl"] = repl
         await repl.run()

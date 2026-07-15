@@ -60,7 +60,7 @@ class Settings(BaseSettings):
         ),
     )
     protected_tools_for_llm: list[str] = Field(
-        default_factory=lambda: ["task_write"],
+        default_factory=lambda: ["task_write", "skill"],  # skill body 是指令,prune 不截断
         validation_alias=AliasChoices(
             "PROTECTED_TOOLS_FOR_LLM",
             "PRUNE_PROTECTED_TOOLS",
