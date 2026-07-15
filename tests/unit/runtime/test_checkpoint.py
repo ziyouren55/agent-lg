@@ -31,3 +31,37 @@ def test_all_part_types_are_in_msgpack_allowlist() -> None:
         f"Part 类型 {missing} 没在 runtime.checkpoint.ALLOWED_MSGPACK_TYPES 里——"
         f"加新 Part 类型必须同步白名单,否则跨轮 checkpoint 反序列化默默退化成 dict。"
     )
+
+
+def test_tool_result_with_attachments_survives_msgpack_round_trip() -> None:
+    """ToolResult.attachments 里的嵌套 FilePart 经 msgpack serde 后不退化成 dict。
+
+    历史 bug 教训（三处注册点）：Part 联合、archive reader、ALLOWED_MSGPACK_TYPES
+    三处必须同步。ToolResult 和 FilePart 已在白名单，但嵌套字段的 round-trip
+    必须专门守护——防止未来改动意外漏掉嵌套类型注册。
+    """
+    from agent_lg.runtime.checkpoint import make_repl_serde
+    from agent_lg.transcript.parts import FilePart, ToolResult
+
+    serde = make_repl_serde()
+    fp = FilePart(mime="image/png", ref="blob:deadbeef", filename="shot.png")
+    original = ToolResult(
+        tool_call_id="c1", tool_name="read_media_file", content="ok", attachments=[fp]
+    )
+
+    type_tag, blob = serde.dumps_typed(original)
+    restored = serde.loads_typed((type_tag, blob))
+
+    assert isinstance(restored, ToolResult), (
+        f"ToolResult 反序列化失败 -> {type(restored).__name__}"
+    )
+    assert len(restored.attachments) == 1, (
+        f"attachments 数量不对: {restored.attachments!r}"
+    )
+    assert isinstance(restored.attachments[0], FilePart), (
+        f"attachments[0] 退化成 {type(restored.attachments[0]).__name__}（不是 FilePart）——"
+        f"检查 ALLOWED_MSGPACK_TYPES 是否包含 FilePart"
+    )
+    assert restored.attachments[0].ref == "blob:deadbeef"
+    assert restored.attachments[0].mime == "image/png"
+    assert restored.attachments[0].filename == "shot.png"
