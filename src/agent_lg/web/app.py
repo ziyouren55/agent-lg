@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from langgraph.checkpoint.memory import InMemorySaver
@@ -22,8 +23,19 @@ from agent_lg.web.routes import router
 _logger = logging.getLogger(__name__)
 
 
-def create_app(*, settings: Settings | None = None, mount_static: bool = True) -> FastAPI:
-    """构造 FastAPI app。MCP + graph 装配在 lifespan（uvicorn 真 loop）内做。"""
+def create_app(
+    *,
+    settings: Settings | None = None,
+    mount_static: bool = True,
+    static_dir: "Path | None" = None,
+) -> FastAPI:
+    """构造 FastAPI app。MCP + graph 装配在 lifespan（uvicorn 真 loop）内做。
+
+    static_dir: 静态资源目录。None 时默认用仓库内 `frontend/dist`(prod 布局)；
+        测试可注入临时目录,真实验证 static 挂载 + SPA fallback 分支(否则 dist
+        不存在时该分支被静默跳过,契约无从验证)。仅当 mount_static=True 且该目录
+        存在时才挂载。
+    """
     settings = settings or get_settings()
     llm = create_chat_model()
 
@@ -61,15 +73,13 @@ def create_app(*, settings: Settings | None = None, mount_static: bool = True) -
 
     app = FastAPI(title="agent-lg web", lifespan=lifespan)
     app.include_router(router)
-    # mount_static=True 时若 frontend/dist 存在，挂静态文件 + SPA fallback（Task 8）
+    # mount_static=True 时若静态目录存在，挂静态文件 + SPA fallback（Task 8）
     if mount_static:
-        from pathlib import Path
-
         from fastapi.responses import FileResponse
         from fastapi.staticfiles import StaticFiles
 
         # 路径层级：app.py → parents[0]=web, [1]=agent_lg, [2]=src, [3]=仓库根
-        dist = Path(__file__).resolve().parents[3] / "frontend" / "dist"
+        dist = static_dir or (Path(__file__).resolve().parents[3] / "frontend" / "dist")
         if dist.is_dir():
             app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
 

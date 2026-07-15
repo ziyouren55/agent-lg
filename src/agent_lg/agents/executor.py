@@ -230,9 +230,11 @@ async def run_subagent(
         # cancel 穿透——主 turn 的 cancel_compensation 接住。不发 on_subagent_end;
         # 主 turn 的 Cancelled Part + orphan ToolResult 语义已覆盖。
         raise
-    except asyncio.TimeoutError as exc:
-        status = "error"
-        error_reason = f"timeout: {exc}"
+    # 注:subagent timeout 由 spawn_subagent 外层 wrap_tool 的 asyncio.wait_for
+    # 兜(wrap.py),超时转 ToolError → error ToolMessage,发生在 run_subagent
+    # **外部**,到不了这里。run_agent_stream 内部无 wait_for/timeout,所以
+    # try 块里不会冒 asyncio.TimeoutError(曾有一条 except 分支,是不可达死代码,
+    # 已删)。万一未来内部真引入超时,下面的 except Exception 仍会转 XML error。
     except GraphRecursionError as exc:
         # 子 turn recursion 撞顶 → 走 XML error 分支
         status = "error"

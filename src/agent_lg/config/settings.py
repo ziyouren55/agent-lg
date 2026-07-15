@@ -167,9 +167,10 @@ class Settings(BaseSettings):
         default=300.0, alias="SUBAGENT_TIMEOUT_DEFAULT_SEC", gt=0,
         description=(
             "subagent 单次调用的默认 timeout(秒)。默认 300s(5min)—— subagent "
-            "通常做 5-50 步子任务,比普通 tool 慢一个数量级。若 subagent 撞 timeout,"
-            "executor 的 except asyncio.TimeoutError 分支转为 XML 'error status=\"error\" "
-            "reason=\"timeout: ...\"' 返回主 LLM。"
+            "通常做 5-50 步子任务,比普通 tool 慢一个数量级。spawn_subagent 工具外层 "
+            "wrap_tool 用本值做 asyncio.wait_for;若 subagent 撞 timeout,wrap_tool "
+            "把 TimeoutError 转成 ToolError,再由 LangGraph 转成 error ToolMessage "
+            "返回主 LLM(不走 executor 内部的 XML error 分支——那条路径不可达)。"
         ),
     )
 

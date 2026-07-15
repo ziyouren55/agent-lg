@@ -1,10 +1,12 @@
 """subagent 失败矩阵集成测(Phase 2B §5)。
 
-覆盖主 LLM 视角 subagent 返回的 XML 四分支:
+覆盖主 LLM 视角 subagent 返回的失败分支:
 - completed: <task_result status="completed">...</task_result>
-- error(timeout): <task_result status="error" reason="timeout: ..."></task_result>
 - error(recursion): <task_result status="error" reason="recursion_exhausted: ..."></task_result>
 - error(exception): <task_result status="error" reason="..."></task_result>
+- timeout: spawn_subagent 外层 wrap_tool 的 asyncio.wait_for 超时 → ToolError
+  → error ToolMessage(含 timeout 关键词)。注:这不是 executor 内部的 XML 分支
+  —— run_agent_stream 内部无 timeout,executor 的 try 块不可能冒 asyncio.TimeoutError。
 
 CancelledError 穿透不产生 XML —— 由 Task 9 test_subagent_cancel_cascade 覆盖。
 """
@@ -14,7 +16,6 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Sequence
 
-import pytest
 from langchain_core.language_models.fake_chat_models import (
     FakeMessagesListChatModel,
 )
@@ -207,50 +208,6 @@ async def test_wrap_tool_timeout_on_spawn_subagent_returns_error_message() -> No
     assert "timeout" in content.lower() or "timed out" in content.lower(), (
         f"应含 timeout marker, 实际: {content!r}"
     )
-
-
-async def test_run_subagent_internal_timeout_returns_xml_status_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """executor.py:225 分支:run_agent_stream 内部 raise asyncio.TimeoutError →
-    run_subagent 返回 XML status="error" reason="timeout: ..."。
-
-    直接测 run_subagent(不经 spawn_subagent 工具外层 wrap_tool),守护 spec §5
-    timeout 分支契约。mock run_agent_stream 让它 raise TimeoutError,精确验
-    executor.py except asyncio.TimeoutError 分支。
-    """
-    import asyncio
-    from agent_lg.agents.executor import run_subagent
-    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-
-    settings = _make_settings()
-    registry = _make_registry_with_agent("agent", frozenset({"_instant_tool"}))
-    main_tools_before = [_instant_tool]
-
-    # mock run_agent_stream 让它 raise asyncio.TimeoutError(模拟 executor 内部超时)
-    async def fake_stream_raising_timeout(*_a: object, **_kw: object):
-        raise asyncio.TimeoutError("subagent internal wait_for exceeded")
-        yield  # pragma: no cover — 使函数成为 async generator
-
-    monkeypatch.setattr(
-        "agent_lg.agents.executor.run_agent_stream",
-        fake_stream_raising_timeout,
-    )
-
-    result = await run_subagent(
-        agent_name="agent",
-        prompt="任务",
-        tool_call_id="test-tc",
-        subagent_registry=registry,
-        main_tools=main_tools_before,
-        settings=settings,
-        llm=FakeMessagesListChatModel(responses=[]),
-    )
-
-    # 验证 executor.py:225 except asyncio.TimeoutError 分支的 XML 契约
-    assert '<task_result ' in result, f"result 不含 <task_result 根标签: {result!r}"
-    assert 'status="error"' in result, f"应有 status=error,实际: {result!r}"
-    assert 'reason="timeout:' in result, f"应有 reason=timeout:...,实际: {result!r}"
 
 
 async def test_subagent_recursion_exhausted_returns_status_error_xml() -> None:
