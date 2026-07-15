@@ -34,7 +34,7 @@ async def test_assemble_tools_includes_skill_tool(
     monkeypatch.setattr(loader, "_claude_skills_dirs", lambda: [])
 
     settings = SimpleNamespace(
-        tool_timeout_default_sec=30, mcp_timeout_default_sec=60,
+        tool_timeout_default_sec=30, mcp_timeout_default_sec=60, archive_dir="",
     )
     tools, _registry, skill_registry = await assemble_tools(settings)  # type: ignore[arg-type]
     names = [t.name for t in tools]
@@ -55,7 +55,7 @@ async def test_assemble_tools_no_skill_no_tool(
     monkeypatch.setattr(loader, "_project_skills_dir", lambda: tmp_path / "a")
     monkeypatch.setattr(loader, "_user_skills_dir", lambda: tmp_path / "b")
     monkeypatch.setattr(loader, "_claude_skills_dirs", lambda: [])
-    settings = SimpleNamespace(tool_timeout_default_sec=30, mcp_timeout_default_sec=60)
+    settings = SimpleNamespace(tool_timeout_default_sec=30, mcp_timeout_default_sec=60, archive_dir="")
     tools, _registry, skill_registry = await assemble_tools(settings)  # type: ignore[arg-type]
     assert "skill" not in [t.name for t in tools]
     assert len(skill_registry) == 0

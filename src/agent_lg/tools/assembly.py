@@ -15,9 +15,11 @@ import logging
 
 from langchain_core.tools import BaseTool
 
+from agent_lg.archive.paths import resolve_archive_dir
 from agent_lg.config.settings import Settings
 from agent_lg.mcp import McpManager
 from agent_lg.skills import SkillRegistry, discover_skills
+from agent_lg.tools.media_read import make_read_media_tool
 from agent_lg.tools.mcp_source import McpSource
 from agent_lg.tools.registry import BuiltinSource, RagSource, ToolRegistry
 from agent_lg.tools.skill_source import SkillSource
@@ -56,8 +58,13 @@ async def assemble_tools(
     # 走 registry.list_tools 收集全部原生 tool
     raw = await registry.list_tools()
 
+    # read_media_file 需 archive_dir(store_blob),是工厂产物,不能进静态 BUILTIN_TOOLS。
+    # 用 resolve_archive_dir(settings) 与输入方向 store_blob 落同一 blobs/ 目录。
+    media_tool = make_read_media_tool(resolve_archive_dir(settings))
+
     # 分组
     builtin_and_rag = [t for t in raw if not t.name.startswith("mcp__")]
+    builtin_and_rag.append(media_tool)
     mcp_tools = [t for t in raw if t.name.startswith("mcp__")]
 
     # 内置 + RAG + skill 走批处理 wrap

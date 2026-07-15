@@ -91,6 +91,7 @@ def _fake_settings(workspace: Path) -> SimpleNamespace:
         mcp_enabled=True,
         mcp_debug=False,
         log_dir=str(workspace / "logs"),
+        archive_dir="",
     )
 
 
