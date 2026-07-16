@@ -13,7 +13,6 @@ from __future__ import annotations
 import logging
 from uuid import uuid4
 
-from agent_lg.archive.reader import load_session
 from agent_lg.archive.sanitize import sanitize_transcript
 from agent_lg.runtime.cancellation import CancellationToken
 from agent_lg.runtime.turn import run_turn
@@ -42,8 +41,10 @@ async def drive_turn(
         # 每 turn 从 archive(磁盘唯一权威)重建全量历史。load_session 只读不加锁。
         history_parts: list[Part] = []
         try:
-            transcript = load_session(web_state.archive_dir, session_id)
-            full, _appended = sanitize_transcript(transcript.parts)  # 补孤儿 ToolResult,纯函数不落盘
+            transcript = web_state.session_store.load(session_id)
+            full, _appended = sanitize_transcript(
+                transcript.parts
+            )  # 补孤儿 ToolResult,纯函数不落盘
             history_parts = full
         except FileNotFoundError:
             history_parts = []  # 全新 session(archive 还没有),历史为空
@@ -59,6 +60,7 @@ async def drive_turn(
             history_parts=history_parts,
             token=token,
             attachments=attachments,
+            session_store=web_state.session_store,
         ):
             for frame in translator.translate(ev):
                 seq_holder["seq"] = frame.seq + 1
@@ -72,9 +74,13 @@ async def drive_turn(
         # driver 层异常（channel/序列化等）→ error 帧，不静默死。kernel 内异常
         # run_turn 已消化（recursion/cancel 补偿），到这里的多是 driver 层问题。
         _logger.warning("web driver turn %s failed: %s", session_id, exc)
-        await channel.publish(ErrorFrame(
-            session_id=session_id, seq=seq_holder["seq"],
-            error_type=type(exc).__name__, message=str(exc),
-        ))
+        await channel.publish(
+            ErrorFrame(
+                session_id=session_id,
+                seq=seq_holder["seq"],
+                error_type=type(exc).__name__,
+                message=str(exc),
+            )
+        )
     finally:
         await channel.close()

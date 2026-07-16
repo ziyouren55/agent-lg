@@ -10,6 +10,7 @@ from fastapi import FastAPI
 from langgraph.checkpoint.memory import InMemorySaver
 
 from agent_lg.archive.paths import resolve_archive_dir
+from agent_lg.archive.store import JsonlSessionStore, NullSessionStore
 from agent_lg.cli.subagent_assembly import assemble_subagent_tool
 from agent_lg.config.settings import Settings, get_settings
 from agent_lg.graphs import build_react_graph
@@ -60,9 +61,16 @@ def create_app(
                 tools=tools_for_main,
                 checkpointer=InMemorySaver(serde=make_repl_serde()),
             )
+            archive_dir = resolve_archive_dir(settings)
+            session_store = (
+                JsonlSessionStore(archive_dir)
+                if settings.archive_enabled
+                else NullSessionStore()
+            )
             app.state.web = WebState(
                 app=graph,
-                archive_dir=resolve_archive_dir(settings),
+                archive_dir=archive_dir,
+                session_store=session_store,
                 settings=settings,
                 tool_names=[t.name for t in tools_for_main],  # 测试/可观测用
             )
@@ -89,6 +97,7 @@ def create_app(
                 # /api/* 已被 router 先注册，FastAPI 按注册顺序匹配，此处不会截 /api
                 if full_path.startswith("api"):
                     from fastapi import HTTPException
+
                     raise HTTPException(status_code=404)
                 return FileResponse(dist / "index.html")
 
