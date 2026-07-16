@@ -149,6 +149,7 @@ Plan:`mydocs/plans/2026-07-09-resume-plan.md`(本地不追踪,10 tasks)
 
 - [x] **ToolRegistry + wrap_tools**（2026-06-05，feat/tool-registry-and-wrap 分支，6 commits）：B 层 `ToolRegistry` 聚合多个 `ToolSource.load()` + 单 source 失败 warn 跳过；A 层 `wrap_tool` 入口加 `current_token().raise_if_cancelled()` + `asyncio.wait_for(timeout)`，给同步工具留最后取消窗口。oneshot + repl 装配走共享 `assemble_tools`。详见 changelog 2026-06-05 条目
 - [x] **RAG / doc_search**（2026-06-08，feat/rag-doc-search 分支，6 commits）：`agent_lg.rag.{settings,splitter,store,indexer,build}` 内核 + `tools/doc_search.py` + `RagSource` 按需装配（凭证齐 + 索引存在才出现）。两条 build 路径：外部 CLI `python -m agent_lg.rag.build` / REPL 内 `/rag-build` slash。LiteLLM proxy 兼容修法：`encoding_format=float` + 关 token-level 二次切片。详见 changelog 2026-06-08 条目
+- [x] **RAG core 抽离 + 双消费入口**（2026-07-16，feat/rag-core-extraction 分支）：core 分层 models/embedding/pipeline/service/search；store 改纯向量（VectorStore 协议 + ChromaStore）；indexer 复用 service 装配；doc_search 改薄壳；`agent_lg.rag` 公开 API：RagSettings/BuildStats/build_index/search/RetrievedChunk/build_retriever（共 9 个，open_store 移除）。详见 changelog 2026-07-16 条目
 
 ## Phase 2A.2 —— 递归续杯 + /recursion slash（已完成，归档至 changelog）
 
@@ -156,6 +157,11 @@ Plan:`mydocs/plans/2026-07-09-resume-plan.md`(本地不追踪,10 tasks)
 
 ## Backlog
 
+- [ ] **RAG 前端检索视窗**：web 壳里加 `/search` 页或 sidebar 面板，直接调 `search()` 展示 RetrievedChunk 列表（带 score、source、section）。触发：web 壳 Phase 2 落地时一起做。
+- [ ] **RAG 换 DB 后端**：service.build_retriever 已预留分发点（现只有 Chroma 分支）；若需要 pgvector / Qdrant / Weaviate，在 service 层加一条分支 + 新 VectorStore 实现，上层零感知。触发：Chroma 本地文件不满足需求（多节点 / 远程索引）。
+- [ ] **RAG 问题重写 / 查询扩展**：Retriever.retrieve 入口标注了 pre_retrieval 插点；实现时在 pipeline 层加 query_rewrite(query) → list[str] 多查询 + 合并去重。触发：召回率明显不足时。
+- [ ] **RAG 重排序（rerank）**：pipeline 层标注了 post_retrieval 插点；实现时加 reranker(chunks) → list[RetrievedChunk]，可插 cross-encoder 或 LLM rerank。触发：精排需求出现时。
+- [ ] **RAG 评测（ragas）**：RetrievedChunk 已含 score/source/section/text 字段，直接对接 ragas Dataset。触发：需要量化检索质量或做 AB 实验时。
 - [ ] **reflect 节点输入隔离（trace_events 通道）**：当前 reflect 节点把整个主 history 喂给 LLM 走 `with_structured_output`，LLM 偶尔会模仿 history 里的 `task_write` / `read_file` 等真实 tool_call 输出非 ReflectionVerdict 的 tool_call，触发 `OutputParserException` / `parsed=None` 兜底（A1/A2 治标已落地，详见 `mydocs/problems/2026-05-31-reflection-node-fragility.md` 第四节）。根本修法是把 reflect 输入从主 history 切成专用 `trace_events` 结构化摘要通道，让 reflect LLM 看不到主 agent 的 tool_call 形式。**触发条件出现再做**：(1) Layer 2 fallback 频率显著上升（手测/日志验证）；(2) 真要做 critic / judge 类特性需要独立观察通道；(3) Phase 2B subagent 需要跨 agent 共享执行 trace。前置依赖：Logger 选型落地后给 fallback 路径加 warning 让频率可观测
 - [ ] Logger 选型（stdlib `logging` / structlog / rich.console）。同时给 reflect 节点的 fallback 路径加 `logger.warning("reflection parsing fallback: %s", reason)`，给上面的 trace_events 隔离条目提供触发信号
 - [ ] UX：用户回车后到 LLM 第一个 panel 之间没有"收到"提示，体感像卡死。候选方向：进 LLM 前先 `console.print("[dim]思考中…[/dim]")` 一行兜底；或用 rich `Live` 起 spinner 至第一个事件到达。取消后再发问的"消化 [CANCELLED] ToolMessage"延迟也属于这同一类问题（这条 Phase 1.5 Rich 信息密度收敛时一起带掉）

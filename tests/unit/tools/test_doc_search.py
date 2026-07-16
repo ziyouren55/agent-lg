@@ -1,36 +1,32 @@
 """doc_search 工具单测。
 
-不调真实 store——mock open_store 返回固定 docs 验返回字符串格式。
+doc_search 是薄壳:调 rag.search() 拿 list[RetrievedChunk],拼成 markdown。
+测试 mock agent_lg.rag.search 模块(通过 sys.modules)里的 search 函数来控制结果。
 """
 
 from __future__ import annotations
 
+import sys
+
 import pytest
-from langchain_core.documents import Document
+
+from agent_lg.rag.models import RetrievedChunk
 
 
-class FakeStore:
-    def __init__(self, docs: list[Document]) -> None:
-        self.docs = docs
-        self.last_query: str | None = None
-        self.last_k: int | None = None
+def _get_search_module():
+    """取 agent_lg.rag.search 模块(不与 __init__ 里的同名 search 函数混淆)。"""
+    import agent_lg.rag.search  # noqa: F401 — 保证 sys.modules 里有条目
 
-    def similarity_search(self, query: str, k: int) -> list[Document]:
-        self.last_query = query
-        self.last_k = k
-        return self.docs[:k]
+    return sys.modules["agent_lg.rag.search"]
 
 
 @pytest.fixture
-def patch_store(monkeypatch: pytest.MonkeyPatch):
-    """让 doc_search 拿到一个可控 FakeStore。"""
+def patch_search(monkeypatch: pytest.MonkeyPatch):
+    """让 doc_search 拿到可控的 list[RetrievedChunk]。"""
 
-    def _set(docs: list[Document]) -> FakeStore:
-        store = FakeStore(docs)
-        from agent_lg.tools import doc_search as ds_mod
-
-        monkeypatch.setattr(ds_mod, "open_store", lambda settings, *, fresh: store)
-        return store
+    def _set(chunks: list[RetrievedChunk]) -> None:
+        search_mod = _get_search_module()
+        monkeypatch.setattr(search_mod, "search", lambda query, top_k=None, settings=None: chunks)
 
     return _set
 
@@ -43,26 +39,22 @@ def rag_env(monkeypatch: pytest.MonkeyPatch, tmp_path):
 
 
 class TestDocSearch:
-    def test_returns_formatted_blocks(self, patch_store, rag_env) -> None:
-        docs = [
-            Document(
-                page_content="ignored embedding text",
-                metadata={
-                    "source": "notes/a.md",
-                    "section": "Intro",
-                    "text": "actual content one",
-                },
+    def test_returns_formatted_blocks(self, patch_search, rag_env) -> None:
+        chunks = [
+            RetrievedChunk(
+                source="notes/a.md",
+                section="Intro",
+                text="actual content one",
+                score=0.9,
             ),
-            Document(
-                page_content="ignored",
-                metadata={
-                    "source": "notes/b.md",
-                    "section": "",
-                    "text": "actual content two",
-                },
+            RetrievedChunk(
+                source="notes/b.md",
+                section="",
+                text="actual content two",
+                score=0.8,
             ),
         ]
-        patch_store(docs)
+        patch_search(chunks)
         from agent_lg.tools.doc_search import doc_search
 
         result = doc_search.invoke({"query": "anything", "top_k": 2})
@@ -72,42 +64,43 @@ class TestDocSearch:
         assert "actual content two" in result
         assert "---" in result  # 分隔符
 
-    def test_empty_results(self, patch_store, rag_env) -> None:
-        patch_store([])
+    def test_empty_results(self, patch_search, rag_env) -> None:
+        patch_search([])
         from agent_lg.tools.doc_search import doc_search
 
         result = doc_search.invoke({"query": "anything"})
         assert result == "未找到相关文档。"
 
-    def test_falls_back_to_page_content_when_no_metadata_text(
-        self, patch_store, rag_env
-    ) -> None:
-        # 老库 / 异常情况:metadata 没存 text 字段 → 回退到 page_content
-        docs = [
-            Document(
-                page_content="page content body",
-                metadata={"source": "x.md", "section": "S"},
+    def test_chunk_without_section_omits_dot(self, patch_search, rag_env) -> None:
+        # section 为空时不拼 "· section"
+        chunks = [
+            RetrievedChunk(
+                source="x.md",
+                section="",
+                text="body content",
+                score=0.7,
             )
         ]
-        patch_store(docs)
+        patch_search(chunks)
         from agent_lg.tools.doc_search import doc_search
 
         result = doc_search.invoke({"query": "anything"})
-        assert "page content body" in result
+        assert "body content" in result
+        assert "·" not in result
 
-    def test_default_top_k_uses_settings(
-        self, patch_store, rag_env, monkeypatch
-    ) -> None:
-        monkeypatch.setenv("RAG_TOP_K", "3")
-        docs = [
-            Document(
-                page_content=f"d{i}",
-                metadata={"source": f"{i}.md", "section": "", "text": f"d{i}"},
-            )
-            for i in range(10)
-        ]
-        store = patch_store(docs)
+    def test_default_top_k_passes_none_to_search(self, patch_search, rag_env, monkeypatch) -> None:
+        """top_k=None 透传给 search(),让 rag 层读 RAG_TOP_K 设置。"""
+        captured: list[int | None] = []
+
+        search_mod = _get_search_module()
+
+        def _fake_search(query: str, *, top_k: int | None = None, settings=None) -> list[RetrievedChunk]:
+            captured.append(top_k)
+            return []
+
+        monkeypatch.setattr(search_mod, "search", _fake_search)
+
         from agent_lg.tools.doc_search import doc_search
 
         doc_search.invoke({"query": "q"})  # 不传 top_k
-        assert store.last_k == 3
+        assert captured == [None]

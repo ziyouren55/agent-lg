@@ -1,5 +1,18 @@
 # 变更记录
 
+## 2026-07-16 —— RAG core 抽离 + 双消费入口
+
+把"检索能力"从 `doc_search` tool 抠成 rag core 层，拆开 embedding 与 store 两层。
+
+- **新增 core 分层**：`rag/models.py`（RetrievedChunk）、`rag/embedding.py`（Embedder 协议 + OpenAIEmbedder）、`rag/pipeline.py`（Retriever 单阶段真管线）、`rag/service.py`（build_retriever 集中装配）、`rag/search.py`（search() 入口 + `python -m agent_lg.rag.search` CLI）。
+- **store 改纯向量**：`rag/store.py` 从 `open_store`（Chroma+自动 embedding 焊死）改成 `VectorStore` 协议 + `ChromaStore`（只吃向量，by-vector 方法，embedding_function=None）。
+- **indexer 复用装配**：build 与 search 共用 `service` 装配，保证建/查 embedding 一致；显式 embed 入库替代 Chroma 自动 embedding。行为等价（chunk_id/增量 diff 不变）。
+- **doc_search 改薄壳**：调 `search()` 拼 markdown，检索逻辑归 core。agent 侧无感。
+- **为规划留位**：Retriever 标注重写/重排插点；service 留切 DB/embedding 分发点（现各一条分支）；RetrievedChunk 为未来 ragas 评测提供结构化输入。
+- 涉及文件：`src/agent_lg/rag/{models,embedding,store,pipeline,service,search,indexer,__init__}.py`、`tools/doc_search.py`、对应 tests。
+
+---
+
 ## 2026-07-16 —— 多模态双方向:输入附件 + agent 自主加载(feat/multimodal-input + feat/multimodal-tool-result,一并合入 main)
 
 **背景**:让 agent 能看图/PDF。分两个方向、两个分支顺次完成,最终 fast-forward 一并合入 main(HEAD `057d700`,从 `ac068c4` 快进)。设计见 `mydocs/specs/2026-07-15-multimodal-input-design.md` 与 `mydocs/specs/2026-07-15-multimodal-tool-result-design.md`。
