@@ -26,6 +26,7 @@ def _make_fake_settings() -> SimpleNamespace:
         react_hard_ceiling=500,
         mcp_enabled=False,  # 单元测试禁用 MCP,避免依赖外部进程
         mcp_debug=False,
+        archive_enabled=False,  # 单元测试不需要归档
     )
 
 
@@ -57,7 +58,7 @@ def _make_fake_run_turn(
     calls: list[dict] = []
     seq = events or []
 
-    async def fake_run_turn(app, user_input, *, thread_id=None, recursion_config=None):
+    async def fake_run_turn(app, user_input, *, thread_id=None, recursion_config=None, session_store=None):
         calls.append({"app": app, "user_input": user_input, "thread_id": thread_id})
         if raise_exc is not None:
             raise raise_exc
@@ -134,7 +135,7 @@ async def test_run_oneshot_starts_manager_before_assemble(
     async def _fake_build_app(settings, tools):
         return sentinel_app
 
-    async def _fake_run_turn(app, prompt, *, recursion_config=None):
+    async def _fake_run_turn(app, prompt, *, recursion_config=None, session_store=None):
         calls.append("run_turn")
         return
         yield  # make it an async generator

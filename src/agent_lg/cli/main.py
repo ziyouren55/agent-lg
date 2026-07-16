@@ -194,14 +194,14 @@ def main() -> None:
         uvicorn.run(rag_app, host=args.host, port=args.port)
         return
     if mode == "list_sessions":
-        from agent_lg.archive.paths import resolve_archive_dir
         from agent_lg.cli.resume import list_sessions_command
+        from agent_lg.cli.repl import _build_session_store
         from agent_lg.config import get_settings
         from rich.console import Console
 
         settings = get_settings()
         console = Console()
-        exit_code = list_sessions_command(resolve_archive_dir(settings), console)
+        exit_code = list_sessions_command(_build_session_store(settings), console)
         sys.exit(exit_code)
     elif mode == "oneshot":
         from agent_lg.cli.oneshot import run_oneshot

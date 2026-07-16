@@ -194,7 +194,7 @@ async def _cmd_context(repl: "Repl", args: list[str]) -> bool:
     lines.append(f"=== context dump {datetime.datetime.now().isoformat()} ===")
     lines.append(f"thread_id: {repl.thread_id}")
     lines.append(
-        f"source: real snapshot from DefaultLLMClient.call"
+        "source: real snapshot from DefaultLLMClient.call"
         + (" (含上次 LLM 回复)" if reply is not None else " (尚无回复快照)")
     )
     lines.append(f"messages: {len(messages)}  total_chars: {total_chars}  est_tokens: {est_tokens}")
@@ -379,6 +379,7 @@ from agent_lg.cli.resume import (  # noqa: E402
     list_sessions_command,
     resolve_by_picker,
 )
+from agent_lg.archive.store import NullSessionStore  # noqa: E402
 
 
 @_register("resume", "切换到另一个 session(先二次确认再弹 picker)")
@@ -401,7 +402,7 @@ async def _cmd_resume(repl: "Repl", args: list[str]) -> bool:
     """
     from agent_lg.errors import ResumeError, SessionLockError
 
-    if repl.archive_dir is None:
+    if isinstance(repl.session_store, NullSessionStore):
         repl.console.print("[yellow]archive not enabled, /resume unavailable[/yellow]")
         return False
 
@@ -414,7 +415,7 @@ async def _cmd_resume(repl: "Repl", args: list[str]) -> bool:
     # 排除当前 session, 避免选中自己触发 SessionLockError(同进程二次 acquire).
     try:
         loaded = await resolve_by_picker(
-            repl.archive_dir,
+            repl.session_store,
             repl.console,
             exclude_thread_ids={repl.thread_id},
         )
@@ -461,10 +462,10 @@ async def _cmd_resume(repl: "Repl", args: list[str]) -> bool:
 @_register("sessions", "列出本目录所有 session")
 async def _cmd_sessions(repl: "Repl", args: list[str]) -> bool:
     """打表:TTY 走 rich.Table,非 TTY 走 TSV。复用 CLI 入口的同一函数。"""
-    if repl.archive_dir is None:
+    if isinstance(repl.session_store, NullSessionStore):
         repl.console.print("[yellow]archive not enabled[/yellow]")
         return False
-    list_sessions_command(repl.archive_dir, repl.console)
+    list_sessions_command(repl.session_store, repl.console)
     return False
 
 

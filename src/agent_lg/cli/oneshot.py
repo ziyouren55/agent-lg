@@ -95,7 +95,11 @@ async def run_oneshot(args: argparse.Namespace) -> None:
         # 见 _build_oneshot_app 注释 + assemble_subagent_tool
         app = await _build_oneshot_app(settings, tools)
         cfg = RuntimeRecursionConfig.from_settings(settings)
-        await renderer.render(run_turn(app, args.prompt, recursion_config=cfg))
+        # 懒 import _build_session_store: 与 main.py 对齐,避免在 oneshot import 时
+        # 就拉起 repl.py 的重依赖链 (prompt_toolkit / McpManager / build_react_graph),
+        # 同时规避 repl↔oneshot 潜在循环 import。
+        from agent_lg.cli.repl import _build_session_store
+        await renderer.render(run_turn(app, args.prompt, recursion_config=cfg, session_store=_build_session_store(settings)))
     finally:
         await renderer.finalize()
         if mcp_manager is not None:

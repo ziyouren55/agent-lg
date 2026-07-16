@@ -20,7 +20,6 @@ import logging
 import sys
 import time
 from contextlib import ExitStack
-from pathlib import Path
 from typing import Any, TYPE_CHECKING
 from uuid import uuid4
 
@@ -53,6 +52,8 @@ from agent_lg.transcript import ToolResult, Transcript
 from agent_lg.utils.event_log import EventLogSink, open_session
 from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
 from agent_lg.archive.loader import LoadedSession
+from agent_lg.archive.paths import resolve_archive_dir
+from agent_lg.archive.store import JsonlSessionStore, NullSessionStore, SessionStore
 
 if TYPE_CHECKING:
     from agent_lg.skills import SkillRegistry  # 注解用，运行时不 import 避免循环
@@ -60,6 +61,13 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 DOUBLE_INTERRUPT_WINDOW_SEC = 1.0
+
+
+def _build_session_store(settings: Any) -> SessionStore:
+    """按 archive_enabled 选实现: enabled → Jsonl(resolve_archive_dir), 否则 Null。"""
+    if getattr(settings, "archive_enabled", False):
+        return JsonlSessionStore(resolve_archive_dir(settings))
+    return NullSessionStore()
 
 
 class Repl:
@@ -76,7 +84,7 @@ class Repl:
         system_prompt: str | None = None,
         mcp_manager: McpManager | None = None,
         resume_from: LoadedSession | None = None,       # resume: 从已有 session 恢复
-        archive_dir: Path | None = None,                # /resume slash 命令需要在 REPL 内查 archive
+        session_store: SessionStore | None = None,      # /resume slash 命令需要在 REPL 内查 archive
         skill_registry: SkillRegistry | None = None,   # /skill slash 命令复用，避免二次 discover
     ) -> None:
         self._mcp_manager = mcp_manager
@@ -98,7 +106,7 @@ class Repl:
             self._resume_pending = None
             self._resume_lock_stack = None
         # /resume slash 命令需要在 REPL 内查 archive
-        self.archive_dir: Path | None = archive_dir
+        self.session_store: SessionStore = session_store if session_store is not None else NullSessionStore()
         # spec §4.1: REPL 运行时态, /clear 不重置, REPL 重启回 .env
         from agent_lg.runtime.recursion import PRESETS, RuntimeRecursionConfig
         if settings is not None:
@@ -337,7 +345,6 @@ class Repl:
     async def _run_turn(self, prompt: str, token: CancellationToken) -> None:
         attachments = []
         if self.settings is not None:
-            from agent_lg.archive.paths import resolve_archive_dir
             from agent_lg.cli.attachments import parse_attachments
             from agent_lg.errors import MediaError
             try:
@@ -361,6 +368,7 @@ class Repl:
                     sink=self._sink,
                     recursion_config=self.recursion_config,
                     attachments=attachments or None,
+                    session_store=self.session_store,
                 )
             )
         except AgentError as exc:
@@ -558,7 +566,6 @@ async def run_repl(args: argparse.Namespace) -> None:
 
     # ===== resume flag 路由 =====
     # resolve_* 只做 archive I/O + acquire lock，不依赖 app，可安全在 build 前跑。
-    from agent_lg.archive.paths import resolve_archive_dir
     from agent_lg.cli.resume import (
         resolve_by_picker,
         resolve_by_prefix,
@@ -566,7 +573,7 @@ async def run_repl(args: argparse.Namespace) -> None:
     )
     from agent_lg.errors import ResumeError, SessionLockError
 
-    archive_dir = resolve_archive_dir(settings)
+    session_store = _build_session_store(settings)
     resume_loaded: LoadedSession | None = None
 
     # Finding 3 guard: archive 禁用时 resume 无效（ArchiveWriter 未写任何数据，
@@ -583,11 +590,11 @@ async def run_repl(args: argparse.Namespace) -> None:
         try:
             if getattr(args, "resume", None) is not None:
                 if args.resume == "":
-                    resume_loaded = await resolve_by_picker(archive_dir, console)
+                    resume_loaded = await resolve_by_picker(session_store, console)
                 else:
-                    resume_loaded = resolve_by_prefix(archive_dir, args.resume)
+                    resume_loaded = resolve_by_prefix(session_store, args.resume)
             elif getattr(args, "continue_last", False):
-                resume_loaded = resolve_latest(archive_dir)
+                resume_loaded = resolve_latest(session_store)
                 if resume_loaded is None:
                     console.print("[dim]no previous session, starting new[/dim]")
         except (ResumeError, SessionLockError, FileNotFoundError) as exc:
@@ -660,8 +667,8 @@ async def run_repl(args: argparse.Namespace) -> None:
             settings=settings,
             tools=tools_for_main_agent,
             mcp_manager=mcp_manager,
-            resume_from=resume_loaded,   # resume: 首轮灌 checkpointer + 打 banner
-            archive_dir=archive_dir,     # /resume slash 命令查 archive 需要
+            resume_from=resume_loaded,      # resume: 首轮灌 checkpointer + 打 banner
+            session_store=session_store,    # /resume slash 命令查 archive 需要
             skill_registry=skill_registry,  # /skill slash 命令复用，避免二次 discover
         )
         repl_holder["repl"] = repl
