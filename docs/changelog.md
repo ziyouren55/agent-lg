@@ -7,10 +7,30 @@
 Qdrant Cosine 原样返、Chroma distance 转相似度(探活发现默认 L2 空间,切换为 cosine
 并对旧 L2 库路径抛 ConfigError 兜底)。id 用确定性 UUID 映射(避 int64 溢出)。
 QdrantStore 按 path/url 复用模块级 client 缓存,修嵌入式排他锁冲突(同路径多实例
-各自构造 QdrantClient 会争锁)。涉及:rag/store.py(QdrantStore + _point_id +
-ChromaStore score 修正 + cosine 空间切换)、rag/service.py(build_store 分发)、
-rag/settings.py(store_backend/qdrant_* 字段)、rag/models.py(score 注释)、
+各自构造 QdrantClient 会争锁)。build/search CLI 收尾时 close_qdrant_clients() 显式
+释放锁(消除 __del__ 噪音 + 跨进程时间窗)、build 日志按 backend 显示路径。涉及:
+rag/store.py(QdrantStore + _point_id + ChromaStore score 修正 + cosine 空间切换 +
+client 缓存/close)、rag/service.py(build_store 分发)、rag/settings.py(store_backend/
+qdrant_* 字段)、rag/models.py(score 注释)、rag/build.py+search.py(CLI 收尾)、
 pyproject.toml(qdrant-client)。filter/hybrid 留后续独立特性。
+
+---
+
+## 2026-07-16 —— RAG 检索 web 视窗（独立于 agent 链路）
+
+给 RAG 一个 web 检索视窗：搜索框输入 query（可选 top_k）→ 展示 RetrievedChunk 结果列表（source · section · score · 正文）。只读检索 MVP。核心诉求：**web 壳只针对 RAG，不碰 agent 链路**，方便独立开发排查 RAG。设计见 `mydocs/specs/2026-07-16-rag-search-web-design.md`。分支 `feat/rag-search-web`，基于 `feat/rag-core-extraction`（消费其 `search()`）。
+
+**三点隔离（保证独立开发 + 未来零成本合并/拆分）**：
+- **后端独立 app**：`web/rag_app.py::create_rag_app` —— 独立 FastAPI，**不 build graph / 不连 MCP / 不装 subagent**，只挂 `/api/rag/*` + 可选静态（SPA fallback 服 rag.html 而非 chat 的 index.html）。起得快，排查零 agent 干扰。
+- **后端独立 router**：`web/rag_routes.py::router` —— `POST /api/rag/search` 调 `agent_lg.rag.search()`，错误映射 400（空 query）/ 503（RAG 未就绪）让前端可见不白屏。不 import chat 链路任何东西。
+- **CLI 独立入口**：`agent-lg rag-web`（复用 --host/--port/--no-static），起 create_rag_app。
+- **前端多页面 entry**：`frontend/rag.html` + `src/rag-main.ts` + `src/RagApp.vue` + `src/rag/api.ts`（searchRag 纯 TS 封装）；vite 改多 entry（index=chat, rag=检索）。RagApp 独立 vue app，与 chat 的 App.vue/store/composables 零共享。不引 vue-router/pinia/@vue/test-utils。
+
+**连带修复**（集成测抓出的真 bug）：`rag_routes.py` 的 `from agent_lg.rag import search` 在 search 子模块已进 sys.modules 时拿到子模块对象而非函数（惰性导出 `__getattr__` 被 from-import 跳过）→ 所有请求 503。改 `from agent_lg.rag.search import search`。单元测的 monkeypatch 恰好掩盖了它，只有集成测真链路暴露。
+
+**测试**：13 后端新测（4 router + 4 app + 3 CLI + 2 集成真链路只 fake embedding）+ 3 前端 vitest（searchRag，mock fetch）。全仓 1323 passed / 10 skipped；前端 vitest 18/18；prod build 双 entry（dist/index.html + dist/rag.html）。
+
+- 涉及文件：新增 `src/agent_lg/web/{rag_app,rag_routes}.py`、`frontend/rag.html`、`frontend/src/{rag-main.ts,RagApp.vue,rag/api.ts}`、对应 tests；改 `src/agent_lg/cli/main.py`（rag-web 子命令）、`frontend/vite.config.ts`（多 entry）。不动 chat 壳（web/app.py、web/routes.py、App.vue）、不动 rag core。
 
 ---
 

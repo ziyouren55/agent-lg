@@ -157,7 +157,7 @@ Plan:`mydocs/plans/2026-07-09-resume-plan.md`(本地不追踪,10 tasks)
 
 ## Backlog
 
-- [ ] **RAG 前端检索视窗**：web 壳里加 `/search` 页或 sidebar 面板，直接调 `search()` 展示 RetrievedChunk 列表（带 score、source、section）。触发：web 壳 Phase 2 落地时一起做。
+- [x] **RAG 前端检索视窗**（2026-07-16，feat/rag-search-web 分支，基于 feat/rag-core-extraction）：独立入口版落地——`agent-lg rag-web` 独立子命令 + `create_rag_app`（不 build graph/不连 MCP/不装 subagent，只挂 `/api/rag/*`）+ 前端 vite 多页面 entry（rag.html 独立 vue app，与 chat 零共享）。搜索框 + top_k 输入框 → RetrievedChunk 结果卡片（source·section·score·正文），错误映射 400/503 前端可见。**未来合并进主 web 壳做 sidebar 面板仍留位**（include router + 挂组件即可，近零迁移）。详见 changelog 2026-07-16 条目。
 - [x] **RAG 换 DB 后端(Qdrant)**：service.build_store 已加 qdrant 分支，QdrantStore 实现（2026-07-16，feat/rag-qdrant-store）。`RAG_STORE_BACKEND=qdrant/chroma` 切换，score 方向契约统一。详见 changelog 2026-07-16 条目。
 - [ ] **RAG 元数据过滤**：QdrantStore/ChromaStore 的 query 接口加 filter 参数，支持按 source_uri / section 过滤。触发：出现"只检索某目录/某类文档"需求。
 - [ ] **RAG hybrid 检索**：在 pipeline 层加稀疏/稠密双路检索 + RRF 融合。触发：纯向量召回率不足、需要关键词精确匹配。
