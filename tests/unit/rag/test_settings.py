@@ -45,3 +45,31 @@ class TestRagSettings:
         assert s.top_k == 10
         assert s.chunk_size == 2000
         assert s.embed_with_section is True
+
+    def test_qdrant_defaults(self, monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+        monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "https://x.com/v1")
+        monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "sk-x")
+        monkeypatch.chdir(tmp_path)
+        from agent_lg.rag.settings import RagSettings
+
+        s = RagSettings()
+        assert s.store_backend == "chroma"
+        assert str(s.qdrant_path) == ".qdrant"
+        assert s.qdrant_url == ""
+        assert s.qdrant_collection == "docs"
+
+    def test_qdrant_overrides_via_env(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "https://x.com/v1")
+        monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "sk-x")
+        monkeypatch.setenv("RAG_STORE_BACKEND", "qdrant")
+        monkeypatch.setenv("RAG_QDRANT_URL", "http://localhost:6333")
+        monkeypatch.setenv("RAG_QDRANT_COLLECTION", "mydocs")
+        monkeypatch.chdir(tmp_path)
+        from agent_lg.rag.settings import RagSettings
+
+        s = RagSettings()
+        assert s.store_backend == "qdrant"
+        assert s.qdrant_url == "http://localhost:6333"
+        assert s.qdrant_collection == "mydocs"

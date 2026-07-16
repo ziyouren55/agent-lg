@@ -43,3 +43,14 @@ class RagSettings(BaseSettings):
 
     # 实验开关:embedding 文本是否拼 section 前缀
     embed_with_section: bool = Field(default=False, alias="RAG_EMBED_WITH_SECTION")
+
+    # 向量库后端选择
+    store_backend: str = Field(default="chroma", alias="RAG_STORE_BACKEND")
+    # "chroma" | "qdrant"
+
+    # Qdrant 配置(store_backend="qdrant" 时用)
+    qdrant_path: Path = Field(default=Path(".qdrant"), alias="RAG_QDRANT_PATH")
+    # 嵌入式本地目录
+    qdrant_url: str = Field(default="", alias="RAG_QDRANT_URL")
+    # server 模式 URL;非空则优先走 server,否则嵌入式 path
+    qdrant_collection: str = Field(default="docs", alias="RAG_QDRANT_COLLECTION")

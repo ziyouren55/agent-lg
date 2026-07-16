@@ -20,6 +20,7 @@ dependencies = [
     "pydantic>=2.13.4",
     "pydantic-settings>=2.14.1",
     "python-dotenv>=1.2.2",
+    "qdrant-client>=1.18.0",
     "rich>=15.0.0",
     "tavily-python>=0.7.24",
     "tiktoken>=0.7.0",
