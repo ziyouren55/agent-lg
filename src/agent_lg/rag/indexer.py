@@ -21,9 +21,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
-from agent_lg.rag.service import build_embedder, build_store
+from agent_lg.rag.service import build_embedder, build_parser, build_splitter, build_store
 from agent_lg.rag.settings import RagSettings
-from agent_lg.rag.splitter import Chunk, split_markdown
+from agent_lg.rag.splitter import Chunk
 
 _logger = logging.getLogger(__name__)
 
@@ -90,6 +90,7 @@ def build_index(
     """
     store = build_store(settings, fresh=rebuild)
     embedder = build_embedder(settings)
+    splitter = build_splitter(settings)
 
     new_chunks: dict[str, Chunk] = {}
     for root in source_dirs:
@@ -100,14 +101,12 @@ def build_index(
                 _logger.warning("skip unreadable file %s: %s", path, exc)
                 continue
             try:
-                chunks = split_markdown(
-                    text,
-                    source=_relative_source(path, root),
-                    chunk_size=settings.chunk_size,
-                    chunk_overlap=settings.chunk_overlap,
+                doc = build_parser(path).parse(
+                    text, source=_relative_source(path, root)
                 )
+                chunks = splitter.split(doc)
             except Exception as exc:  # noqa: BLE001
-                _logger.warning("skip unsplittable file %s: %s", path, exc)
+                _logger.warning("skip unparseable/unsplittable file %s: %s", path, exc)
                 continue
             for chunk in chunks:
                 cid = _chunk_id(chunk.source, chunk.section, chunk.text)
