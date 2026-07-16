@@ -116,7 +116,8 @@ async def session_detail(
     thread_id: str,
     web_state: WebState = Depends(get_web_state),
 ) -> dict[str, object]:
-    # 未知 session → load_session 抛 FileNotFoundError → 404
+    # 未知 session → session_store.load(tid) 抛 FileNotFoundError → 404
+    # （此路径依赖 JsonlSessionStore 实现；NullSessionStore 返回空记录而非抛异常）
     try:
         transcript = web_state.session_store.load(thread_id)
     except FileNotFoundError as exc:

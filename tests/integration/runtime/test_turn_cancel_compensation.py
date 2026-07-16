@@ -29,7 +29,7 @@ from langchain_core.language_models.fake_chat_models import (
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
-from agent_lg.archive import load_session
+from agent_lg.archive import JsonlSessionStore, load_session
 from agent_lg.graphs import build_react_graph
 from agent_lg.runtime.checkpoint import make_repl_serde
 from agent_lg.runtime.turn import run_turn
@@ -127,7 +127,7 @@ async def test_compensation_synced_to_archive(
 
     app = _make_app()
     thread_id = "cancel-it-archive"
-    gen = run_turn(app, "x", thread_id=thread_id)
+    gen = run_turn(app, "x", thread_id=thread_id, session_store=JsonlSessionStore(tmp_path))
     await _drain_until_call_llm_done(gen)
     await gen.aclose()
 

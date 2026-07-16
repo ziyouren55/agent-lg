@@ -38,7 +38,7 @@ async def drive_turn(
     translator = SseTranslator(session_id=session_id)
     seq_holder = {"seq": 0}  # driver 补发 done/error 时接续 seq
     try:
-        # 每 turn 从 archive(磁盘唯一权威)重建全量历史。load_session 只读不加锁。
+        # 每 turn 从 archive(磁盘唯一权威)重建全量历史。session_store.load 只读不加锁。
         history_parts: list[Part] = []
         try:
             transcript = web_state.session_store.load(session_id)
