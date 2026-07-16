@@ -285,7 +285,10 @@ class QdrantStore:
                     size=settings.embedding_dim, distance=Distance.COSINE
                 ),
             )
-            # 过滤字段建 keyword index（list payload 成员等值匹配用）
+            # 过滤字段建 keyword index（list payload 成员等值匹配用）。
+            # 注：嵌入式/本地 Qdrant 下 index 是 no-op（会 warn "no effect in local
+            # Qdrant"），本地无 index 也能正确过滤；index 只对 server 模式(RAG_QDRANT_URL)
+            # 的匹配效率有意义。
             from qdrant_client.models import PayloadSchemaType
 
             for field in ("source_prefixes", "section_prefixes"):
