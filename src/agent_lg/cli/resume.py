@@ -13,14 +13,13 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 from langgraph.graph.state import CompiledStateGraph
 from rich.console import Console
 from rich.table import Table
 
-from agent_lg.archive.loader import LoadedSession, load_for_resume
-from agent_lg.archive.reader import list_sessions
+from agent_lg.archive.loader import LoadedSession
+from agent_lg.archive.store import SessionStore
 from agent_lg.cli.format import relative_time
 from agent_lg.cli.session_picker import pick_session
 from agent_lg.context.assembly import base_state_fields
@@ -29,9 +28,9 @@ from agent_lg.errors import ResumeError
 logger = logging.getLogger(__name__)
 
 
-def resolve_by_prefix(archive_dir: Path, prefix: str) -> LoadedSession:
+def resolve_by_prefix(session_store: SessionStore, prefix: str) -> LoadedSession:
     """严格前缀匹配 thread_id,0/多命中抛 ResumeError。"""
-    entries = list_sessions(archive_dir)
+    entries = session_store.list_sessions()
     matches = [e for e in entries if e.thread_id.startswith(prefix)]
     if not matches:
         raise ResumeError(f"no session with prefix {prefix!r}")
@@ -40,11 +39,11 @@ def resolve_by_prefix(archive_dir: Path, prefix: str) -> LoadedSession:
         raise ResumeError(
             f"prefix {prefix!r} ambiguous ({len(matches)} matches): {ids}..."
         )
-    return load_for_resume(archive_dir, matches[0].thread_id)
+    return session_store.load_for_resume(matches[0].thread_id)
 
 
 async def resolve_by_picker(
-    archive_dir: Path,
+    session_store: SessionStore,
     console: Console,
     *,
     exclude_thread_ids: set[str] | None = None,
@@ -53,7 +52,7 @@ async def resolve_by_picker(
 
     exclude_thread_ids: 从列表里过滤掉的 thread_id 集合（如当前正在用的 session）。
     """
-    entries = list_sessions(archive_dir)
+    entries = session_store.list_sessions()
     if exclude_thread_ids:
         entries = [e for e in entries if e.thread_id not in exclude_thread_ids]
     if not entries:
@@ -62,15 +61,15 @@ async def resolve_by_picker(
     thread_id = await pick_session(entries)
     if thread_id is None:
         return None
-    return load_for_resume(archive_dir, thread_id)
+    return session_store.load_for_resume(thread_id)
 
 
-def resolve_latest(archive_dir: Path) -> LoadedSession | None:
+def resolve_latest(session_store: SessionStore) -> LoadedSession | None:
     """updated_at desc 第一条;空 archive 返 None(不炸)。"""
-    entries = list_sessions(archive_dir)
+    entries = session_store.list_sessions()
     if not entries:
         return None
-    return load_for_resume(archive_dir, entries[0].thread_id)
+    return session_store.load_for_resume(entries[0].thread_id)
 
 
 async def apply_to_checkpointer(
@@ -111,18 +110,18 @@ def format_resume_banner(loaded: LoadedSession) -> str:
     return "\n".join(lines)
 
 
-def list_sessions_command(archive_dir: Path, console: Console) -> int:
+def list_sessions_command(session_store: SessionStore, console: Console) -> int:
     """`--sessions` CLI 入口:打表 + 返 exit code(0 = OK)。
 
     TTY 走 rich.Table,pipe/redirect 走 TSV 便于脚本消费。
     """
-    entries = list_sessions(archive_dir)
+    entries = session_store.list_sessions()
     if not entries:
         console.print("[dim]no sessions[/dim]")
         return 0
 
     if console.is_terminal:
-        table = Table(title=f"Sessions in {archive_dir}", show_header=True)
+        table = Table(title="Sessions", show_header=True)
         table.add_column("thread_id", style="bold")
         table.add_column("updated", style="dim")
         table.add_column("msgs", justify="right")
