@@ -20,7 +20,7 @@ def _app_with_router() -> FastAPI:
 def test_search_happy_path_maps_hits(monkeypatch) -> None:
     captured: dict = {}
 
-    def _fake_search(query, *, top_k=None, settings=None):
+    def _fake_search(query, *, top_k=None, where=None, settings=None):
         captured["query"] = query
         captured["top_k"] = top_k
         return [
@@ -45,7 +45,7 @@ def test_search_happy_path_maps_hits(monkeypatch) -> None:
 def test_search_passes_top_k(monkeypatch) -> None:
     captured: dict = {}
 
-    def _fake_search(query, *, top_k=None, settings=None):
+    def _fake_search(query, *, top_k=None, where=None, settings=None):
         captured["top_k"] = top_k
         return []
 
@@ -64,7 +64,7 @@ def test_empty_query_returns_400(monkeypatch) -> None:
 
 
 def test_search_error_returns_503(monkeypatch) -> None:
-    def _boom(query, *, top_k=None, settings=None):
+    def _boom(query, *, top_k=None, where=None, settings=None):
         raise RuntimeError("chroma path missing")
 
     monkeypatch.setattr("agent_lg.web.rag_routes.search", _boom)
