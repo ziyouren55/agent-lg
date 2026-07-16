@@ -17,12 +17,16 @@ from typing import Protocol, runtime_checkable
 import chromadb
 from langchain_chroma import Chroma
 
+from agent_lg.errors.types import ConfigError
 from agent_lg.rag.settings import RagSettings
 
 
 @dataclass(frozen=True)
 class Hit:
-    """store 查询命中。store 层只认 id/score/metadata,不认领域语义。"""
+    """store 查询命中。store 层只认 id/score/metadata,不认领域语义。
+
+    score 是相似度(越大越近),由各 store 实现保证方向(见 VectorStore 契约)。
+    """
 
     id: str
     score: float
@@ -31,7 +35,12 @@ class Hit:
 
 @runtime_checkable
 class VectorStore(Protocol):
-    """纯向量库适配接口。换 DB = 换这一层的实现,与 embedding 无关。"""
+    """纯向量库适配接口。换 DB = 换这一层的实现,与 embedding 无关。
+
+    score 契约:query 返回的 Hit.score 一律是「相似度」——越大越相似,后端内单调。
+    各实现负责把自己后端的原生度量转成此方向(见各实现 docstring)。不保证跨后端
+    数值可比(不同度量空间),只保证方向一致 + 后端内排序正确。
+    """
 
     def add(
         self,
@@ -65,7 +74,27 @@ class ChromaStore:
             collection_name="docs",
             embedding_function=None,
             persist_directory=str(settings.chroma_path),
+            collection_configuration={"hnsw": {"space": "cosine"}},
         )
+        # cosine 配置只对新建 collection 生效;打开已存 collection 时 Chroma 忽略
+        # 传入配置、沿用已存 HNSW 索引 space。旧 L2 库若不重建,query 的 1-distance
+        # 会算出坏 score(L2 distance 不在 [0,2]),score 契约静默崩坏。fresh=True
+        # 会重建成 cosine,无需检查;非 fresh 打开旧 L2 库则响亮失败,要求 --rebuild。
+        if not fresh:
+            self._require_cosine_space()
+
+    def _require_cosine_space(self) -> None:
+        # 读已存 collection 的实际 space。configuration_json 是新 chromadb 的属性,
+        # 老版本可能缺失/结构不同——读不到就跳过检查,不让兜底逻辑本身阻断正常路径。
+        try:
+            space = self._chroma._collection.configuration_json["hnsw"]["space"]
+        except (AttributeError, KeyError, TypeError):
+            return
+        if space != "cosine":
+            raise ConfigError(
+                f"检测到旧 '{space}' 空间的 Chroma 库,score 契约要求 cosine "
+                "(相似度越大越近)。请用 --rebuild 重建索引。"
+            )
 
     def add(
         self,
@@ -85,8 +114,10 @@ class ChromaStore:
         pairs = self._chroma.similarity_search_by_vector_with_relevance_scores(
             embedding=vector, k=k
         )
+        # score 契约:返相似度(越大越近)。Chroma 给的是 cosine distance(越小越近),
+        # 用 1 - distance 精确转成相似度(cosine 下 similarity = 1 - distance)。
         return [
-            Hit(id=doc.id, score=float(score), metadata=dict(doc.metadata))
+            Hit(id=doc.id, score=1.0 - float(score), metadata=dict(doc.metadata))
             for doc, score in pairs
         ]
 

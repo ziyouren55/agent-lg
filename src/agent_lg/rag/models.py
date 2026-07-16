@@ -15,6 +15,4 @@ class RetrievedChunk(BaseModel):
     source: str  # 源文件相对路径
     section: str  # 章节标题路径(可空 "")
     text: str  # 片段正文
-    score: float  # store 返回的相关度/距离原值
-    # 语义:当前 Chroma 是 distance(越小越近);字段名保持中立,
-    # 消费者/评测按需解读,core 不擅自转换。
+    score: float  # 相似度,越大越近。由 store 实现保证方向(见 store.py score 契约)。
