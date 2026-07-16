@@ -467,9 +467,9 @@ async def run_turn(
         recursion_config: 可选续杯配置。None 时从 settings 构造即用即弃实例。
             REPL 模式由 Repl 实例持有并跨轮共享（/recursion 命令可改写）。
         history_parts: 可选。web 场景传 archive 读来的全量历史 Parts(已 sanitize)。
-            None(CLI)时 inputs 走 initial_react_state(只本轮 UserText,靠 checkpoint
-            累积);非 None(web)时 inputs.transcript = [*history_parts, 本轮 UserText],
-            且 archive 入口只写本轮新 Part(不重写 history_parts,防 archive 二次增长)。
+            None(CLI)和非 None(web)两条路径的输入组装均委托给 build_turn_inputs 处理:
+            None 时只本轮 UserText 入 transcript(靠 checkpoint 累积);非 None 时
+            transcript = [*history_parts, 本轮 UserText],archive 只写本轮新 Part。
         archive_thread_id: 可选。archive 文件名用它(web 传稳定 session_id,与临时
             checkpoint thread_id 解耦)。None 时回退 thread_id(CLI 原行为)。
         attachments: 可选媒体附件 FilePart 列表;None 时纯文字路径不变。

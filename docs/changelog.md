@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-07-16 执行编排内聚(线3b 子集):补偿去重 + build_turn_inputs
+
+- `runtime/turn.py` 补偿三件套去重:抽 `_write_compensation` 单一骨架(孤儿扫描
+  + aupdate_state + append_diff),`_emit_cancel_compensation` /
+  `_emit_recursion_compensation` 瘦成"配差异(status/文案/closing Parts)+ 调骨架"。
+  两处 status 差异(cancelled/error)与文案差异(英文/中文 marker)保留,集成测双向断言。
+- `context/assembly.py` 新增 `build_turn_inputs`(兑现 3a"第二个组装步骤"伏笔),
+  `run_turn` 主体 history_parts if/else 收进它;cli/web 策略差异保留。
+- 病灶2(GeneratorExit 双写防护)、病灶3-b(_ARCHIVE_NODE_NAMES 落盘时机)划非目标零接触。
+- 涉及:context/assembly.py、context/__init__.py、runtime/turn.py。
+- 设计见 mydocs/specs/2026-07-16-execution-orchestration-cohesion-design.md。
+
+---
+
 ## 2026-07-16 上下文组装内聚(3a):base_state_fields 单一权威
 
 - 新增 `context/assembly.py::base_state_fields()`,作为 ReactState non-transcript
