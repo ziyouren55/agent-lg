@@ -1,0 +1,34 @@
+"""集中装配工厂。
+
+规划里"随时切换 DB/embedding"的唯一开关点。build 与 search 共用此装配 →
+保证建库/查库用同一套 embedding(否则向量对不上,检索全错)。
+
+现在每个分发点只一条分支(openai / chroma);未来按 settings 加 backend
+字段分发,不预写不存在后端的分支(YAGNI)。
+"""
+
+from __future__ import annotations
+
+from agent_lg.rag.embedding import Embedder, OpenAIEmbedder
+from agent_lg.rag.pipeline import Retriever
+from agent_lg.rag.settings import RagSettings
+from agent_lg.rag.store import ChromaStore, VectorStore
+
+
+def build_embedder(settings: RagSettings) -> Embedder:
+    # 现在只 openai 一条分支;未来按 settings.embedding_backend 分发。
+    return OpenAIEmbedder(settings)
+
+
+def build_store(settings: RagSettings, *, fresh: bool = False) -> VectorStore:
+    # 现在只 chroma 一条分支;未来按 settings.store_backend 分发。
+    return ChromaStore(settings, fresh=fresh)
+
+
+def build_retriever(settings: RagSettings) -> Retriever:
+    """装配一个可查的 Retriever。三个入口 + (间接)indexer 都走这里。"""
+    return Retriever(
+        embedder=build_embedder(settings),
+        store=build_store(settings, fresh=False),
+        top_k=settings.top_k,
+    )

@@ -1,0 +1,53 @@
+"""service 装配工厂单测——装出的对象类型/配置正确。
+
+不调真 API(OpenAIEmbedder 构造只 new OpenAIEmbeddings,不发请求;
+ChromaStore 构造只开本地 Chroma 目录)。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from agent_lg.rag.embedding import Embedder, OpenAIEmbedder
+from agent_lg.rag.pipeline import Retriever
+from agent_lg.rag.service import build_embedder, build_retriever, build_store
+from agent_lg.rag.settings import RagSettings
+from agent_lg.rag.store import ChromaStore, VectorStore
+
+
+@pytest.fixture
+def rag_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> RagSettings:
+    monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "https://x.com/v1")
+    monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "sk-x")
+    monkeypatch.setenv("RAG_CHROMA_PATH", str(tmp_path / ".chroma"))
+    monkeypatch.setenv("RAG_TOP_K", "7")
+    monkeypatch.chdir(tmp_path)
+    return RagSettings()
+
+
+class TestServiceFactory:
+    def test_build_embedder_returns_openai_embedder(
+        self, rag_settings: RagSettings
+    ) -> None:
+        emb = build_embedder(rag_settings)
+        assert isinstance(emb, OpenAIEmbedder)
+        assert isinstance(emb, Embedder)
+
+    def test_build_store_returns_chroma_store(
+        self, rag_settings: RagSettings
+    ) -> None:
+        store = build_store(rag_settings)
+        assert isinstance(store, ChromaStore)
+        assert isinstance(store, VectorStore)
+
+    def test_build_retriever_wires_embedder_store_topk(
+        self, rag_settings: RagSettings
+    ) -> None:
+        r = build_retriever(rag_settings)
+        assert isinstance(r, Retriever)
+        # top_k 来自 settings(RAG_TOP_K=7)
+        assert r._top_k == 7
+        assert isinstance(r._embedder, OpenAIEmbedder)
+        assert isinstance(r._store, ChromaStore)
