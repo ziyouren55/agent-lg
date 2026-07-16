@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 from agent_lg.errors import MediaError
 
@@ -64,3 +65,28 @@ def blob_path(archive_dir: Path, ref: str) -> Path:
 def load_blob(archive_dir: Path, ref: str) -> bytes:
     """ref → 读回字节。ref 非法或文件缺失抛 MediaError。"""
     return blob_path(archive_dir, ref).read_bytes()
+
+
+@runtime_checkable
+class BlobStore(Protocol):
+    """媒体字节存储抽象。内容寻址,无会话身份。"""
+
+    def store(self, data: bytes, mime: str) -> str: ...
+    def load(self, ref: str) -> bytes: ...
+    def path(self, ref: str) -> Path: ...
+
+
+class FileBlobStore:
+    """BlobStore 文件系统实现。持有 archive_dir,转发现有自由函数。"""
+
+    def __init__(self, archive_dir: Path) -> None:
+        self._archive_dir = archive_dir
+
+    def store(self, data: bytes, mime: str) -> str:
+        return store_blob(self._archive_dir, data, mime)
+
+    def load(self, ref: str) -> bytes:
+        return load_blob(self._archive_dir, ref)
+
+    def path(self, ref: str) -> Path:
+        return blob_path(self._archive_dir, ref)
