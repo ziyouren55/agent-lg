@@ -29,7 +29,8 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
 
 from agent_lg.config.settings import get_settings
-from agent_lg.archive import ArchiveWriter, NullWriter, resolve_archive_dir
+from agent_lg.archive import NullWriter
+from agent_lg.archive.store import SessionStore, SessionWriter
 from agent_lg.context.assembly import build_turn_inputs
 from agent_lg.runtime.cancellation import (
     CancellationToken,
@@ -125,7 +126,7 @@ class CancelCompensator(Protocol):
 
 
 async def _archive_from_event(
-    writer: ArchiveWriter | NullWriter,
+    writer: SessionWriter,
     ev: dict[str, Any],
     app: CompiledStateGraph,
     config: dict[str, Any],
@@ -133,8 +134,8 @@ async def _archive_from_event(
     """节点 on_chain_end 后从 checkpoint 拿全量 transcript 喂 writer。
 
     on_chain_end[node] 触发时 checkpoint 未必已经包含本节点 delta，所以
-    取 snapshot 拿到的可能是上一个 superstep 的状态——但 ArchiveWriter
-    用 _last_id 水位做幂等差量写入，多余的旧 snapshot 不会重复 append。
+    取 snapshot 拿到的可能是上一个 superstep 的状态——但 SessionWriter
+    (ArchiveWriter) 用 _last_id 水位做幂等差量写入，多余的旧 snapshot 不会重复 append。
     最终 on_chain_end[LangGraph]（顶层图）一定能看到完整 transcript，作为
     保底。
 
@@ -163,7 +164,7 @@ def _recursion_limit_text(limit: int) -> str:
 async def _write_compensation(
     app: CompiledStateGraph,
     config: dict[str, Any],
-    archive_writer: ArchiveWriter | NullWriter,
+    archive_writer: SessionWriter,
     *,
     orphan_content: str,
     orphan_status: Literal["cancelled", "error"],
@@ -202,7 +203,7 @@ async def _write_compensation(
 async def _emit_cancel_compensation(
     app: CompiledStateGraph,
     config: dict[str, Any],
-    archive_writer: ArchiveWriter | NullWriter,
+    archive_writer: SessionWriter,
     *,
     reason: str,
 ) -> None:
@@ -226,7 +227,7 @@ async def _emit_cancel_compensation(
 async def _emit_recursion_compensation(
     app: CompiledStateGraph,
     config: dict[str, Any],
-    archive_writer: ArchiveWriter | NullWriter,
+    archive_writer: SessionWriter,
     *,
     thread_id: str | None,
     reason: Literal["grants_exhausted", "hard_ceiling"],
@@ -449,6 +450,7 @@ async def run_turn(
     recursion_config: RuntimeRecursionConfig | None = None,
     history_parts: list[Part] | None = None,
     archive_thread_id: str | None = None,
+    session_store: SessionStore | None = None,
     attachments: list[FilePart] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """跑一轮 agent，吐 LangGraph astream_events v2 的事件流。支持续杯。
@@ -472,6 +474,9 @@ async def run_turn(
             transcript = [*history_parts, 本轮 UserText],archive 只写本轮新 Part。
         archive_thread_id: 可选。archive 文件名用它(web 传稳定 session_id,与临时
             checkpoint thread_id 解耦)。None 时回退 thread_id(CLI 原行为)。
+        session_store: 可选。注入的 SessionStore 实例。非 None 且 archive_tid 非 None
+            时才真写归档；None 时等价不归档（NullWriter）。装配层（REPL/oneshot/web）
+            按 settings.archive_enabled 决定传 JsonlSessionStore 还是不传。
         attachments: 可选媒体附件 FilePart 列表;None 时纯文字路径不变。
 
     Yields:
@@ -502,16 +507,13 @@ async def run_turn(
     if thread_id is not None:
         config["configurable"] = {"thread_id": thread_id}
 
-    # Archive：旁路只读归档。enabled 且有 archive_tid 才真写文件。
-    # 新增节点时必须扩 _ARCHIVE_NODE_NAMES 白名单——否则该节点产生的 Part
-    # 不会被归档（集成测试会守住这个契约）。
-    archive_writer: ArchiveWriter | NullWriter
+    # Archive:旁路只读归档。session_store 注入决定要不要真写(装配层按
+    # settings.archive_enabled 选 Jsonl/Null store);archive_tid 仍决定文件名/thread。
+    # 新增节点时必须扩 _ARCHIVE_NODE_NAMES 白名单——否则该节点产生的 Part 不会被归档。
     archive_tid = archive_thread_id or thread_id
-    if settings.archive_enabled and archive_tid is not None:
-        archive_writer = ArchiveWriter(
-            thread_id=archive_tid,
-            archive_dir=resolve_archive_dir(settings),
-        )
+    archive_writer: SessionWriter
+    if session_store is not None and archive_tid is not None:
+        archive_writer = session_store.writer(archive_tid)
         archive_writer.ensure_session(initial_user_input=user_input)
         archive_writer.append_new(_entry_archive_parts)
     else:
