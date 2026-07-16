@@ -84,10 +84,8 @@ class TestBuildAndSearch:
     def test_full_build_then_search_returns_hits(
         self, tmp_path: Path, rag_env, fake_rag_backend
     ) -> None:
-        # TEMPORARY: Task 7 will replace this with search() once it exists.
-        # For now, verify data is in the store by querying via build_store/build_embedder directly.
         from agent_lg.rag import RagSettings, build_index
-        from agent_lg.rag import service as service_mod
+        from agent_lg.rag.search import search
 
         (tmp_path / "a.md").write_text(
             "# Alpha\n\nAlpha document about apples.", encoding="utf-8"
@@ -96,12 +94,10 @@ class TestBuildAndSearch:
         stats = build_index([tmp_path], settings=settings)
         assert stats.added >= 1
 
-        store = service_mod.build_store(settings)
-        vec = service_mod.build_embedder(settings).embed_query("apples")
-        hits = store.query(vec, k=3)
-        assert len(hits) > 0
-        assert "source" in hits[0].metadata
-        assert "text" in hits[0].metadata
+        results = search("apples", settings=settings)
+        assert len(results) > 0
+        assert results[0].source
+        assert isinstance(results[0].text, str)
 
     def test_incremental_only_re_embeds_changed(
         self, tmp_path: Path, rag_env, fake_rag_backend
