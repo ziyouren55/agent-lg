@@ -1,0 +1,96 @@
+"""结构感知贪心聚合切分。
+
+算法见 spec §3。关键时序（审核抓到的 bug，此处定死）：
+- HEADING：先 flush（用旧 section_path）再更新路径 —— 否则旧内容打新标题 section。
+- flush 后 current 含 overlap 块、current_tokens 同步 —— 否则每 chunk 超预算。
+- flush 空 current 是 no-op —— 否则连续标题/开头/收尾 emit 空 chunk。
+- 代码块原子（超长独占、不作 overlap）；overlap 块级 + 预算封顶。
+"""
+from __future__ import annotations
+
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+from agent_lg.rag.parse.models import Block, BlockKind, ParsedDocument
+from agent_lg.rag.splitter import Chunk
+from agent_lg.rag.tokenizer import count_tokens
+
+
+class BlockAwareSplitter:
+    """结构感知贪心聚合，按 token 计量。"""
+
+    def __init__(self, chunk_size: int, chunk_overlap: int) -> None:
+        self._chunk_size = chunk_size
+        self._chunk_overlap = chunk_overlap
+
+    def split(self, doc: ParsedDocument) -> list[Chunk]:
+        out: list[Chunk] = []
+        section_path: list[str] = []
+        current: list[Block] = []
+        current_tokens = 0
+
+        def make_chunk(blocks: list[Block], section: str) -> Chunk:
+            return Chunk(
+                text="\n\n".join(b.text for b in blocks),
+                section=section,
+                source=doc.source,
+            )
+
+        def tail_overlap(blocks: list[Block]) -> list[Block]:
+            picked: list[Block] = []
+            tokens = 0
+            for b in reversed(blocks):
+                if b.kind == BlockKind.CODE:
+                    break
+                t = count_tokens(b.text)
+                if tokens + t > self._chunk_overlap:
+                    break
+                picked.append(b)
+                tokens += t
+            return list(reversed(picked))
+
+        def flush_current() -> None:
+            nonlocal current, current_tokens
+            if not current:
+                return
+            section = " > ".join(section_path)
+            out.append(make_chunk(current, section))
+            overlap_blocks = tail_overlap(current)
+            current = list(overlap_blocks)
+            current_tokens = sum(count_tokens(b.text) for b in overlap_blocks)
+
+        for block in doc.blocks:
+            if block.kind == BlockKind.HEADING:
+                flush_current()  # ① 先用旧 section_path 收口
+                lvl = block.level or 1
+                section_path[:] = section_path[: lvl - 1] + [block.text]  # ② 再更新
+                continue
+
+            block_tokens = count_tokens(block.text)
+
+            if block.kind == BlockKind.CODE and block_tokens > self._chunk_size:
+                flush_current()
+                out.append(make_chunk([block], " > ".join(section_path)))
+                continue
+
+            if block.kind == BlockKind.TEXT and block_tokens > self._chunk_size:
+                flush_current()
+                secondary = RecursiveCharacterTextSplitter(
+                    chunk_size=self._chunk_size,
+                    chunk_overlap=self._chunk_overlap,
+                    separators=["\n```", "\n\n", "\n", " ", ""],
+                    length_function=count_tokens,
+                )
+                section = " > ".join(section_path)
+                for sub in secondary.split_text(block.text):
+                    out.append(
+                        make_chunk([Block(text=sub, kind=BlockKind.TEXT)], section)
+                    )
+                continue
+
+            if current_tokens + block_tokens > self._chunk_size and current:
+                flush_current()
+            current.append(block)
+            current_tokens += block_tokens
+
+        flush_current()
+        return out
