@@ -52,6 +52,21 @@ class MetadataFilter(BaseModel):
         return self.source_prefix is None and self.section_prefix is None
 
 
+def _chroma_where(where: "MetadataFilter | None") -> dict | None:
+    """MetadataFilter → chroma where。list 字段用 $contains（实测对 list metadata 生效）。
+
+    两前缀都给 → $and 组合。空 filter → None（不过滤）。
+    """
+    if where is None or where.is_empty():
+        return None
+    conds: list[dict] = []
+    if where.source_prefix is not None:
+        conds.append({"source_prefixes": {"$contains": where.source_prefix}})
+    if where.section_prefix is not None:
+        conds.append({"section_prefixes": {"$contains": where.section_prefix}})
+    return conds[0] if len(conds) == 1 else {"$and": conds}
+
+
 @runtime_checkable
 class VectorStore(Protocol):
     """纯向量库适配接口。换 DB = 换这一层的实现,与 embedding 无关。
@@ -134,9 +149,9 @@ class ChromaStore:
     def query(
         self, vector: list[float], k: int, *, where: "MetadataFilter | None" = None
     ) -> list[Hit]:
-        # where 下推在 Task 3 实现；本 task 先透传占位。
+        chroma_where = _chroma_where(where)
         pairs = self._chroma.similarity_search_by_vector_with_relevance_scores(
-            embedding=vector, k=k
+            embedding=vector, k=k, filter=chroma_where
         )
         # score 契约:返相似度(越大越近)。Chroma 给的是 cosine distance(越小越近),
         # 用 1 - distance 精确转成相似度(cosine 下 similarity = 1 - distance)。
