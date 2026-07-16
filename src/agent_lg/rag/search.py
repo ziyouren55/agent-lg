@@ -48,7 +48,13 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    results = search(args.query, top_k=args.top_k)
+    try:
+        results = search(args.query, top_k=args.top_k)
+    finally:
+        from agent_lg.rag.store import close_qdrant_clients
+
+        close_qdrant_clients()
+
     if not results:
         print("未找到相关文档。")
         return 0

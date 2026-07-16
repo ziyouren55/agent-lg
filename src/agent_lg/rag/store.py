@@ -163,6 +163,30 @@ def _get_qdrant_client(path: str) -> "QdrantClient":
     return client
 
 
+def close_qdrant_clients() -> None:
+    """显式关闭所有缓存的嵌入式 QdrantClient，释放对应数据目录的排他文件锁。
+
+    本函数专为进程边界（如 CLI main() 退出前）设计。正常 build→search 流程下
+    不需要调用（同进程内同路径 client 复用、无锁冲突）；CLI 进程退出时若不显式
+    调用，嵌入式 Qdrant 的文件锁会等到 GC 的 __del__ 才释放——而解释器关闭时
+    __del__ 执行时 sys.meta_path 已清空，导致 ImportError 噪音输出；且锁释放
+    延迟可能让下一个立刻启动的 CLI 进程撞 RuntimeError: Storage folder is
+    already accessed by another instance。
+
+    close 失败的 client 不影响其他 client 的关闭（try/except 逐个容错）。
+    关闭后从 _QDRANT_CLIENTS 中移除，防止后续同路径 _get_qdrant_client 复用
+    已关闭的坏 client。
+    """
+    paths = list(_QDRANT_CLIENTS.keys())
+    for path in paths:
+        client = _QDRANT_CLIENTS.pop(path, None)
+        if client is not None:
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass  # 单个 close 失败不阻断其他
+
+
 class QdrantStore:
     """Qdrant 向量库适配。嵌入式(path)或 server(url)由 settings 决定。
 

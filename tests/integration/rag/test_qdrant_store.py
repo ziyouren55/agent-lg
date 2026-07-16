@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from agent_lg.rag.settings import RagSettings
-from agent_lg.rag.store import Hit, QdrantStore
+from agent_lg.rag.store import Hit, QdrantStore, _QDRANT_CLIENTS, close_qdrant_clients
 
 
 @pytest.fixture
@@ -115,3 +115,38 @@ class TestQdrantStoreByVector:
         assert len(hits) == 2
         assert hits[0].id == "a1b2c3d4e5f60718"
         assert hits[0].score >= hits[1].score
+
+
+class TestCloseQdrantClients:
+    """close_qdrant_clients() 进程边界显式锁释放——TDD 验收锚点。"""
+
+    def test_close_clears_client_cache(self, rag_settings: RagSettings) -> None:
+        """close_qdrant_clients() 后 _QDRANT_CLIENTS 缓存为空。"""
+        # 创建一个 QdrantStore 让 client 进缓存
+        QdrantStore(rag_settings, fresh=True)
+        qdrant_path = str(rag_settings.qdrant_path)
+        assert qdrant_path in _QDRANT_CLIENTS, "前置：client 应已缓存"
+
+        close_qdrant_clients()
+
+        assert len(_QDRANT_CLIENTS) == 0, "close 后缓存应为空"
+
+    def test_close_then_reopen_no_lock_conflict(
+        self, rag_settings: RagSettings
+    ) -> None:
+        """close_qdrant_clients() 释放锁后，同路径可重新建 QdrantStore（模拟两次 CLI 顺序执行）。"""
+        # 第一次"CLI run"：建 store，用完，显式 close
+        store1 = QdrantStore(rag_settings, fresh=True)
+        store1.add(
+            ids=["a1b2c3d4e5f60718"],
+            vectors=[[1.0, 0.0, 0.0]],
+            metadatas=[{"source": "a.md", "section": "", "text": "alpha"}],
+        )
+        close_qdrant_clients()  # 模拟 CLI 进程退出前显式释放
+
+        # 第二次"CLI run"：同路径重新建 store，不应抛 RuntimeError 锁冲突
+        store2 = QdrantStore(rag_settings, fresh=False)
+        hits = store2.query([1.0, 0.0, 0.0], k=1)
+        assert len(hits) == 1
+        assert hits[0].id == "a1b2c3d4e5f60718"
+        close_qdrant_clients()  # 收尾

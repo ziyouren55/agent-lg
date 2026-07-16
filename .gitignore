@@ -29,6 +29,7 @@ workspace/
 .cache/
 .agent-lg/
 .chroma
+.qdrant
 .superpowers/
 
 # Testing

@@ -40,11 +40,20 @@ def main() -> int:
             return 2
 
     settings = RagSettings()
-    print(f"📦 索引目录: {settings.chroma_path}")
+    if settings.store_backend == "qdrant":
+        store_path: str = settings.qdrant_url if settings.qdrant_url else str(settings.qdrant_path)
+    else:
+        store_path = str(settings.chroma_path)
+    print(f"📦 索引目录: {store_path}")
     print(f"📄 source: {', '.join(str(s) for s in args.source)}")
     print(f"🔄 模式: {'全量重建' if args.rebuild else '增量更新'}")
 
-    stats = build_index(args.source, settings=settings, rebuild=args.rebuild)
+    try:
+        stats = build_index(args.source, settings=settings, rebuild=args.rebuild)
+    finally:
+        from agent_lg.rag.store import close_qdrant_clients
+
+        close_qdrant_clients()
 
     print(
         f"✅ 完成: +{stats.added} 新增, "
