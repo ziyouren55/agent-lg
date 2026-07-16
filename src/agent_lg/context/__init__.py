@@ -6,7 +6,12 @@
 
 from __future__ import annotations
 
-from agent_lg.context.assembly import base_state_fields
+from agent_lg.context.assembly import base_state_fields, build_turn_inputs
 from agent_lg.context.prune import PruneStats, prune_parts_for_llm
 
-__all__ = ["PruneStats", "base_state_fields", "prune_parts_for_llm"]
+__all__ = [
+    "PruneStats",
+    "base_state_fields",
+    "build_turn_inputs",
+    "prune_parts_for_llm",
+]
