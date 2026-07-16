@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 import chromadb
 from langchain_chroma import Chroma
+from pydantic import BaseModel
 
 from agent_lg.errors.types import ConfigError
 from agent_lg.rag.settings import RagSettings
@@ -37,6 +38,20 @@ class Hit:
     metadata: dict[str, object]  # {"source","section","text"} 由 indexer 写入
 
 
+class MetadataFilter(BaseModel):
+    """检索过滤条件。字段均可选；全 None = 不过滤（退化为纯 top-k）。
+
+    source_prefix / section_prefix 是目录级 / 标题级前缀（非任意字符）。
+    下推方式见各 store 实现：把前缀转成 list 字段包含该 tag 的等值匹配。
+    """
+
+    source_prefix: str | None = None
+    section_prefix: str | None = None
+
+    def is_empty(self) -> bool:
+        return self.source_prefix is None and self.section_prefix is None
+
+
 @runtime_checkable
 class VectorStore(Protocol):
     """纯向量库适配接口。换 DB = 换这一层的实现,与 embedding 无关。
@@ -53,7 +68,9 @@ class VectorStore(Protocol):
         metadatas: list[dict[str, object]],
     ) -> None: ...
 
-    def query(self, vector: list[float], k: int) -> list[Hit]: ...
+    def query(
+        self, vector: list[float], k: int, *, where: "MetadataFilter | None" = None
+    ) -> list[Hit]: ...
 
     def delete(self, ids: list[str]) -> None: ...
 
@@ -114,7 +131,10 @@ class ChromaStore:
             metadatas=metadatas,
         )
 
-    def query(self, vector: list[float], k: int) -> list[Hit]:
+    def query(
+        self, vector: list[float], k: int, *, where: "MetadataFilter | None" = None
+    ) -> list[Hit]:
+        # where 下推在 Task 3 实现；本 task 先透传占位。
         pairs = self._chroma.similarity_search_by_vector_with_relevance_scores(
             embedding=vector, k=k
         )
@@ -244,7 +264,10 @@ class QdrantStore:
         ]
         self._client.upsert(collection_name=self._collection, points=points)
 
-    def query(self, vector: list[float], k: int) -> list[Hit]:
+    def query(
+        self, vector: list[float], k: int, *, where: "MetadataFilter | None" = None
+    ) -> list[Hit]:
+        # where 下推在 Task 4 实现；本 task 先透传占位。
         res = self._client.query_points(
             collection_name=self._collection,
             query=vector,
