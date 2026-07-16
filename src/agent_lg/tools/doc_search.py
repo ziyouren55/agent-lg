@@ -1,18 +1,16 @@
 """doc_search 工具:在已索引的本地文档库中按语义检索。
 
-同步 def——Chroma similarity_search 是同步 API,wrap_tool 已处理同步
-工具的 cancel(tests/integration/runtime/test_tool_cancel_sync.py 已验)。
+薄壳:调 rag core 的 search() 拿结构化结果,拼成给 LLM 看的 markdown。
+检索逻辑在 core(rag.search / Retriever / ChromaStore);这里只负责格式化。
 
-返回 markdown 字符串而非结构化对象——LangGraph ToolMessage.content 必须
-是 str。每条带 [N] 编号 + source · section,LLM 能在最终答案里引用。
+同步 def——search() 同步(Chroma 同步),wrap_tool 已处理同步工具 cancel
+(tests/integration/runtime/test_tool_cancel_sync.py 已验)。
+返回 markdown 字符串:LangGraph ToolMessage.content 必须是 str。
 """
 
 from __future__ import annotations
 
 from langchain_core.tools import tool
-
-from agent_lg.rag.settings import RagSettings
-from agent_lg.rag.store import open_store
 
 
 @tool
@@ -26,20 +24,14 @@ def doc_search(query: str, top_k: int | None = None) -> str:
         query: 自然语言查询。
         top_k: 返回结果数,默认走 RAG_TOP_K 配置(默认 5)。
     """
-    settings = RagSettings()
-    store = open_store(settings, fresh=False)
-    k = top_k or settings.top_k
-    docs = store.similarity_search(query, k=k)
+    from agent_lg.rag.search import search
 
-    if not docs:
+    chunks = search(query, top_k=top_k)
+    if not chunks:
         return "未找到相关文档。"
 
     blocks: list[str] = []
-    for i, doc in enumerate(docs, 1):
-        meta = doc.metadata or {}
-        source = meta.get("source", "?")
-        section = meta.get("section", "")
-        body = meta.get("text") or doc.page_content
-        header = f"[{i}] {source}" + (f" · {section}" if section else "")
-        blocks.append(f"{header}\n{body}")
+    for i, c in enumerate(chunks, 1):
+        header = f"[{i}] {c.source}" + (f" · {c.section}" if c.section else "")
+        blocks.append(f"{header}\n{c.text}")
     return "\n\n---\n\n".join(blocks)
