@@ -1,5 +1,17 @@
 # 变更记录
 
+## 2026-07-16 上下文组装内聚(3a):base_state_fields 单一权威
+
+- 新增 `context/assembly.py::base_state_fields()`,作为 ReactState non-transcript
+  字段默认值的单一权威。
+- `graphs/state.py::initial_react_state` 与 `cli/resume.py::apply_to_checkpointer`
+  改为从 `base_state_fields()` 取字段,消灭 resume 对 initial 字段清单的手抄 drift。
+- 反射守护测(`tests/unit/context/test_assembly.py`)锁"加 state 字段忘同步"漂移。
+- 涉及:context/assembly.py、context/__init__.py、graphs/state.py、cli/resume.py。
+- 设计见 mydocs/specs/2026-07-16-context-assembly-cohesion-design.md。
+
+---
+
 ## 2026-07-16 — RAG 向量库 Qdrant 后端(QdrantStore)
 
 给 RAG 内核加生产级向量库后端 Qdrant,与 Chroma 并存、`RAG_STORE_BACKEND` 切换。

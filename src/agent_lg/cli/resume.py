@@ -20,10 +20,10 @@ from rich.console import Console
 from rich.table import Table
 
 from agent_lg.archive.loader import LoadedSession, load_for_resume
-from agent_lg.context.assembly import base_state_fields
 from agent_lg.archive.reader import list_sessions
 from agent_lg.cli.format import relative_time
 from agent_lg.cli.session_picker import pick_session
+from agent_lg.context.assembly import base_state_fields
 from agent_lg.errors import ResumeError
 
 logger = logging.getLogger(__name__)

@@ -2,6 +2,16 @@
 
 > 进行中的任务。完成的条目移到 `changelog.md`。
 
+## 上下文链路重构 3a 完成（已归档 changelog 2026-07-16）
+
+- [x] **上下文组装内聚(3a):base_state_fields 单一权威**（2026-07-16，feat/context-assembly-cohesion 分支）：新增 `context/assembly.py::base_state_fields()`，`initial_react_state` 与 `apply_to_checkpointer` 改用它，消灭字段清单手抄 drift。反射守护测锁漂移。
+
+后续线路（非阻塞，见 spec §8）：
+- **线 1**：archive Store 化（统一读写接口，消除 loader/reader 分散）
+- **线 2**：投影去污染（`derive_for_llm` 剥离 protocol 细节出核心层）
+- **线 3b**：执行编排（run_turn / runtime 层内聚）
+- **线 4**：compaction 内部（compact 节点测试与边界收口）
+
 ## 上一 phase —— Skill 系统 MVP 完成:元工具 + catalog 渐进披露(已归档 changelog / roadmap)
 
 Spec:`mydocs/specs/2026-07-14-skill-system-design.md`(本地不追踪,Q1-Q7)

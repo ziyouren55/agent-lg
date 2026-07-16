@@ -15,7 +15,7 @@ from agent_lg.transcript import UserText
 
 
 @pytest.mark.asyncio
-async def test_apply_to_checkpointer_seeds_full_state(tmp_path):
+async def test_apply_to_checkpointer_seeds_full_state():
     """灌一个 loaded → checkpointer state:transcript == loaded.parts,
     non-transcript 字段 == base_state_fields()。"""
     from langgraph.checkpoint.memory import InMemorySaver
