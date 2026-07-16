@@ -67,7 +67,7 @@ def _chroma_where(where: "MetadataFilter | None") -> dict | None:
     return conds[0] if len(conds) == 1 else {"$and": conds}
 
 
-def _qdrant_filter(where: "MetadataFilter | None"):
+def _qdrant_filter(where: "MetadataFilter | None") -> object | None:
     """MetadataFilter → qdrant Filter。list payload 用 MatchValue 做成员等值匹配。
 
     两前缀都给 → must（AND）。空 filter → None（不过滤）。
@@ -289,15 +289,11 @@ class QdrantStore:
             from qdrant_client.models import PayloadSchemaType
 
             for field in ("source_prefixes", "section_prefixes"):
-                try:
-                    self._client.create_payload_index(
-                        collection_name=self._collection,
-                        field_name=field,
-                        field_schema=PayloadSchemaType.KEYWORD,
-                    )
-                except Exception:
-                    # 字段已建索引时忽略错误（重跑不崩）
-                    pass
+                self._client.create_payload_index(
+                    collection_name=self._collection,
+                    field_name=field,
+                    field_schema=PayloadSchemaType.KEYWORD,
+                )
 
     def add(
         self,
