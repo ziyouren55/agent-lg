@@ -81,9 +81,8 @@ class TestBlockAwareSplitter:
         chunks = BlockAwareSplitter(chunk_size=12, chunk_overlap=0).split(_doc(blocks))
         assert len(chunks) >= 2
         for c in chunks:
-            # 无 overlap、块边界聚合 → 每 chunk token ≤ chunk_size（超预算仅当单块本身超）
-            # 实际：3块=11token, 4块=15token，所以最后一个chunk可能超预算
-            assert count_tokens(c.text) <= 15  # 容量：最多 4 块的情况
+            # 准确计量：joined 文本不超 chunk_size
+            assert count_tokens(c.text) <= 12
 
     def test_oversize_code_block_kept_intact(self) -> None:
         # 审核 Critical 相关：超长代码块整块不被切
@@ -137,14 +136,14 @@ class TestBlockAwareSplitter:
     def test_no_header_txt_section_empty_and_block_boundary(self) -> None:
         from agent_lg.rag.split.block_aware import BlockAwareSplitter
 
-        # "plain one" = 2 tokens, "plain two" = 2 tokens, combined = 4 tokens ≤ 4 budget
+        # "plain one" = 2 tokens, "plain two" = 2 tokens; joined = 5 tokens (NOT 4)
         blocks = [
             Block(text="plain one", kind=BlockKind.TEXT),
             Block(text="plain two", kind=BlockKind.TEXT),
         ]
         chunks = BlockAwareSplitter(chunk_size=4, chunk_overlap=0).split(_doc(blocks))
         assert all(c.section == "" for c in chunks)
-        # 每 chunk 边界落在 block 边界（不切半个块）
-        # 由于 2+2=4 ≤ budget，两块聚一个 chunk
-        assert len(chunks) == 1
-        assert "plain one" in chunks[0].text and "plain two" in chunks[0].text
+        # 准确计量下 2+2 拼接=5 > 4 预算 → 两块各自成 chunk，边界落在 block 边界
+        assert len(chunks) == 2
+        all_texts = {c.text for c in chunks}
+        assert "plain one" in all_texts and "plain two" in all_texts

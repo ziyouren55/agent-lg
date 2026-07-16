@@ -2,9 +2,10 @@
 
 算法见 spec §3。关键时序（审核抓到的 bug，此处定死）：
 - HEADING：先 flush（用旧 section_path）再更新路径 —— 否则旧内容打新标题 section。
-- flush 后 current 含 overlap 块、current_tokens 同步 —— 否则每 chunk 超预算。
+- flush 后 current 含 overlap 块 —— 否则丢失前块内容。
 - flush 空 current 是 no-op —— 否则连续标题/开头/收尾 emit 空 chunk。
 - 代码块原子（超长独占、不作 overlap）；overlap 块级 + 预算封顶。
+- 预算用 joined 文本计量（_join）—— 否则 separator token 系统超预算。
 """
 from __future__ import annotations
 
@@ -26,11 +27,14 @@ class BlockAwareSplitter:
         out: list[Chunk] = []
         section_path: list[str] = []
         current: list[Block] = []
-        current_tokens = 0
+
+        def _join(blocks: list[Block]) -> str:
+            """Join blocks with \n\n separator — single source of truth for chunk text."""
+            return "\n\n".join(b.text for b in blocks)
 
         def make_chunk(blocks: list[Block], section: str) -> Chunk:
             return Chunk(
-                text="\n\n".join(b.text for b in blocks),
+                text=_join(blocks),
                 section=section,
                 source=doc.source,
             )
@@ -49,14 +53,13 @@ class BlockAwareSplitter:
             return list(reversed(picked))
 
         def flush_current() -> None:
-            nonlocal current, current_tokens
+            nonlocal current
             if not current:
                 return
             section = " > ".join(section_path)
             out.append(make_chunk(current, section))
             overlap_blocks = tail_overlap(current)
             current = list(overlap_blocks)
-            current_tokens = sum(count_tokens(b.text) for b in overlap_blocks)
 
         for block in doc.blocks:
             if block.kind == BlockKind.HEADING:
@@ -87,10 +90,9 @@ class BlockAwareSplitter:
                     )
                 continue
 
-            if current_tokens + block_tokens > self._chunk_size and current:
+            if current and count_tokens(_join(current + [block])) > self._chunk_size:
                 flush_current()
             current.append(block)
-            current_tokens += block_tokens
 
         flush_current()
         return out
