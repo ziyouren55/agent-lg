@@ -21,7 +21,10 @@ def build_embedder(settings: RagSettings) -> Embedder:
 
 
 def build_store(settings: RagSettings, *, fresh: bool = False) -> VectorStore:
-    # 现在只 chroma 一条分支;未来按 settings.store_backend 分发。
+    if settings.store_backend == "qdrant":
+        from agent_lg.rag.store import QdrantStore
+
+        return QdrantStore(settings, fresh=fresh)
     return ChromaStore(settings, fresh=fresh)
 
 

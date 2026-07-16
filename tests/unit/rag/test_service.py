@@ -51,3 +51,19 @@ class TestServiceFactory:
         assert r._top_k == 7
         assert isinstance(r._embedder, OpenAIEmbedder)
         assert isinstance(r._store, ChromaStore)
+
+    def test_build_store_returns_qdrant_store_when_backend_qdrant(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "https://x.com/v1")
+        monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "sk-x")
+        monkeypatch.setenv("RAG_STORE_BACKEND", "qdrant")
+        monkeypatch.setenv("RAG_QDRANT_PATH", str(tmp_path / ".qdrant"))
+        monkeypatch.setenv("RAG_EMBEDDING_DIM", "3")
+        monkeypatch.chdir(tmp_path)
+        from agent_lg.rag.service import build_store
+        from agent_lg.rag.store import QdrantStore, VectorStore
+
+        store = build_store(RagSettings())
+        assert isinstance(store, QdrantStore)
+        assert isinstance(store, VectorStore)

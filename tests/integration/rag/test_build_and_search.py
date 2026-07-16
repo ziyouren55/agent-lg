@@ -138,3 +138,81 @@ class TestBuildAndSearch:
         assert stats.unchanged == 0
         assert stats.deleted == 0
         assert stats.added >= 1
+
+
+@pytest.fixture
+def fake_rag_backend_qdrant(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """同 fake_rag_backend,但 store 用真 QdrantStore(嵌入式)。"""
+    from agent_lg.rag import indexer as indexer_mod
+    from agent_lg.rag import service as service_mod
+    from agent_lg.rag.store import QdrantStore
+
+    fake = FakeEmbeddings(dim=64)
+
+    class FakeEmbedder:
+        def embed_query(self, text: str) -> list[float]:
+            return fake.embed_query(text)
+
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            return fake.embed_documents(texts)
+
+    def _build_store(settings, *, fresh: bool = False):
+        return QdrantStore(settings, fresh=fresh)
+
+    def _build_embedder(settings):
+        return FakeEmbedder()
+
+    monkeypatch.setattr(indexer_mod, "build_store", _build_store)
+    monkeypatch.setattr(indexer_mod, "build_embedder", _build_embedder)
+    monkeypatch.setattr(service_mod, "build_store", _build_store)
+    monkeypatch.setattr(service_mod, "build_embedder", _build_embedder)
+    return _build_embedder
+
+
+@pytest.fixture
+def rag_env_qdrant(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "https://x.com/v1")
+    monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "sk-x")
+    monkeypatch.setenv("RAG_STORE_BACKEND", "qdrant")
+    monkeypatch.setenv("RAG_QDRANT_PATH", str(tmp_path / ".qdrant"))
+    monkeypatch.setenv("RAG_EMBEDDING_DIM", "64")  # 对齐 FakeEmbeddings dim
+    monkeypatch.chdir(tmp_path)
+
+
+class TestBuildAndSearchQdrant:
+    def test_full_build_then_search_returns_hits(
+        self, tmp_path: Path, rag_env_qdrant, fake_rag_backend_qdrant
+    ) -> None:
+        from agent_lg.rag import RagSettings, build_index
+        from agent_lg.rag.search import search
+
+        (tmp_path / "a.md").write_text(
+            "# Alpha\n\nAlpha document about apples.", encoding="utf-8"
+        )
+        settings = RagSettings()
+        stats = build_index([tmp_path], settings=settings)
+        assert stats.added >= 1
+
+        results = search("apples", settings=settings)
+        # 只断「有命中 + 字段正确」,不断 score 绝对值(FakeEmbeddings 不归一化)
+        assert len(results) > 0
+        assert results[0].source
+        assert isinstance(results[0].text, str)
+
+    def test_incremental_only_re_embeds_changed(
+        self, tmp_path: Path, rag_env_qdrant, fake_rag_backend_qdrant
+    ) -> None:
+        from agent_lg.rag import RagSettings, build_index
+
+        (tmp_path / "a.md").write_text("# A\n\nbody A", encoding="utf-8")
+        (tmp_path / "b.md").write_text("# B\n\nbody B", encoding="utf-8")
+        settings = RagSettings()
+        first = build_index([tmp_path], settings=settings)
+        assert first.added >= 2
+
+        (tmp_path / "a.md").write_text("# A\n\nbody A modified", encoding="utf-8")
+        second = build_index([tmp_path], settings=settings)
+        # b.md 没动 → 至少 1 unchanged(验证 existing_ids diff 在 Qdrant 上工作)
+        assert second.unchanged >= 1
+        assert second.added >= 1
+        assert second.deleted >= 1
