@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from agent_lg.rag.embedding import Embedder
 from agent_lg.rag.models import RetrievedChunk
-from agent_lg.rag.store import Hit, VectorStore
+from agent_lg.rag.store import Hit, MetadataFilter, VectorStore
 
 
 def _hit_to_chunk(hit: Hit) -> RetrievedChunk:
@@ -40,11 +40,11 @@ class Retriever:
         self._top_k = top_k
 
     def retrieve(
-        self, query: str, *, top_k: int | None = None
+        self, query: str, *, top_k: int | None = None, where: MetadataFilter | None = None
     ) -> list[RetrievedChunk]:
         k = top_k or self._top_k
         # ── 未来插点: query = self._rewrite(query) ──  # 规划:问题重写
         vector = self._embedder.embed_query(query)
-        hits = self._store.query(vector, k=k)
+        hits = self._store.query(vector, k=k, where=where)
         # ── 未来插点: hits = self._rerank(query, hits) ──  # 规划:答案重排
         return [_hit_to_chunk(h) for h in hits]
