@@ -9,7 +9,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from agent_lg.rag import search
+from agent_lg.rag.search import search
 
 router = APIRouter(prefix="/api/rag")
 
