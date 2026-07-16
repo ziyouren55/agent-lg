@@ -158,7 +158,9 @@ Plan:`mydocs/plans/2026-07-09-resume-plan.md`(本地不追踪,10 tasks)
 ## Backlog
 
 - [ ] **RAG 前端检索视窗**：web 壳里加 `/search` 页或 sidebar 面板，直接调 `search()` 展示 RetrievedChunk 列表（带 score、source、section）。触发：web 壳 Phase 2 落地时一起做。
-- [ ] **RAG 换 DB 后端**：service.build_retriever 已预留分发点（现只有 Chroma 分支）；若需要 pgvector / Qdrant / Weaviate，在 service 层加一条分支 + 新 VectorStore 实现，上层零感知。触发：Chroma 本地文件不满足需求（多节点 / 远程索引）。
+- [x] **RAG 换 DB 后端(Qdrant)**：service.build_store 已加 qdrant 分支，QdrantStore 实现（2026-07-16，feat/rag-qdrant-store）。`RAG_STORE_BACKEND=qdrant/chroma` 切换，score 方向契约统一。详见 changelog 2026-07-16 条目。
+- [ ] **RAG 元数据过滤**：QdrantStore/ChromaStore 的 query 接口加 filter 参数，支持按 source_uri / section 过滤。触发：出现"只检索某目录/某类文档"需求。
+- [ ] **RAG hybrid 检索**：在 pipeline 层加稀疏/稠密双路检索 + RRF 融合。触发：纯向量召回率不足、需要关键词精确匹配。
 - [ ] **RAG 问题重写 / 查询扩展**：Retriever.retrieve 入口标注了 pre_retrieval 插点；实现时在 pipeline 层加 query_rewrite(query) → list[str] 多查询 + 合并去重。触发：召回率明显不足时。
 - [ ] **RAG 重排序（rerank）**：pipeline 层标注了 post_retrieval 插点；实现时加 reranker(chunks) → list[RetrievedChunk]，可插 cross-encoder 或 LLM rerank。触发：精排需求出现时。
 - [ ] **RAG 评测（ragas）**：RetrievedChunk 已含 score/source/section/text 字段，直接对接 ragas Dataset。触发：需要量化检索质量或做 AB 实验时。

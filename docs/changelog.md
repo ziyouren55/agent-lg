@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-07-16 — RAG 向量库 Qdrant 后端(QdrantStore)
+
+给 RAG 内核加生产级向量库后端 Qdrant,与 Chroma 并存、`RAG_STORE_BACKEND` 切换。
+纯向量替换不动 VectorStore 契约签名。score 统一为「相似度方向契约」(越大越近):
+Qdrant Cosine 原样返、Chroma distance 转相似度(探活发现默认 L2 空间,切换为 cosine
+并对旧 L2 库路径抛 ConfigError 兜底)。id 用确定性 UUID 映射(避 int64 溢出)。
+QdrantStore 按 path/url 复用模块级 client 缓存,修嵌入式排他锁冲突(同路径多实例
+各自构造 QdrantClient 会争锁)。涉及:rag/store.py(QdrantStore + _point_id +
+ChromaStore score 修正 + cosine 空间切换)、rag/service.py(build_store 分发)、
+rag/settings.py(store_backend/qdrant_* 字段)、rag/models.py(score 注释)、
+pyproject.toml(qdrant-client)。filter/hybrid 留后续独立特性。
+
+---
+
 ## 2026-07-16 —— RAG core 抽离 + 双消费入口
 
 把"检索能力"从 `doc_search` tool 抠成 rag core 层，拆开 embedding 与 store 两层。
