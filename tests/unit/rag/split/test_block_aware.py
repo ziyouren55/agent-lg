@@ -129,9 +129,9 @@ class TestBlockAwareSplitter:
         ]
         chunks = BlockAwareSplitter(chunk_size=12, chunk_overlap=5).split(_doc(blocks))
         assert len(chunks) >= 2
-        # At least one chunk should demonstrate block-level carry (contain blocks from overlap)
-        all_text = " ".join(c.text for c in chunks)
-        assert "alpha" in all_text and "delta" in all_text  # blocks should all be there
+        # 块级 overlap = 完整段落：第二个 chunk 应以前一 chunk 尾部的【完整块】开头，
+        # 而非半句话。overlap budget 5 → tail_overlap 携带 "eta theta iota"(3t) 整块回来。
+        assert chunks[1].text.startswith("eta theta iota")
 
     def test_code_block_never_used_as_overlap(self) -> None:
         from agent_lg.rag.split.block_aware import BlockAwareSplitter
@@ -145,10 +145,10 @@ class TestBlockAwareSplitter:
             Block(text="following paragraph text here", kind=BlockKind.TEXT),
         ]
         chunks = BlockAwareSplitter(chunk_size=50, chunk_overlap=8).split(_doc(blocks))
-        # 后续 chunk 不应把代码内容作 overlap 抄进来
+        # 后续 chunk 不应把代码内容作 overlap 抄进来（tail_overlap 遇 CODE 即停）
         text_chunk = next(c for c in chunks if "following paragraph" in c.text)
-        assert "small code" not in text_chunk.text
-        # Verify code is in a separate chunk
+        assert "line_0 = 0" not in text_chunk.text
+        # 代码块独占一个 chunk
         code_chunks = [c for c in chunks if "line_0 = 0" in c.text]
         assert len(code_chunks) == 1
 
