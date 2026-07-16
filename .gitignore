@@ -38,6 +38,7 @@ workspace/
 .coverage
 htmlcov/
 test_dir
+test_rag
 .pytest-mcp-e2e/
 
 .playwright*

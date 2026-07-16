@@ -26,8 +26,8 @@ class TestRagSettings:
         s = RagSettings()
         assert s.embedding_model == "text-embedding-3-small"
         assert s.embedding_dim == 1536
-        assert s.chunk_size == 1000
-        assert s.chunk_overlap == 100
+        assert s.chunk_size == 512  # token（原 1000 字符）
+        assert s.chunk_overlap == 75  # token（原 100 字符）
         assert s.top_k == 5
         assert s.embed_with_section is False
         assert str(s.chroma_path) == ".chroma"
@@ -73,3 +73,13 @@ class TestRagSettings:
         assert s.store_backend == "qdrant"
         assert s.qdrant_url == "http://localhost:6333"
         assert s.qdrant_collection == "mydocs"
+
+
+def test_chunk_defaults_are_token_units(monkeypatch) -> None:
+    monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "https://x.com/v1")
+    monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "sk-x")
+    from agent_lg.rag.settings import RagSettings
+
+    s = RagSettings()
+    assert s.chunk_size == 512  # token（原 1000 字符）
+    assert s.chunk_overlap == 75  # token（原 100 字符）

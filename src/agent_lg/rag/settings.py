@@ -34,9 +34,9 @@ class RagSettings(BaseSettings):
     )
     embedding_dim: int = Field(default=1536, alias="RAG_EMBEDDING_DIM")
 
-    # chunk 参数
-    chunk_size: int = Field(default=1000, alias="RAG_CHUNK_SIZE")
-    chunk_overlap: int = Field(default=100, alias="RAG_CHUNK_OVERLAP")
+    # chunk 参数（token 计量，非字符——切分层用 tiktoken cl100k_base）
+    chunk_size: int = Field(default=512, alias="RAG_CHUNK_SIZE")
+    chunk_overlap: int = Field(default=75, alias="RAG_CHUNK_OVERLAP")
 
     # 召回参数
     top_k: int = Field(default=5, alias="RAG_TOP_K")

@@ -1,5 +1,20 @@
 # 变更记录
 
+## 2026-07-16 — RAG 解析层 + 切分策略层（Parse/Split 三层解耦）
+
+把 RAG「文件 → chunk」拆成可独立替换的解析(Parse)/切分(Split)/检索粒度三层，本轮实现前两层。
+
+- 新增 `rag/tokenizer.py::count_tokens`（cl100k_base，复用已有 tiktoken 依赖；不复用 `compaction/estimate.py`——那里焊死 transcript 领域）。
+- 新增 `rag/parse/`：`Parser` Protocol + `ParsedDocument`/`Block`/`BlockKind` 中间形态 + `MarkdownParser`（按行状态机：反引号围栏整块保护、围栏内 `#` 不误判标题、未闭合围栏收口到 EOF、标题 1~6；已知局限：不识别 `~~~` 波浪线围栏）+ `TextParser`（无标题按空行分段）。
+- 新增 `rag/split/`：`Splitter` Protocol + `BlockAwareSplitter`（结构感知贪心聚合、**按 token 计量**、块级 overlap 预算封顶、代码块原子不切碎；预算判断用 joined 文本口径，消除 separator token 漏算）。
+- `RagSettings.chunk_size`/`chunk_overlap` 语义从**字符**改为 **token**（默认 512/75）。
+- `service.py` 加 `build_parser`（按扩展名分发 md/txt）/`build_splitter` 装配；`indexer.build_index` 改走 Parser→Splitter，移除旧 `split_markdown` 及其 langchain header-splitter 依赖。
+- **迁移影响**：切法 + 计量单位都变 → chunk_id 全变，现有 `.qdrant`/`.chroma` 索引需 `--rebuild` 重建（换算法的预期行为，非 bug）。
+- 涉及：`rag/{tokenizer,indexer,splitter,service,settings}.py`、`rag/parse/*`、`rag/split/*`、对应 unit/integration tests；删除旧 `tests/unit/rag/test_splitter.py`。
+- 设计见 `mydocs/specs/2026-07-16-rag-parse-split-layers-design.md`。
+
+---
+
 ## 2026-07-16 上下文组装内聚(3a):base_state_fields 单一权威
 
 - 新增 `context/assembly.py::base_state_fields()`,作为 ReactState non-transcript
