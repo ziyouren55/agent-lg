@@ -15,6 +15,7 @@ from __future__ import annotations
 import operator
 from typing import Annotated, Any, TypedDict
 
+from agent_lg.context.assembly import base_state_fields
 from agent_lg.context.prune import PruneStats
 from agent_lg.graphs.reflection.schema import ReflectionEvent
 from agent_lg.transcript import FilePart, Part, UserText
@@ -59,16 +60,9 @@ def initial_react_state(
     (纯文字路径零影响)。initial transcript = [UserText(user_input), *attachments]。
 
     所有调一轮 ReAct graph 的入口(CLI / runtime / Subagent)都该用这个。
+    non-transcript 字段由 base_state_fields() 统一管理——单一权威,不在此内联。
     """
     transcript: list[Part] = [UserText(content=user_input)]
     if attachments:
         transcript.extend(attachments)
-    return {
-        "transcript": transcript,
-        "reflection_count": 0,
-        "reflection_events": [],
-        "prune_events": [],
-        "compact_events": [],
-        "last_input_tokens": 0,
-        "compact_failure_streak": 0,
-    }
+    return {"transcript": transcript, **base_state_fields()}
