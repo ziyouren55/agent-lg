@@ -67,3 +67,33 @@ class TestServiceFactory:
         store = build_store(RagSettings())
         assert isinstance(store, QdrantStore)
         assert isinstance(store, VectorStore)
+
+
+class TestBuildParserAndSplitter:
+    def test_build_parser_md(self, monkeypatch) -> None:
+        from pathlib import Path
+
+        monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "https://x.com/v1")
+        monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "sk-x")
+        from agent_lg.rag.parse.markdown import MarkdownParser
+        from agent_lg.rag.parse.text import TextParser
+        from agent_lg.rag.service import build_parser
+
+        assert isinstance(build_parser(Path("a.md")), MarkdownParser)
+        assert isinstance(build_parser(Path("a.markdown")), MarkdownParser)
+        assert isinstance(build_parser(Path("a.txt")), TextParser)
+        assert isinstance(build_parser(Path("a.log")), TextParser)  # 兜底
+
+    def test_build_splitter_injects_settings(self, monkeypatch) -> None:
+        monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "https://x.com/v1")
+        monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "sk-x")
+        monkeypatch.setenv("RAG_CHUNK_SIZE", "256")
+        monkeypatch.setenv("RAG_CHUNK_OVERLAP", "30")
+        from agent_lg.rag.settings import RagSettings
+        from agent_lg.rag.split.base import Splitter
+        from agent_lg.rag.service import build_splitter
+
+        splitter = build_splitter(RagSettings())
+        assert isinstance(splitter, Splitter)
+        assert splitter._chunk_size == 256
+        assert splitter._chunk_overlap == 30

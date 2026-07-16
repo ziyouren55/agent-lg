@@ -9,15 +9,36 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from agent_lg.rag.embedding import Embedder, OpenAIEmbedder
+from agent_lg.rag.parse.base import Parser
+from agent_lg.rag.parse.markdown import MarkdownParser
+from agent_lg.rag.parse.text import TextParser
 from agent_lg.rag.pipeline import Retriever
 from agent_lg.rag.settings import RagSettings
+from agent_lg.rag.split.base import Splitter
+from agent_lg.rag.split.block_aware import BlockAwareSplitter
 from agent_lg.rag.store import ChromaStore, VectorStore
 
 
 def build_embedder(settings: RagSettings) -> Embedder:
     # 现在只 openai 一条分支;未来按 settings.embedding_backend 分发。
     return OpenAIEmbedder(settings)
+
+
+def build_parser(path: Path) -> Parser:
+    """按扩展名选 Parser。换格式支持 = 这里加分支。"""
+    if path.suffix.lower() in (".md", ".markdown"):
+        return MarkdownParser()
+    return TextParser()  # .txt 及其他文本兜底
+
+
+def build_splitter(settings: RagSettings) -> Splitter:
+    """装配切分器。切分策略选择的单一开关点（未来按 settings 加策略分发）。"""
+    return BlockAwareSplitter(
+        chunk_size=settings.chunk_size, chunk_overlap=settings.chunk_overlap
+    )
 
 
 def build_store(settings: RagSettings, *, fresh: bool = False) -> VectorStore:
