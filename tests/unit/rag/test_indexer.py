@@ -25,35 +25,57 @@ def rag_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> RagSettings
 
 
 class FakeStore:
-    """模拟 Chroma 的 add_texts / delete / get 接口。"""
+    """模拟新 VectorStore 接口:add(ids,vectors,metadatas)/delete/existing_ids。"""
 
     def __init__(self) -> None:
         self.data: dict[str, dict[str, Any]] = {}
 
-    def add_texts(
+    def add(
         self,
-        texts: list[str],
-        metadatas: list[dict[str, Any]],
         ids: list[str],
+        vectors: list[list[float]],
+        metadatas: list[dict[str, Any]],
     ) -> None:
-        for t, m, i in zip(texts, metadatas, ids, strict=True):
-            self.data[i] = {"text": t, "metadata": m}
+        for i, v, m in zip(ids, vectors, metadatas, strict=True):
+            # 存 metadata.text 作为"embedding 输入文本"的可观测记录:
+            # indexer 显式 embed 的文本 = _embed_text(chunk) → 存进 vectors 不好断言,
+            # 改成让 FakeEmbedder 记录被 embed 的文本(见下方 fake_embedder)。
+            self.data[i] = {"vector": v, "metadata": m}
 
     def delete(self, ids: list[str]) -> None:
         for i in ids:
             self.data.pop(i, None)
 
-    def get(self) -> dict[str, list[Any]]:
-        return {"ids": list(self.data.keys())}
+    def existing_ids(self) -> set[str]:
+        return set(self.data.keys())
+
+
+class FakeEmbedder:
+    """记录被 embed 的文本(供 TestEmbedTextSwitch 断言 embedding 输入)。"""
+
+    def __init__(self) -> None:
+        self.embedded_docs: list[str] = []
+
+    def embed_query(self, text: str) -> list[float]:
+        return [0.0]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        self.embedded_docs.extend(texts)
+        return [[0.0] for _ in texts]
 
 
 @pytest.fixture
 def fake_store(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
-    """patch open_store 返回 FakeStore。"""
+    """patch build_store 返回 FakeStore,build_embedder 返回 FakeEmbedder。"""
     store = FakeStore()
+    embedder = FakeEmbedder()
     from agent_lg.rag import indexer as indexer_mod
 
-    monkeypatch.setattr(indexer_mod, "open_store", lambda settings, *, fresh: store)
+    monkeypatch.setattr(
+        indexer_mod, "build_store", lambda settings, *, fresh: store
+    )
+    monkeypatch.setattr(indexer_mod, "build_embedder", lambda settings: embedder)
+    store.embedder = embedder  # 挂上,方便测试取 embedded_docs
     return store
 
 
@@ -164,8 +186,7 @@ class TestEmbedTextSwitch:
         (tmp_path / "a.md").write_text("# Title\n\nthe body line", encoding="utf-8")
         build_index([tmp_path], settings=rag_settings)
 
-        # FakeStore 里存的 text(给 embedding 的)不应包含 "Title >"
-        embedded = [d["text"] for d in fake_store.data.values()]
+        embedded = fake_store.embedder.embedded_docs
         assert any("the body line" in t for t in embedded)
         assert not any(t.startswith("Title\n\n") for t in embedded)
 
@@ -186,8 +207,7 @@ class TestEmbedTextSwitch:
         (tmp_path / "a.md").write_text("# Title\n\nthe body", encoding="utf-8")
         build_index([tmp_path], settings=s)
 
-        embedded = [d["text"] for d in fake_store.data.values()]
-        # 至少一条以 "Title\n\n" 开头(embedding 文本拼了 section)
+        embedded = fake_store.embedder.embedded_docs
         assert any(t.startswith("Title\n\n") for t in embedded)
         # metadata.text 里仍是原文(不含 section 前缀)
         meta_texts = [d["metadata"]["text"] for d in fake_store.data.values()]

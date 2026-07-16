@@ -1,13 +1,13 @@
 """增量索引构建。
 
-核心是 _chunk_id 三元组哈希 + Chroma 自身 ids 做 diff:
+核心是 _chunk_id 三元组哈希 + store.existing_ids() 做 diff:
 - 新 ids = 当前扫到的 chunk_id 集合
-- 旧 ids = 库里现有的 chunk_id 集合
+- 旧 ids = 库里现有的 chunk_id 集合(store.existing_ids())
 - to_add = new - old(走 embedding API)
 - to_delete = old - new(对应文件删/改)
 - unchanged = new ∩ old(直接跳过)
 
-事实来源是 Chroma 的 store.get()["ids"],不存独立 manifest——少一个状态
+事实来源是 VectorStore.existing_ids(),不存独立 manifest——少一个状态
 文件少一类不一致问题。
 
 单文件读/切失败 → log warning 跳过,不阻断整次 build。
@@ -21,9 +21,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
+from agent_lg.rag.service import build_embedder, build_store
 from agent_lg.rag.settings import RagSettings
 from agent_lg.rag.splitter import Chunk, split_markdown
-from agent_lg.rag.store import open_store
 
 _logger = logging.getLogger(__name__)
 
@@ -85,9 +85,11 @@ def build_index(
 ) -> BuildStats:
     """扫 source_dirs,切 chunk,与库做 diff,只 embed 新增。
 
-    rebuild=True 时,open_store 删旧目录重建(逃生通道)。
+    rebuild=True 时,build_store 删旧目录重建(逃生通道)。
+    与 search 共用 service 装配 → 建/查 embedding 配置一致。
     """
-    store = open_store(settings, fresh=rebuild)
+    store = build_store(settings, fresh=rebuild)
+    embedder = build_embedder(settings)
 
     new_chunks: dict[str, Chunk] = {}
     for root in source_dirs:
@@ -111,8 +113,7 @@ def build_index(
                 cid = _chunk_id(chunk.source, chunk.section, chunk.text)
                 new_chunks[cid] = chunk
 
-    existing = store.get()
-    existing_ids: set[str] = set(existing.get("ids", []))
+    existing_ids = store.existing_ids()
     new_ids = set(new_chunks.keys())
 
     to_add = new_ids - existing_ids
@@ -120,25 +121,25 @@ def build_index(
     unchanged = new_ids & existing_ids
 
     if to_delete:
-        store.delete(ids=list(to_delete))
+        store.delete(list(to_delete))
     if to_add:
-        store.add_texts(
-            texts=[
-                _embed_text(
-                    new_chunks[i], embed_with_section=settings.embed_with_section
-                )
-                for i in to_add
-            ],
-            metadatas=[
-                {
-                    "source": new_chunks[i].source,
-                    "section": new_chunks[i].section,
-                    "text": new_chunks[i].text,
-                }
-                for i in to_add
-            ],
-            ids=list(to_add),
-        )
+        add_ids = list(to_add)
+        embed_inputs = [
+            _embed_text(
+                new_chunks[i], embed_with_section=settings.embed_with_section
+            )
+            for i in add_ids
+        ]
+        vectors = embedder.embed_documents(embed_inputs)
+        metadatas: list[dict[str, object]] = [
+            {
+                "source": new_chunks[i].source,
+                "section": new_chunks[i].section,
+                "text": new_chunks[i].text,
+            }
+            for i in add_ids
+        ]
+        store.add(ids=add_ids, vectors=vectors, metadatas=metadatas)
 
     return BuildStats(
         added=len(to_add), deleted=len(to_delete), unchanged=len(unchanged)

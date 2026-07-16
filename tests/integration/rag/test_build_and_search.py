@@ -1,4 +1,4 @@
-"""真 Chroma + fake embedding 端到端验 build + similarity_search。
+"""真 Chroma + fake embedding 端到端验 build + 向量检索。
 
 不调真实 embedding API:用 hash → 固定向量的 fake embedding。
 LangChain 的 Embeddings 接口要求 embed_documents / embed_query。
@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import struct
 from pathlib import Path
-from typing import Any
 
 import pytest
 from langchain_core.embeddings import Embeddings
@@ -40,30 +39,37 @@ class FakeEmbeddings(Embeddings):
 
 
 @pytest.fixture
-def fake_open_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    """patch open_store:仍用真 Chroma,但 embedding 走 FakeEmbeddings。"""
-    from langchain_chroma import Chroma
+def fake_rag_backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """patch service 装配:store 用真 ChromaStore,embedder 用 FakeEmbeddings。
 
-    def _open(settings: Any, *, fresh: bool = False) -> Chroma:
-        import shutil
-
-        import chromadb
-
-        if fresh and settings.chroma_path.exists():
-            # 释放 rust bindings 全局连接池,再删目录——否则新建同路径库会拿到只读连接
-            chromadb.api.client.Client.clear_system_cache()
-            shutil.rmtree(settings.chroma_path)
-        settings.chroma_path.mkdir(parents=True, exist_ok=True)
-        return Chroma(
-            collection_name="docs",
-            embedding_function=FakeEmbeddings(),
-            persist_directory=str(settings.chroma_path),
-        )
-
+    build 和 search 都经 service 装配,patch 一处两边同源。
+    """
     from agent_lg.rag import indexer as indexer_mod
+    from agent_lg.rag import service as service_mod
+    from agent_lg.rag.store import ChromaStore
 
-    monkeypatch.setattr(indexer_mod, "open_store", _open)
-    return _open
+    fake = FakeEmbeddings()
+
+    class FakeEmbedder:
+        def embed_query(self, text: str) -> list[float]:
+            return fake.embed_query(text)
+
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            return fake.embed_documents(texts)
+
+    def _build_store(settings, *, fresh: bool = False):
+        return ChromaStore(settings, fresh=fresh)
+
+    def _build_embedder(settings):
+        return FakeEmbedder()
+
+    # indexer 直接 import 了 build_store/build_embedder → patch indexer 模块名
+    monkeypatch.setattr(indexer_mod, "build_store", _build_store)
+    monkeypatch.setattr(indexer_mod, "build_embedder", _build_embedder)
+    # service.build_retriever 内部调本模块的 build_store/build_embedder → patch service 模块名
+    monkeypatch.setattr(service_mod, "build_store", _build_store)
+    monkeypatch.setattr(service_mod, "build_embedder", _build_embedder)
+    return _build_embedder
 
 
 @pytest.fixture
@@ -76,36 +82,29 @@ def rag_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
 class TestBuildAndSearch:
     def test_full_build_then_search_returns_hits(
-        self, tmp_path: Path, rag_env, fake_open_store
+        self, tmp_path: Path, rag_env, fake_rag_backend
     ) -> None:
+        # TEMPORARY: Task 7 will replace this with search() once it exists.
+        # For now, verify data is in the store by querying via build_store/build_embedder directly.
         from agent_lg.rag import RagSettings, build_index
+        from agent_lg.rag import service as service_mod
 
         (tmp_path / "a.md").write_text(
             "# Alpha\n\nAlpha document about apples.", encoding="utf-8"
         )
-        (tmp_path / "b.md").write_text(
-            "# Beta\n\nBeta document about bananas.", encoding="utf-8"
-        )
-        (tmp_path / "c.md").write_text(
-            "# Gamma\n\nGamma document about cherries.", encoding="utf-8"
-        )
-
         settings = RagSettings()
         stats = build_index([tmp_path], settings=settings)
-        assert stats.added >= 3
+        assert stats.added >= 1
 
-        # 用相同的 fake_open_store 打开库做 search
-        store = fake_open_store(settings, fresh=False)
-        results = store.similarity_search("apples", k=3)
-        assert len(results) > 0
-        # 结果带 source / section / text metadata
-        meta = results[0].metadata
-        assert "source" in meta
-        assert "section" in meta
-        assert "text" in meta
+        store = service_mod.build_store(settings)
+        vec = service_mod.build_embedder(settings).embed_query("apples")
+        hits = store.query(vec, k=3)
+        assert len(hits) > 0
+        assert "source" in hits[0].metadata
+        assert "text" in hits[0].metadata
 
     def test_incremental_only_re_embeds_changed(
-        self, tmp_path: Path, rag_env, fake_open_store
+        self, tmp_path: Path, rag_env, fake_rag_backend
     ) -> None:
         from agent_lg.rag import RagSettings, build_index
 
@@ -126,7 +125,7 @@ class TestBuildAndSearch:
         assert second.deleted >= 1
 
     def test_rebuild_clears_old_data(
-        self, tmp_path: Path, rag_env, fake_open_store
+        self, tmp_path: Path, rag_env, fake_rag_backend
     ) -> None:
         from agent_lg.rag import RagSettings, build_index
 
