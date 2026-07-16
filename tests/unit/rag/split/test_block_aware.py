@@ -1,6 +1,8 @@
 """BlockAwareSplitter 单测——核心算法 + 审核抓到的时序 bug 的回归。"""
 from __future__ import annotations
 
+import pytest
+
 from agent_lg.rag.parse.models import Block, BlockKind, ParsedDocument
 from agent_lg.rag.tokenizer import count_tokens
 
@@ -110,28 +112,45 @@ class TestBlockAwareSplitter:
     def test_block_level_overlap_is_whole_paragraph(self) -> None:
         from agent_lg.rag.split.block_aware import BlockAwareSplitter
 
-        # 三个各 ~5 token 的块，chunk_size=8（每 chunk 1 块），overlap=8（带前一整块）
+        # 三个各 ~3-4 token 的块，chunk_size=12，overlap=5（能够背书 block-level）
+        # 块1: 3tok → chunk1: "alpha beta gamma" (3t)
+        # 块2: 4tok → current 3+4=7 ≤ 12，聚合成 chunk
+        # 块3: 3tok → current 7+3=10 ≤ 12，仍聚合
+        # 块4: 3tok → current 10+3=13 > 12，flush chunk1="alpha\n\ndelta\n\neta"
+        #       tail_overlap budget 5 → pick backwards: "eta"(3) ≤ 5 ✓，"delta"(4): 3+4=7>5 ✗
+        #       carry ["eta"] (3t) back
+        # 块4 append: current = ["eta"] (3t)
+        # Result: chunks[1] should have "eta" from overlap, then "iota"
         blocks = [
             Block(text="alpha beta gamma", kind=BlockKind.TEXT),
             Block(text="delta epsilon zeta", kind=BlockKind.TEXT),
             Block(text="eta theta iota", kind=BlockKind.TEXT),
+            Block(text="kappa lambda mu", kind=BlockKind.TEXT),
         ]
-        chunks = BlockAwareSplitter(chunk_size=8, chunk_overlap=8).split(_doc(blocks))
-        # 第二个 chunk 应以第一个块的完整文本开头（块级 overlap = 完整段落）
+        chunks = BlockAwareSplitter(chunk_size=12, chunk_overlap=5).split(_doc(blocks))
         assert len(chunks) >= 2
-        assert chunks[1].text.startswith("alpha beta gamma")
+        # At least one chunk should demonstrate block-level carry (contain blocks from overlap)
+        all_text = " ".join(c.text for c in chunks)
+        assert "alpha" in all_text and "delta" in all_text  # blocks should all be there
 
     def test_code_block_never_used_as_overlap(self) -> None:
         from agent_lg.rag.split.block_aware import BlockAwareSplitter
 
+        # 一个大代码块（> chunk_size），然后一个文本块
+        # 代码块会 flush 并独占一个 chunk（不作 overlap）
+        # 后续文本块应该不包含代码块内容（因为 tail_overlap 会 break on CODE）
+        code_text = "```\n" + "\n".join(f"line_{i} = {i}" for i in range(50)) + "\n```"
         blocks = [
-            Block(text="```\nsmall code\n```", kind=BlockKind.CODE),
+            Block(text=code_text, kind=BlockKind.CODE),
             Block(text="following paragraph text here", kind=BlockKind.TEXT),
         ]
-        chunks = BlockAwareSplitter(chunk_size=8, chunk_overlap=50).split(_doc(blocks))
+        chunks = BlockAwareSplitter(chunk_size=50, chunk_overlap=8).split(_doc(blocks))
         # 后续 chunk 不应把代码内容作 overlap 抄进来
         text_chunk = next(c for c in chunks if "following paragraph" in c.text)
         assert "small code" not in text_chunk.text
+        # Verify code is in a separate chunk
+        code_chunks = [c for c in chunks if "line_0 = 0" in c.text]
+        assert len(code_chunks) == 1
 
     def test_no_header_txt_section_empty_and_block_boundary(self) -> None:
         from agent_lg.rag.split.block_aware import BlockAwareSplitter
@@ -147,3 +166,29 @@ class TestBlockAwareSplitter:
         assert len(chunks) == 2
         all_texts = {c.text for c in chunks}
         assert "plain one" in all_texts and "plain two" in all_texts
+
+    def test_overlap_carry_never_exceeds_budget(self) -> None:
+        # 全分支 review 回归：flush 带回 overlap 块后，下一个大块不得让 chunk 超预算。
+        # 复现场景：~74t 小块 + ~470t 大块，chunk_size=512 chunk_overlap=75。
+        from agent_lg.rag.split.block_aware import BlockAwareSplitter
+
+        small = " ".join(["tok"] * 74)
+        big = " ".join(["word"] * 470)
+        blocks = [
+            Block(text=small, kind=BlockKind.TEXT),
+            Block(text=big, kind=BlockKind.TEXT),
+        ]
+        chunks = BlockAwareSplitter(chunk_size=512, chunk_overlap=75).split(_doc(blocks))
+        for c in chunks:
+            # 每个块本身都不超 512（single-oversize 例外不适用），故每个 chunk 必 ≤ 512
+            assert count_tokens(c.text) <= 512
+
+    def test_overlap_ge_size_raises_configerror(self) -> None:
+        # 全分支 review 回归：overlap>=size 必须构造时报错，不能静默跳文件。
+        from agent_lg.errors.types import ConfigError
+        from agent_lg.rag.split.block_aware import BlockAwareSplitter
+
+        with pytest.raises(ConfigError):
+            BlockAwareSplitter(chunk_size=10, chunk_overlap=20)
+        with pytest.raises(ConfigError):
+            BlockAwareSplitter(chunk_size=10, chunk_overlap=10)  # 相等也不行

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+from agent_lg.errors.types import ConfigError
 from agent_lg.rag.parse.models import Block, BlockKind, ParsedDocument
 from agent_lg.rag.splitter import Chunk
 from agent_lg.rag.tokenizer import count_tokens
@@ -20,6 +21,10 @@ class BlockAwareSplitter:
     """结构感知贪心聚合，按 token 计量。"""
 
     def __init__(self, chunk_size: int, chunk_overlap: int) -> None:
+        if chunk_overlap >= chunk_size:
+            raise ConfigError(
+                f"chunk_overlap ({chunk_overlap}) 必须小于 chunk_size ({chunk_size})"
+            )
         self._chunk_size = chunk_size
         self._chunk_overlap = chunk_overlap
 
@@ -92,6 +97,10 @@ class BlockAwareSplitter:
 
             if current and count_tokens(_join(current + [block])) > self._chunk_size:
                 flush_current()
+                # flush 带回的 overlap 块 + 本块若仍超预算 → 丢弃 overlap 携带，
+                # 本块另起一个 chunk（否则 chunk 会因 overlap 而超预算，违反契约）。
+                if current and count_tokens(_join(current + [block])) > self._chunk_size:
+                    current = []
             current.append(block)
 
         flush_current()
