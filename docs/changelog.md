@@ -1,17 +1,20 @@
 # 变更记录
 
-## 2026-07-16 — RAG 解析层 + 切分策略层（Parse/Split 三层解耦）
-
-把 RAG「文件 → chunk」拆成可独立替换的解析(Parse)/切分(Split)/检索粒度三层，本轮实现前两层。
-
-- 新增 `rag/tokenizer.py::count_tokens`（cl100k_base，复用已有 tiktoken 依赖；不复用 `compaction/estimate.py`——那里焊死 transcript 领域）。
-- 新增 `rag/parse/`：`Parser` Protocol + `ParsedDocument`/`Block`/`BlockKind` 中间形态 + `MarkdownParser`（按行状态机：反引号围栏整块保护、围栏内 `#` 不误判标题、未闭合围栏收口到 EOF、标题 1~6；已知局限：不识别 `~~~` 波浪线围栏）+ `TextParser`（无标题按空行分段）。
-- 新增 `rag/split/`：`Splitter` Protocol + `BlockAwareSplitter`（结构感知贪心聚合、**按 token 计量**、块级 overlap 预算封顶、代码块原子不切碎；预算判断用 joined 文本口径，消除 separator token 漏算）。
-- `RagSettings.chunk_size`/`chunk_overlap` 语义从**字符**改为 **token**（默认 512/75）。
-- `service.py` 加 `build_parser`（按扩展名分发 md/txt）/`build_splitter` 装配；`indexer.build_index` 改走 Parser→Splitter，移除旧 `split_markdown` 及其 langchain header-splitter 依赖。
-- **迁移影响**：切法 + 计量单位都变 → chunk_id 全变，现有 `.qdrant`/`.chroma` 索引需 `--rebuild` 重建（换算法的预期行为，非 bug）。
-- 涉及：`rag/{tokenizer,indexer,splitter,service,settings}.py`、`rag/parse/*`、`rag/split/*`、对应 unit/integration tests；删除旧 `tests/unit/rag/test_splitter.py`。
 - 设计见 `mydocs/specs/2026-07-16-rag-parse-split-layers-design.md`。
+
+---
+
+## 2026-07-16 执行编排内聚(线3b 子集):补偿去重 + build_turn_inputs
+
+- `runtime/turn.py` 补偿三件套去重:抽 `_write_compensation` 单一骨架(孤儿扫描
+  + aupdate_state + append_diff),`_emit_cancel_compensation` /
+  `_emit_recursion_compensation` 瘦成"配差异(status/文案/closing Parts)+ 调骨架"。
+  两处 status 差异(cancelled/error)与文案差异(英文/中文 marker)保留,集成测双向断言。
+- `context/assembly.py` 新增 `build_turn_inputs`(兑现 3a"第二个组装步骤"伏笔),
+  `run_turn` 主体 history_parts if/else 收进它;cli/web 策略差异保留。
+- 病灶2(GeneratorExit 双写防护)、病灶3-b(_ARCHIVE_NODE_NAMES 落盘时机)划非目标零接触。
+- 涉及:context/assembly.py、context/__init__.py、runtime/turn.py。
+- 设计见 mydocs/specs/2026-07-16-execution-orchestration-cohesion-design.md。
 
 ---
 
