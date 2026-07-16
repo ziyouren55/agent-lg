@@ -160,25 +160,26 @@ def _recursion_limit_text(limit: int) -> str:
     )
 
 
-async def _emit_cancel_compensation(
+async def _write_compensation(
     app: CompiledStateGraph,
     config: dict[str, Any],
     archive_writer: ArchiveWriter | NullWriter,
     *,
-    reason: str,
+    orphan_content: str,
+    orphan_status: Literal["cancelled", "error"],
+    closing_parts: list[Part],
 ) -> None:
-    """中断补偿:孤儿 ToolResult + Cancelled + TurnEnd 三件套。
+    """补偿骨架:孤儿扫描 → 造补偿 Parts → aupdate_state → append_diff。
 
-    与 GraphRecursionError 现有补偿同构(turn.py 内 except GraphRecursionError 分支),
-    区别:
-    - 异常终止用 Cancelled Part(独立类型),不是 AssistantText
-    - TurnEnd.reason='cancelled' 而非 'recursion_limit'
-    - 调用方负责重新 raise(asyncio 取消传播规则)
+    cancel / recursion 两种中止场景共用此骨架,只传差异:
+    - orphan_content / orphan_status: 孤儿 ToolResult 的文案与状态
+    - closing_parts: 收尾 Part 序列
+      (cancel=[Cancelled, TurnEnd]; recursion=[AssistantText, TurnEnd])
 
-    必须从 except 分支或 finally 调用——保证补偿写回 checkpoint 不再被 cancel
-    截断(asyncio 行为:cancel 信号只投递一次,补偿 await 不会二次中断)。
-
-    设计见 mydocs/specs/2026-06-04-cancel-compensation-design.md §补偿生成逻辑。
+    调用方保证已判定 thread_id 非 None(补偿要写 checkpoint)。
+    本函数不吞异常 —— 与原两处 _emit_* 一致:cancel 由 caller 的 except 兜
+    (turn 内核 / 外壳);recursion 由 _emit_recursion_compensation 自身
+    try/except 兜。
     """
     snapshot: Any = await app.aget_state(config)
     transcript: list[Part] = snapshot.values.get("transcript", []) or []
@@ -188,15 +189,38 @@ async def _emit_cancel_compensation(
             ToolResult(
                 tool_call_id=orphan.tool_call_id,
                 tool_name=orphan.tool_name,
-                content=INTERRUPTED_TOOL_MARKER,
-                status="cancelled",
+                content=orphan_content,
+                status=orphan_status,
             )
         )
-    compensation_parts.append(Cancelled(reason=reason))
-    compensation_parts.append(TurnEnd(reason="cancelled"))
+    compensation_parts.extend(closing_parts)
     await app.aupdate_state(config, {"transcript": compensation_parts})
     updated: Any = await app.aget_state(config)
     archive_writer.append_diff(updated.values.get("transcript", []) or [])
+
+
+async def _emit_cancel_compensation(
+    app: CompiledStateGraph,
+    config: dict[str, Any],
+    archive_writer: ArchiveWriter | NullWriter,
+    *,
+    reason: str,
+) -> None:
+    """中断补偿:孤儿 ToolResult(cancelled)+ Cancelled + TurnEnd(cancelled)。
+
+    骨架见 _write_compensation。必须从 except / finally 分支调用 ——
+    asyncio 取消信号只投递一次,补偿 await 不会被二次中断。调用方负责重新 raise。
+
+    设计见 mydocs/specs/2026-06-04-cancel-compensation-design.md。
+    """
+    await _write_compensation(
+        app,
+        config,
+        archive_writer,
+        orphan_content=INTERRUPTED_TOOL_MARKER,
+        orphan_status="cancelled",
+        closing_parts=[Cancelled(reason=reason), TurnEnd(reason="cancelled")],
+    )
 
 
 async def _emit_recursion_compensation(
@@ -209,9 +233,10 @@ async def _emit_recursion_compensation(
     step: int,
     soft_limit: int,
 ) -> dict[str, Any]:
-    """硬退补偿: 孤儿 ToolResult + AssistantText + TurnEnd。
+    """硬退补偿: 孤儿 ToolResult(error)+ AssistantText + TurnEnd(recursion_limit)。
 
-    spec §4.2 / §8: aget_state 失败时跳过补偿 Parts, 只 yield 合成事件。
+    骨架见 _write_compensation。spec §4.2 / §8: aget_state 失败时跳过补偿
+    Parts, 只 yield 合成事件(thread_id is None 亦不写补偿)。
 
     Returns:
         synthetic event dict {"event": "on_recursion_limit", "data": {...}}
@@ -219,25 +244,20 @@ async def _emit_recursion_compensation(
     friendly_text = _recursion_limit_text(soft_limit)
     if thread_id is not None:
         try:
-            snapshot: Any = await app.aget_state(config)
-            transcript: list[Part] = snapshot.values.get("transcript", []) or []
-            compensation_parts: list[Part] = []
-            for orphan in Transcript.from_parts(transcript).orphan_tool_calls():
-                compensation_parts.append(
-                    ToolResult(
-                        tool_call_id=orphan.tool_call_id,
-                        tool_name=orphan.tool_name,
-                        content="[工具调用未执行：本轮被中止]",
-                        status="error",
-                    )
-                )
-            compensation_parts.append(AssistantText(content=friendly_text))
-            compensation_parts.append(TurnEnd(reason="recursion_limit"))
-            await app.aupdate_state(config, {"transcript": compensation_parts})
-            updated: Any = await app.aget_state(config)
-            archive_writer.append_diff(updated.values.get("transcript", []) or [])
+            await _write_compensation(
+                app,
+                config,
+                archive_writer,
+                orphan_content="[工具调用未执行：本轮被中止]",
+                orphan_status="error",
+                closing_parts=[
+                    AssistantText(content=friendly_text),
+                    TurnEnd(reason="recursion_limit"),
+                ],
+            )
         except Exception as exc:  # noqa: BLE001
             import logging
+
             logging.getLogger(__name__).warning(
                 "recursion compensation failed: %s", exc
             )
