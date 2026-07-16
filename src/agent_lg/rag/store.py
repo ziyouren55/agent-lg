@@ -13,13 +13,16 @@ from __future__ import annotations
 import shutil
 import uuid
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 import chromadb
 from langchain_chroma import Chroma
 
 from agent_lg.errors.types import ConfigError
 from agent_lg.rag.settings import RagSettings
+
+if TYPE_CHECKING:
+    from qdrant_client import QdrantClient
 
 
 @dataclass(frozen=True)
@@ -139,25 +142,56 @@ def _point_id(chunk_id: str) -> str:
     return str(uuid.UUID(hex=chunk_id.ljust(32, "0")))
 
 
+# 嵌入式 QdrantClient 按 path 缓存复用。根因:嵌入式 Qdrant 对数据目录持排他
+# 文件锁,同进程同路径的第二个 client 实例会抛 RuntimeError。上层真实调用模式
+# 是 build_store() 建实例 A(indexer 用)→ 紧接着 build_store() 建实例 B(search
+# 用),二者不 close(VectorStore Protocol 无 close 契约,ChromaStore 也不需要
+# close,不能为 Qdrant 破坏对称)。按 path 复用同一底层 client 让 A/B 共享连接、
+# 无锁冲突——在本层内根治,不牵连 indexer/service。server 模式(url)无文件锁,
+# 不进此缓存。
+_QDRANT_CLIENTS: dict[str, "QdrantClient"] = {}
+
+
+def _get_qdrant_client(path: str) -> "QdrantClient":
+    """按 path 缓存复用嵌入式 QdrantClient——同路径进程内共享一个 client。"""
+    client = _QDRANT_CLIENTS.get(path)
+    if client is None:
+        from qdrant_client import QdrantClient
+
+        client = QdrantClient(path=path)
+        _QDRANT_CLIENTS[path] = client
+    return client
+
+
 class QdrantStore:
     """Qdrant 向量库适配。嵌入式(path)或 server(url)由 settings 决定。
 
     score 契约:Qdrant Cosine similarity 本就越大越近 → 原样返回,天然符合契约。
+
+    嵌入式模式下按 path 复用进程内共享的 QdrantClient(见 _get_qdrant_client)——
+    上层无需 close 即可 build→search;fresh=True 通过 delete+create collection
+    清空(在复用 client 上做,不动 path 目录、不需释放文件锁)。
     """
 
     def __init__(self, settings: RagSettings, *, fresh: bool = False) -> None:
-        from qdrant_client import QdrantClient
         from qdrant_client.models import Distance, VectorParams
 
         if settings.qdrant_url:
+            from qdrant_client import QdrantClient
+
+            # server 模式无文件锁问题,不进缓存,直接 new。
+            self._path: str | None = None
             self._client = QdrantClient(url=settings.qdrant_url)
         else:
             settings.qdrant_path.mkdir(parents=True, exist_ok=True)
-            self._client = QdrantClient(path=str(settings.qdrant_path))
+            self._path = str(settings.qdrant_path)
+            self._client = _get_qdrant_client(self._path)
         self._collection = settings.qdrant_collection
 
         exists = self._client.collection_exists(self._collection)
         if fresh and exists:
+            # fresh 语义:清空 collection(delete + recreate),不删/重建整个 path
+            # 目录——目录级重建才需要释放文件锁,与复用 client 冲突。
             self._client.delete_collection(self._collection)
             exists = False
         if not exists:
@@ -229,13 +263,16 @@ class QdrantStore:
         return out
 
     def close(self) -> None:
-        """释放底层客户端持有的文件锁(嵌入式模式)。
+        """关闭底层 client 并从缓存移除(嵌入式模式)。
 
-        嵌入式 QdrantClient 对数据目录持有排他文件锁,同进程内同路径的第二个
-        实例会立即抛 RuntimeError。手动调用 close() 或通过上下文管理器可
-        安全释放锁,让同路径的新实例(如 fresh=True 重建)顺利打开。
+        上层正常 build→search 不依赖 close(client 按 path 复用,无锁冲突)。
+        close() 只为显式生命周期管理(如测试收尾)。嵌入式模式关掉后必须从
+        _QDRANT_CLIENTS 移除,否则缓存里留个已关闭的 client,同路径下次复用拿到坏的。
+        server 模式不在缓存里,直接关。
         """
         self._client.close()
+        if self._path is not None:
+            _QDRANT_CLIENTS.pop(self._path, None)
 
     def __enter__(self) -> "QdrantStore":
         return self

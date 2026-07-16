@@ -69,18 +69,17 @@ class TestQdrantStoreByVector:
         assert store.existing_ids() == {"b2c3d4e5f6071829"}
 
     def test_fresh_true_clears_old_data(self, rag_settings: RagSettings) -> None:
-        # 嵌入式 Qdrant 对数据目录持有排他文件锁——必须 close() 释放锁,
-        # 才能在同路径上建第二个实例(fresh=True 重建场景)。
-        with QdrantStore(rag_settings, fresh=True) as store:
-            store.add(
-                ids=["a1b2c3d4e5f60718"],
-                vectors=[[1.0, 0.0, 0.0]],
-                metadatas=[{"source": "a.md", "section": "", "text": "x"}],
-            )
-            assert store.existing_ids() == {"a1b2c3d4e5f60718"}
+        # fresh=True 在复用的 client 上 delete+create collection 清空——
+        # 无需 close、无需释放文件锁(client 按 path 复用共享)。
+        store = QdrantStore(rag_settings, fresh=True)
+        store.add(
+            ids=["a1b2c3d4e5f60718"],
+            vectors=[[1.0, 0.0, 0.0]],
+            metadatas=[{"source": "a.md", "section": "", "text": "x"}],
+        )
+        assert store.existing_ids() == {"a1b2c3d4e5f60718"}
         store2 = QdrantStore(rag_settings, fresh=True)
         assert store2.existing_ids() == set()
-        store2.close()
 
     def test_max_hex_chunk_id_no_overflow(self, rag_settings: RagSettings) -> None:
         # 最大 16 位 hex(int 映射会溢出 int64),UUID 映射应无恙
@@ -91,3 +90,28 @@ class TestQdrantStoreByVector:
             metadatas=[{"source": "f.md", "section": "", "text": "z"}],
         )
         assert store.existing_ids() == {"ffffffffffffffff"}
+
+    def test_two_stores_same_path_no_lock_conflict(
+        self, rag_settings: RagSettings
+    ) -> None:
+        # 复现上层真实调用模式:build_store() 建实例 A(indexer 用,不 close)→
+        # 紧接着 build_store() 建实例 B(search 用)。嵌入式 Qdrant 对数据目录持
+        # 排他文件锁,若每个 store 各新建 client,实例 B 会抛
+        # RuntimeError: Storage folder ... is already accessed by another instance。
+        # 按 path 复用 client 后无锁冲突——这是本次根因修复的验收锚点。
+        store_a = QdrantStore(rag_settings, fresh=True)  # 模拟 build:不 close
+        store_a.add(
+            ids=["a1b2c3d4e5f60718", "b2c3d4e5f6071829"],
+            vectors=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            metadatas=[
+                {"source": "a.md", "section": "", "text": "alpha"},
+                {"source": "b.md", "section": "", "text": "beta"},
+            ],
+        )
+        # 模拟 search:实例 A 仍活着(未 close),同路径建实例 B——不应抛锁冲突
+        store_b = QdrantStore(rag_settings, fresh=False)
+        assert store_b.existing_ids() == {"a1b2c3d4e5f60718", "b2c3d4e5f6071829"}
+        hits = store_b.query([1.0, 0.0, 0.0], k=2)
+        assert len(hits) == 2
+        assert hits[0].id == "a1b2c3d4e5f60718"
+        assert hits[0].score >= hits[1].score
