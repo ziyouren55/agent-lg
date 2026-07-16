@@ -11,6 +11,7 @@ Chroma 焊死的病根。
 from __future__ import annotations
 
 import shutil
+import uuid
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
@@ -126,3 +127,118 @@ class ChromaStore:
 
     def existing_ids(self) -> set[str]:
         return set(self._chroma.get().get("ids", []))
+
+
+def _point_id(chunk_id: str) -> str:
+    """16 位 hex chunk_id → 确定性 UUID 字符串(右补零到 32 位)。
+
+    不用 int(chunk_id,16):16 位 hex 最大值 2^64-1 超 signed int64 上界,
+    qdrant-client 多条序列化路径按 signed int64 处理整数 id → 溢出。
+    UUID 单射、零碰撞、无溢出。原始 chunk_id 存 payload,对外仍返回原始值。
+    """
+    return str(uuid.UUID(hex=chunk_id.ljust(32, "0")))
+
+
+class QdrantStore:
+    """Qdrant 向量库适配。嵌入式(path)或 server(url)由 settings 决定。
+
+    score 契约:Qdrant Cosine similarity 本就越大越近 → 原样返回,天然符合契约。
+    """
+
+    def __init__(self, settings: RagSettings, *, fresh: bool = False) -> None:
+        from qdrant_client import QdrantClient
+        from qdrant_client.models import Distance, VectorParams
+
+        if settings.qdrant_url:
+            self._client = QdrantClient(url=settings.qdrant_url)
+        else:
+            settings.qdrant_path.mkdir(parents=True, exist_ok=True)
+            self._client = QdrantClient(path=str(settings.qdrant_path))
+        self._collection = settings.qdrant_collection
+
+        exists = self._client.collection_exists(self._collection)
+        if fresh and exists:
+            self._client.delete_collection(self._collection)
+            exists = False
+        if not exists:
+            self._client.create_collection(
+                collection_name=self._collection,
+                vectors_config=VectorParams(
+                    size=settings.embedding_dim, distance=Distance.COSINE
+                ),
+            )
+
+    def add(
+        self,
+        ids: list[str],
+        vectors: list[list[float]],
+        metadatas: list[dict[str, object]],
+    ) -> None:
+        from qdrant_client.models import PointStruct
+
+        points = [
+            PointStruct(
+                id=_point_id(cid),
+                vector=vec,
+                payload={**meta, "chunk_id": cid},
+            )
+            for cid, vec, meta in zip(ids, vectors, metadatas)
+        ]
+        self._client.upsert(collection_name=self._collection, points=points)
+
+    def query(self, vector: list[float], k: int) -> list[Hit]:
+        res = self._client.query_points(
+            collection_name=self._collection,
+            query=vector,
+            limit=k,
+            with_payload=True,
+        )
+        return [
+            Hit(
+                id=str(p.payload["chunk_id"]),
+                score=float(p.score),  # Cosine similarity,原样(越大越近)
+                metadata={
+                    key: val for key, val in p.payload.items() if key != "chunk_id"
+                },
+            )
+            for p in res.points
+        ]
+
+    def delete(self, ids: list[str]) -> None:
+        self._client.delete(
+            collection_name=self._collection,
+            points_selector=[_point_id(cid) for cid in ids],
+        )
+
+    def existing_ids(self) -> set[str]:
+        # scroll 全量,只拉 payload 的 chunk_id(不拉 vector)把成本压到最低。
+        # 已知:Qdrant 需 scroll 全 collection,库大了比 Chroma 慢;本轮对齐行为不优化。
+        out: set[str] = set()
+        offset = None
+        while True:
+            points, offset = self._client.scroll(
+                collection_name=self._collection,
+                limit=1000,
+                with_payload=True,
+                with_vectors=False,
+                offset=offset,
+            )
+            out.update(str(p.payload["chunk_id"]) for p in points)
+            if offset is None:
+                break
+        return out
+
+    def close(self) -> None:
+        """释放底层客户端持有的文件锁(嵌入式模式)。
+
+        嵌入式 QdrantClient 对数据目录持有排他文件锁,同进程内同路径的第二个
+        实例会立即抛 RuntimeError。手动调用 close() 或通过上下文管理器可
+        安全释放锁,让同路径的新实例(如 fresh=True 重建)顺利打开。
+        """
+        self._client.close()
+
+    def __enter__(self) -> "QdrantStore":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
