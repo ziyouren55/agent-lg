@@ -67,6 +67,31 @@ def _chroma_where(where: "MetadataFilter | None") -> dict | None:
     return conds[0] if len(conds) == 1 else {"$and": conds}
 
 
+def _qdrant_filter(where: "MetadataFilter | None"):
+    """MetadataFilter → qdrant Filter。list payload 用 MatchValue 做成员等值匹配。
+
+    两前缀都给 → must（AND）。空 filter → None（不过滤）。
+    """
+    if where is None or where.is_empty():
+        return None
+    from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+    must = []
+    if where.source_prefix is not None:
+        must.append(
+            FieldCondition(
+                key="source_prefixes", match=MatchValue(value=where.source_prefix)
+            )
+        )
+    if where.section_prefix is not None:
+        must.append(
+            FieldCondition(
+                key="section_prefixes", match=MatchValue(value=where.section_prefix)
+            )
+        )
+    return Filter(must=must)
+
+
 @runtime_checkable
 class VectorStore(Protocol):
     """纯向量库适配接口。换 DB = 换这一层的实现,与 embedding 无关。
@@ -260,6 +285,19 @@ class QdrantStore:
                     size=settings.embedding_dim, distance=Distance.COSINE
                 ),
             )
+            # 过滤字段建 keyword index（list payload 成员等值匹配用）
+            from qdrant_client.models import PayloadSchemaType
+
+            for field in ("source_prefixes", "section_prefixes"):
+                try:
+                    self._client.create_payload_index(
+                        collection_name=self._collection,
+                        field_name=field,
+                        field_schema=PayloadSchemaType.KEYWORD,
+                    )
+                except Exception:
+                    # 字段已建索引时忽略错误（重跑不崩）
+                    pass
 
     def add(
         self,
@@ -282,12 +320,12 @@ class QdrantStore:
     def query(
         self, vector: list[float], k: int, *, where: "MetadataFilter | None" = None
     ) -> list[Hit]:
-        # where 下推在 Task 4 实现；本 task 先透传占位。
         res = self._client.query_points(
             collection_name=self._collection,
             query=vector,
             limit=k,
             with_payload=True,
+            query_filter=_qdrant_filter(where),
         )
         return [
             Hit(
