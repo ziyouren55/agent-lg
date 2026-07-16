@@ -35,7 +35,7 @@ class TestParseSplitPipeline:
         )
 
         # fake embedder：把向量固定成 3 维，避免网络
-        from agent_lg.rag import service
+        from agent_lg.rag import indexer
         from agent_lg.rag.settings import RagSettings
 
         class _FakeEmbedder:
@@ -45,7 +45,7 @@ class TestParseSplitPipeline:
             def embed_query(self, text):
                 return [0.1, 0.2, 0.3]
 
-        monkeypatch.setattr(service, "build_embedder", lambda s: _FakeEmbedder())
+        monkeypatch.setattr(indexer, "build_embedder", lambda s: _FakeEmbedder())
 
         from agent_lg.rag.indexer import build_index
 
@@ -62,7 +62,7 @@ class TestParseSplitPipeline:
         (src / "plain.txt").write_text(
             "paragraph one here.\n\nparagraph two here.\n", encoding="utf-8"
         )
-        from agent_lg.rag import service
+        from agent_lg.rag import indexer
         from agent_lg.rag.settings import RagSettings
 
         class _FakeEmbedder:
@@ -72,7 +72,7 @@ class TestParseSplitPipeline:
             def embed_query(self, text):
                 return [0.1, 0.2, 0.3]
 
-        monkeypatch.setattr(service, "build_embedder", lambda s: _FakeEmbedder())
+        monkeypatch.setattr(indexer, "build_embedder", lambda s: _FakeEmbedder())
         from agent_lg.rag.indexer import build_index
 
         stats = build_index([src], settings=RagSettings(), rebuild=True)
