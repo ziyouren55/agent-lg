@@ -20,6 +20,7 @@ from rich.console import Console
 from rich.table import Table
 
 from agent_lg.archive.loader import LoadedSession, load_for_resume
+from agent_lg.context.assembly import base_state_fields
 from agent_lg.archive.reader import list_sessions
 from agent_lg.cli.format import relative_time
 from agent_lg.cli.session_picker import pick_session
@@ -85,15 +86,7 @@ async def apply_to_checkpointer(
     有 state(未来出现二次 resume 到同一 thread 场景),行为退化为再追加一份,
     这里 caller 保证 checkpointer 是空的(REPL 启动即 build 全新 InMemorySaver)。
     """
-    state: dict[str, object] = {
-        "transcript": loaded.parts,
-        "reflection_count": 0,
-        "reflection_events": [],
-        "prune_events": [],
-        "compact_events": [],
-        "last_input_tokens": 0,
-        "compact_failure_streak": 0,
-    }
+    state: dict[str, object] = {"transcript": loaded.parts, **base_state_fields()}
     await app.aupdate_state(config, state)
 
 
