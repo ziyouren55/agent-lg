@@ -30,7 +30,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from agent_lg.config.settings import get_settings
 from agent_lg.archive import ArchiveWriter, NullWriter, resolve_archive_dir
-from agent_lg.graphs.state import initial_react_state
+from agent_lg.context.assembly import build_turn_inputs
 from agent_lg.runtime.cancellation import (
     CancellationToken,
     _SENTINEL,
@@ -45,7 +45,6 @@ from agent_lg.transcript import (
     ToolResult,
     Transcript,
     TurnEnd,
-    UserText,
 )
 from agent_lg.utils.event_log import EventLogSink, open_session
 from agent_lg.runtime.recursion import RuntimeRecursionConfig
@@ -474,17 +473,10 @@ async def run_turn(
     settings = get_settings()
     cfg = recursion_config or RuntimeRecursionConfig.from_settings(settings)
 
-    if history_parts is not None:
-        # web:历史(已 sanitize)+ 本轮 UserText + attachments。
-        new_user = UserText(content=user_input)
-        base = initial_react_state(user_input, attachments)
-        new_parts: list[Part] = [new_user, *(attachments or [])]
-        inputs = {**base, "transcript": [*history_parts, *new_parts]}
-        _entry_archive_parts: list[Part] = list(new_parts)  # archive 入口写本轮新 Part
-    else:
-        # CLI:只本轮 UserText + attachments,靠 checkpoint 跨轮累积。
-        inputs = initial_react_state(user_input, attachments)
-        _entry_archive_parts = list(inputs["transcript"])   # 本轮 UserText + attachments
+    # 输入组装(cli/web 策略差异保留)收进 build_turn_inputs 单一权威。
+    inputs, _entry_archive_parts = build_turn_inputs(
+        user_input, attachments, history_parts
+    )
 
     config: dict[str, Any] = {"recursion_limit": cfg.soft_limit}
     if thread_id is not None:
