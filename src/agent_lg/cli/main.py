@@ -103,25 +103,25 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--host",
         default="127.0.0.1",
-        help="[web 模式] 监听地址（默认 127.0.0.1，仅本机）。",
+        help="[web / rag-web 模式] 监听地址（默认 127.0.0.1，仅本机）。",
     )
     parser.add_argument(
         "--port",
         type=int,
         default=8000,
-        help="[web 模式] 监听端口（默认 8000）。",
+        help="[web / rag-web 模式] 监听端口（默认 8000）。",
     )
     parser.add_argument(
         "--no-static",
         action="store_true",
-        help="[web 模式] 不挂 frontend/dist（纯 API，配合 vite dev）。",
+        help="[web / rag-web 模式] 不挂 frontend/dist（纯 API，配合 vite dev）。",
     )
     return parser
 
 
 def decide_mode(
     args: argparse.Namespace,
-) -> Literal["oneshot", "repl", "list_sessions", "web"]:
+) -> Literal["oneshot", "repl", "list_sessions", "web", "rag-web"]:
     """路由:
     - prompt == "web" → web(起 FastAPI + uvicorn)
     - --sessions → list_sessions(打表 exit,不进 REPL/oneshot)
@@ -133,6 +133,8 @@ def decide_mode(
     """
     if args.prompt == "web":
         return "web"
+    if args.prompt == "rag-web":
+        return "rag-web"
     if args.sessions:
         return "list_sessions"
     return "repl" if args.prompt is None else "oneshot"
@@ -182,6 +184,14 @@ def main() -> None:
 
         web_app = create_app(mount_static=not args.no_static)
         uvicorn.run(web_app, host=args.host, port=args.port)
+        return
+    if mode == "rag-web":
+        import uvicorn
+
+        from agent_lg.web.rag_app import create_rag_app
+
+        rag_app = create_rag_app(mount_static=not args.no_static)
+        uvicorn.run(rag_app, host=args.host, port=args.port)
         return
     if mode == "list_sessions":
         from agent_lg.archive.paths import resolve_archive_dir
