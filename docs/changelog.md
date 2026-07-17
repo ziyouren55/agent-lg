@@ -1,5 +1,35 @@
 # 变更记录
 
+## 2026-07-17 — RAG 评测基线收尾（smoke 数据集 + 公开 API + gitignore + 文档）
+
+`feat/rag-parse-split` 分支，RAG 评测基线子系统（`src/agent_lg/evals/`）的最终收尾任务。
+
+**A 层（retrieval，确定性护栏）**
+- `models.py`：`Dataset` / `Query` / `Qrel` / `MatchMode` 数据集内存模型（qrels 式，命中判定按 source ± section）。
+- `dataset.py`：`identifier`（source/section → 命中标识，单一权威）+ `load_dataset`（加载 `evals/datasets/<name>/` 三文件）。
+- `metrics.py`：`recall_at_k` / `precision_at_k` / `mrr` / `ndcg_at_k` 四指标纯函数，无状态。
+- `retrieval.py`：`run_retrieval` 编排（`search_fn` 注入，宏平均聚合）+ `RetrievalResult`。
+- `report.py`：`HistoryEntry` + `append_history` / `last_entry` append-only 历史；`write_detail` 详细结果存盘；`render_diff` 涨跌箭头渲染。
+- `cli.py`：`python -m agent_lg.evals retrieval --dataset <name>` 子命令（`--top-k`、`--k-values`、`--runs-dir`）；写 history + detail + 控制台 diff。
+
+**B 层（ragas，语义参考）**
+- `ragas_eval.py`：`build_samples`（`Dataset` + `RetrievedChunk` → ragas `EvaluationDataset`）+ `run_ragas`（`evaluate_fn` 注入，宏均聚合）+ `RagasResult`。
+- `cli.py` ragas 子命令：`python -m agent_lg.evals ragas --dataset <name> --run-e2e`；`E2E=true` 门控，缺 key `xfail(strict=True)` 不静默 skip；`answer_fn` / `evaluate_fn` 可注入。
+
+**本轮收尾（Task 8）**
+- `evals/datasets/_smoke/`：冒烟假数据集（3 条 query/qrel，source 均为仓库真实文件：`docs/project-structure.md`、`CLAUDE.md`、`docs/changelog.md`），验管道能加载 + 匹配，不追求召回真高。
+- `src/agent_lg/evals/__init__.py`：补全 A 层公开 API + `__all__`（17 个名字：四模型、两历史函数、两数据集函数、四指标、三报告函数、一编排类 + 函数）；ragas 相关不在顶层导出（避免 ragas import 兼容问题）。
+- `.gitignore`：追加 `evals/runs/`（run 产物本地化）；`evals/datasets/` 不 ignore（数据集是资产）。
+- `tests/unit/evals/test_package_exports.py`：验 `__all__` 每个名字均可导入。
+
+**ragas shim 坑与解法**：ragas 顶层 import 在部分环境会触发兼容性问题，故 B 层 cli 用 `importlib` 懒加载 + 注入 `evaluate_fn`；`__init__.py` 只导 A 层，不在包顶层触发 ragas。
+
+**测试**：`uv run pytest tests/unit/evals/ -v` → 38 passed（A 层 metrics/dataset/retrieval/report/cli 27 条 + B 层 ragas_eval 2 条 + E2E 基础架构 1 条（xfail） + package exports 1 条）。
+- 涉及：`src/agent_lg/evals/`（全部文件）、`evals/datasets/_smoke/`、`tests/unit/evals/`、`.gitignore`。
+- 设计见 `mydocs/plans/2026-07-17-rag-eval-baseline-plan.md`（本地不追踪）。
+
+---
+
 ## 2026-07-17 — RAG 元数据过滤（路径 / section 前缀）
 
 给 RAG 检索加元数据过滤，`search()` 可限定「只在满足条件的文档里检索」。本轮两维度：路径前缀 + section 前缀。

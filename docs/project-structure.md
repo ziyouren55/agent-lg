@@ -17,6 +17,7 @@
 | `tests/`            | `unit/`、`integration/`、`e2e/`（后续按需创建）                       |
 | `docs/`             | **git 追踪**的文档：路线图、todo、变更记录、项目结构说明              |
 | `mydocs/`           | **本地不追踪**的文档：架构推演、设计草稿、个人 notes（已加 .gitignore）|
+| `evals/`            | RAG 评测资产与产物。`evals/datasets/`（**git 追踪**，各命名数据集子目录含 manifest.json / queries.jsonl / qrels.jsonl）；`evals/runs/`（**本地不追踪**，每次 cli 运行的 history.jsonl + detail JSON，已加 .gitignore）|
 
 ## 文档分库规则
 
@@ -39,6 +40,7 @@
 | `config/`            | `settings.py` —— pydantic-settings 单一入口，读 `.env`。涵盖 LLM / 工具 timeout / compact / archive / reflect 全部配置字段 |
 | `context/`           | 上下文裁剪。`prune.py::prune_for_llm` 纯函数 + `state.prune_events`，触发于接近 recursion limit |
 | `errors/`            | 类型化异常。`types.py` 定义 `AgentError` / `ToolError` / `ConfigError` 等                                       |
+| `evals/`             | RAG 评测基线子系统（消费 `agent_lg.rag`，不反向依赖）。`models.py` 数据集内存模型（`Dataset`/`Query`/`Qrel`/`MatchMode`，qrels 式命中判定）；`dataset.py` `identifier` 标识规约 + `load_dataset`；`metrics.py` 四指标纯函数（`recall_at_k` / `precision_at_k` / `mrr` / `ndcg_at_k`）；`retrieval.py` A 层编排（`run_retrieval`，`search_fn` 注入，宏均聚合）；`report.py` history append-only 读写 + `write_detail` + `render_diff` 涨跌箭头；`ragas_eval.py` B 层（`build_samples` + `run_ragas`，`evaluate_fn` 注入）；`cli.py` `retrieval` / `ragas` 子命令（`python -m agent_lg.evals`）；`__init__.py` 公开 A 层 API（17 个名字），ragas 相关不在顶层导出 |
 | `graphs/`            | LangGraph 图工厂 + 状态。`state.py::ReactState`（`transcript: list[Part]` + reflection / prune events）；`react.py::build_react_graph` ReAct 拓扑；`reflection/` 子包（`node.py` / `policy.py` / `schema.py`） |
 | `llm/`               | LLM 客户端层。`providers.py` 注册表（每 key 对应 `{chat_class_path, needs_base_url, client_protocol}`）；`factory.py::create_chat_model` 按注册表分发；`client.py::LLMClient` 协议层抽象；`transport.py` HTTPX/AsyncOpenAI 共享 transport；`compat/anthropic.py` Anthropic-specific 协议适配 |
 | `prompts/`           | 系统 prompt 模板。`react.py` ReAct 主 prompt（当前偏 code agent，但文件可替换） |
@@ -57,6 +59,7 @@ cli/ → runtime/ → graphs/ → {transcript/, llm/, tools/, compaction/, conte
                       ↓
                   archive/ （旁路，只 listen，不影响主流）
                   rag/ （独立内核，tools/ 通过 RagSource 按需挂载）
+                  evals/ （消费 rag/，不被核心层依赖）
 ```
 
 **红线**：`graphs/` 不能 import 具体工具（工具通过 `tools` 参数注入）；`tools/` 不能 import `graphs/` 或 `cli/`；`rag/` 内核不依赖 `tools/`，被 `tools/registry.py::RagSource` 反向消费。

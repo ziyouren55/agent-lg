@@ -32,6 +32,9 @@ workspace/
 .qdrant
 .superpowers/
 
+# Evals run artifacts (datasets are tracked assets; runs are local-only)
+evals/runs/
+
 # Testing
 .pytest_cache/
 .ruff_cache/
