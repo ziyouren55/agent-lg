@@ -35,7 +35,7 @@ class Retriever:
 
     def __init__(
         self, embedder: Embedder, store: VectorStore, *, top_k: int,
-        reranker: "Reranker | None" = None,
+        reranker: Reranker | None = None,
     ) -> None:
         self._embedder = embedder
         self._store = store

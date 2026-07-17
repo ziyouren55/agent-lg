@@ -78,41 +78,46 @@ def test_retriever_without_reranker_keeps_order() -> None:
     r = Retriever(embedder=FakeEmbedder(), store=store, top_k=5, reranker=None)
     chunks = r.retrieve("q")
     assert [c.text for c in chunks] == ["first", "second"]  # 原序
-    def test_retrieve_runs_full_chain(self) -> None:
-        emb = FakeEmbedder()
-        store = FakeStore([_hit("a", "a.md", "S", "alpha body", 0.1)])
-        r = Retriever(embedder=emb, store=store, top_k=5)
 
-        chunks = r.retrieve("what is alpha?")
 
-        # 1) query 被 embed 过
-        assert emb.seen == ["what is alpha?"]
-        # 2) 向量透传给 store.query,k 用默认 top_k,where 为 None
-        assert store.queried_with == ([1.0, 2.0, 3.0], 5, None)
-        # 3) Hit → RetrievedChunk 字段映射正确
-        assert chunks == [
-            RetrievedChunk(
-                source="a.md", section="S", text="alpha body", score=0.1
-            )
-        ]
+def test_retrieve_runs_full_chain() -> None:
+    emb = FakeEmbedder()
+    store = FakeStore([_hit("a", "a.md", "S", "alpha body", 0.1)])
+    r = Retriever(embedder=emb, store=store, top_k=5)
 
-    def test_top_k_override_passed_to_store(self) -> None:
-        store = FakeStore([])
-        r = Retriever(embedder=FakeEmbedder(), store=store, top_k=5)
-        r.retrieve("q", top_k=2)
-        assert store.queried_with == ([1.0, 2.0, 3.0], 2, None)
+    chunks = r.retrieve("what is alpha?")
 
-    def test_empty_hits_yields_empty_list(self) -> None:
-        r = Retriever(embedder=FakeEmbedder(), store=FakeStore([]), top_k=5)
-        assert r.retrieve("q") == []
-
-    def test_missing_metadata_keys_default_to_empty(self) -> None:
-        # store 命中 metadata 缺 section → RetrievedChunk.section 兜底 ""
-        store = FakeStore(
-            [Hit(id="a", score=0.5, metadata={"source": "a.md", "text": "t"})]
+    # 1) query 被 embed 过
+    assert emb.seen == ["what is alpha?"]
+    # 2) 向量透传给 store.query,k 用默认 top_k,where 为 None
+    assert store.queried_with == ([1.0, 2.0, 3.0], 5, None)
+    # 3) Hit → RetrievedChunk 字段映射正确
+    assert chunks == [
+        RetrievedChunk(
+            source="a.md", section="S", text="alpha body", score=0.1
         )
-        r = Retriever(embedder=FakeEmbedder(), store=store, top_k=5)
-        chunk = r.retrieve("q")[0]
-        assert chunk.source == "a.md"
-        assert chunk.section == ""
-        assert chunk.text == "t"
+    ]
+
+
+def test_top_k_override_passed_to_store() -> None:
+    store = FakeStore([])
+    r = Retriever(embedder=FakeEmbedder(), store=store, top_k=5)
+    r.retrieve("q", top_k=2)
+    assert store.queried_with == ([1.0, 2.0, 3.0], 2, None)
+
+
+def test_empty_hits_yields_empty_list() -> None:
+    r = Retriever(embedder=FakeEmbedder(), store=FakeStore([]), top_k=5)
+    assert r.retrieve("q") == []
+
+
+def test_missing_metadata_keys_default_to_empty() -> None:
+    # store 命中 metadata 缺 section → RetrievedChunk.section 兜底 ""
+    store = FakeStore(
+        [Hit(id="a", score=0.5, metadata={"source": "a.md", "text": "t"})]
+    )
+    r = Retriever(embedder=FakeEmbedder(), store=store, top_k=5)
+    chunk = r.retrieve("q")[0]
+    assert chunk.source == "a.md"
+    assert chunk.section == ""
+    assert chunk.text == "t"
