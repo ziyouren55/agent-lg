@@ -1,0 +1,5 @@
+{
+  "name": "mydocs-v1",
+  "match_mode": "source",
+  "note": "LLM 合成候选，待人工精修。source=采样到的文档路径。"
+}
