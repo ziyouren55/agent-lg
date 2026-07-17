@@ -1,5 +1,23 @@
 # 变更记录
 
+## 2026-07-17 — RAG 主链路 rerank + B 层评测并行化
+
+`feat/rag-rerank-eval-parallel` 分支(从 main ea6b1fb 起)。给检索链加可插拔 rerank 层,把 ragas 评测串行改并发,用上一轮建的基线量化 rerank 效果。**零新第三方依赖**(LLM rerank 复用 create_chat_model,并行化用 asyncio 标准库)。
+
+**Task A — 评测并行化(evals 层)**。B 层 ragas 从串行改并发:`answer_fn` sync→async,`build_samples` 用 `asyncio.gather` 并发所有 query(保序:gather 结果顺序=输入顺序,当回归护栏),`run_ragas`/`run_ragas_cli`/`main` 连带 async 化,ragas `evaluate` 传 `RunConfig(max_workers=8)`(两段串行——答案生成 + judge 打分——都并发)。**检索链保持 sync 不动**(async 只进 evals 层,不违反 CLAUDE.md"不混用"红线;per-query 协程内同步调 search + await answer 是标准做法)。上轮串行 ~11min,并行后 judge 阶段可见 8 路并发。
+
+**Task B — 主链路 rerank(rag 层)**。新建 `src/agent_lg/rag/rerank/`:`Reranker` Protocol(base)+ `RerankOrder` schema(models)+ `apply_order` 降级纯函数(reorder)+ `LLMReranker`(llm,listwise 一次调用出重排编号序列,同步 `with_structured_output(...).invoke`,不复用 async LlmClient)。`build_reranker` 开关(默认关 `RAG_RERANK_ENABLED=False`)+ `Retriever` 注入。**降级契约**:rerank 纯优化层,LLM 异常/None/漏项/越界/重复→退回向量原序,不抛不丢(`apply_order` 输出恒为输入排列)。默认关的决策被实测印证:rerank 让 A 层从秒级变 2+ 分钟,主 agent 高频 doc_search 不背此延迟。
+
+**关键修正 — rerank 宽召回→精排→收窄**。首版实现漏了扩召回:窄召回(top_k=5 内重排)时 rerank **几乎无效**——recall@5 纹丝不动,因为排在第 6–20 名的相关文档进不了候选池。修:rerank 开时向量召回取 `max(top_k, rerank_top_n=20)` 宽池喂 rerank,精排后截 top_k。**实测 mydocs-v1:recall@5 0.7368→0.9474(+28%)、nDCG@5 0.6047→0.7754、MRR 0.5592→0.7149**。根因:向量召回 top-20 已覆盖 95% 正确答案,只是排在 6–20 名被窄窗切掉——"rerank 提升不大"是配置(窄召回)问题,非语料差。`Retriever` 加 `rerank_fetch_k` 参数(无 reranker 时 None,窄召回行为不变)。
+
+**三档效果对照 + recall@1 分析**:见追踪文档 `docs/rag-rerank-eval-baseline-2026-07-17.md`(供后期审查)。recall@3=recall@5=0.9474 但 recall@1=0.50 → 召回问题已解决,剩"精排头部"细粒度区分(listwise 固有弱点 / 合成集单标注可能冤枉),留后续诊断。
+
+**review 抓到的问题(全修)**:
+- Critical(9a20a29):`test_pipeline.py` 编辑覆盖 `TestRetriever` 类壳 → 4 个既有方法沦为局部嵌套函数,pytest 静默不采集(踩测试红线"写了不跑")。改模块级函数,采集数恢复,1474→1478 passed。
+- Important(fd546b1,终审逮到):`run_ragas_cli` 改 async 后,既有 E2E `test_ragas_e2e.py:49` 仍同步调用 → 一跑必崩(未 await 协程 `.macro` 抛 AttributeError)。加 `asyncio.run`。per-task reviewer 看不到"本分支未改但被波及"的既有文件,终审价值体现。
+
+涉及文件:`src/agent_lg/evals/{ragas_eval,cli}.py`、`src/agent_lg/rag/rerank/{base,models,reorder,llm}.py`(新)、`src/agent_lg/rag/{settings,service,pipeline}.py`、对应 tests、`tests/e2e/evals/test_ragas_e2e.py`。全套 1481 passed / 11 skipped。
+
 ## 2026-07-17 — RAG 评测:真实基线建立 + B 层 answer_correctness=nan 根因修复
 
 `feat/rag-parse-split` 分支。评测框架首次跑真实数据,暴露并修掉两个真 bug,建立 A/B 双层可信基线。
