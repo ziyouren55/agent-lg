@@ -70,7 +70,7 @@ class TestServiceFactory:
 
 
 class TestBuildReranker:
-    def test_build_reranker_disabled_returns_none(self, monkeypatch) -> None:
+    def test_build_reranker_disabled_returns_none(self) -> None:
         from agent_lg.rag.service import build_reranker
 
         settings = RagSettings(
@@ -92,7 +92,6 @@ class TestBuildReranker:
             embedding_base_url="https://x.com/v1",
             embedding_api_key="sk-x",
             rerank_enabled=True,
-            reranker_backend="llm",
         )
         r = build_reranker(settings)
         assert isinstance(r, LLMReranker)
