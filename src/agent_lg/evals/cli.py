@@ -7,11 +7,12 @@ run_retrieval_cli 把 now/commit/路径都做成注入参,便于单测编排而�
 from __future__ import annotations
 
 import argparse
+import asyncio
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Awaitable, Callable
 
 from agent_lg.evals.dataset import load_dataset
 from agent_lg.evals.ragas_eval import RagasResult, run_ragas
@@ -82,14 +83,14 @@ def run_retrieval_cli(
     return result
 
 
-def _default_answer_fn(chat_model: object) -> Callable[[str, list[str]], str]:
-    """用项目 LLM 按 (question, contexts) 生成答案的真实实现。只在 main() 装配。"""
-    def _answer(question: str, contexts: list[str]) -> str:
+def _default_answer_fn(chat_model: object) -> Callable[[str, list[str]], Awaitable[str]]:
+    """用项目 LLM 按 (question, contexts) 生成答案。async(评测并发)。"""
+    async def _answer(question: str, contexts: list[str]) -> str:
         joined = "\n\n".join(contexts)
         prompt = (
             f"基于以下资料回答问题,只用资料内容,不要编造。\n\n资料:\n{joined}\n\n问题:{question}"
         )
-        resp = chat_model.invoke(prompt)  # type: ignore[union-attr]
+        resp = await chat_model.ainvoke(prompt)  # type: ignore[union-attr]
         return str(resp.content)
     return _answer
 
@@ -159,6 +160,7 @@ def _default_evaluate_fn(
             context_recall,
             faithfulness,
         )
+        from ragas.run_config import RunConfig
 
         ds = HFDataset.from_list(samples)
         wrapped_llm = LangchainLLMWrapper(chat_model)  # type: ignore[arg-type]
@@ -169,6 +171,7 @@ def _default_evaluate_fn(
                      context_recall, context_precision],
             llm=wrapped_llm,
             embeddings=wrapped_emb,
+            run_config=RunConfig(max_workers=8),
         )
         df = result.to_pandas()
         metric_names = [
@@ -183,7 +186,7 @@ def _default_evaluate_fn(
     return _evaluate
 
 
-def run_ragas_cli(
+async def run_ragas_cli(
     dataset_name: str,
     *,
     top_k: int,
@@ -204,7 +207,7 @@ def run_ragas_cli(
         kwargs["answer_fn"] = answer_fn
     if evaluate_fn is not None:
         kwargs["evaluate_fn"] = evaluate_fn
-    result = run_ragas(ds, top_k=top_k, **kwargs)
+    result = await run_ragas(ds, top_k=top_k, **kwargs)
 
     entry = HistoryEntry(
         timestamp=now, git_commit=commit, layer="ragas",
@@ -259,12 +262,12 @@ def main(argv: list[str] | None = None) -> int:
         chat = create_chat_model()
         embedder = build_embedder(RagSettings())
         try:
-            run_ragas_cli(
+            asyncio.run(run_ragas_cli(
                 args.dataset, top_k=args.top_k, runs_dir=_DEFAULT_RUNS,
                 now=now_iso(), commit=git_commit(), search_fn=_search,
                 answer_fn=_default_answer_fn(chat),
                 evaluate_fn=_default_evaluate_fn(chat, embedder),
-            )
+            ))
         finally:
             from agent_lg.rag.store import close_qdrant_clients
             close_qdrant_clients()
