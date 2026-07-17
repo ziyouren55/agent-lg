@@ -4,6 +4,20 @@
 
 ---
 
+## 2026-07-16 存储层抽象内聚（线1+线2）：SessionStore + BlobStore 双协议
+
+- 把 archive_dir: Path 的 25 文件渗透收敛成两个独立存储协议 + 细粒度注入：
+  SessionStore（Jsonl/Null 实现，封装 threads/sessions 读写）+ BlobStore
+  （File 实现，封装 media/blob）。现有 JSONL/blob 逻辑原样套入，行为逐字等价。
+- transcript 媒体投影 archive_dir → blob_store（兑现线2 去污染）。
+- archive_dir 裸路径仅存于装配点（web/app.py lifespan + CLI 启动/oneshot）。
+- 纯重构，不碰 SQLite/新后端（协议就位，将来换后端是干净增量）。RAG 独立不受影响。
+- 涉及：archive/store.py（新）、media/blob.py、transcript/*、graphs/react.py、
+  tools/*、cli/*、web/*、runtime/turn.py。
+- 设计见 mydocs/specs/2026-07-16-storage-layer-abstraction-design.md。
+
+---
+
 ## 2026-07-16 执行编排内聚(线3b 子集):补偿去重 + build_turn_inputs
 
 - `runtime/turn.py` 补偿三件套去重:抽 `_write_compensation` 单一骨架(孤儿扫描
