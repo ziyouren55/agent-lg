@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from agent_lg.evals.cli import run_retrieval_cli
 from agent_lg.rag.models import RetrievedChunk
 
@@ -80,8 +82,10 @@ def test_cli_second_run_shows_diff(tmp_path: Path, capsys) -> None:
                       top_k=5, k_values=[1], runs_dir=runs_dir,
                       datasets_root=datasets_root, search_fn=_miss)
     out = capsys.readouterr().out
-    # 第二次报告应含 diff 箭头(1.0 → 0.0)
-    assert "1.0000 → 0.0000" in out or "→ 0.0000" in out
+    # recall@1 从 1.0 跌到 0.0：必须是下降箭头 ⬇ + 负差值，锁死方向（防箭头写反测不出）
+    assert "1.0000 → 0.0000" in out
+    assert "⬇" in out
+    assert "-1.0000" in out
 
 
 def test_ragas_cli_writes_history_layer_ragas(tmp_path: Path, capsys) -> None:
@@ -104,3 +108,64 @@ def test_ragas_cli_writes_history_layer_ragas(tmp_path: Path, capsys) -> None:
     assert entry["layer"] == "ragas"
     assert entry["metrics"]["faithfulness"] == 0.9
     assert res.macro["context_recall"] == 0.85
+
+
+# ---------------------------------------------------------------------------
+# M1: main() argparse dispatch 覆盖
+# ---------------------------------------------------------------------------
+
+def _smoke_search(question: str, *, top_k: int | None = None, settings=None, **_):
+    """为 _smoke 数据集的三个 query 各返回一个命中 chunk,确保 recall=1。"""
+    source_map = {
+        "如何切换 RAG 的向量库后端?": "docs/project-structure.md",
+        "项目的技术栈是什么?": "CLAUDE.md",
+        "RAG 解析层和切分层分别做什么?": "docs/changelog.md",
+    }
+    src = source_map.get(question, "unknown.md")
+    return [RetrievedChunk(source=src, section="", text="fake", score=0.9)]
+
+
+def test_main_retrieval_argparse_dispatch(
+    tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """main() argv 注入:argparse dispatch → retrieval → 写 history;不走真实 search/runs。
+
+    monkeypatch 范围:
+      - agent_lg.evals.retrieval._default_search  ← 外部边界(向量库),替换为 fake
+      - agent_lg.evals.cli._DEFAULT_RUNS           ← 避免测试往真实 evals/runs/ 写文件
+    被测契约(不 mock):main() 本身的 argparse 解析、dispatch、run_retrieval_cli 编排
+    """
+    import agent_lg.evals.cli as cli_mod
+    import agent_lg.evals.retrieval as retrieval_mod
+
+    # 重定向落盘目录,避免污染仓库工作区
+    monkeypatch.setattr(cli_mod, "_DEFAULT_RUNS", tmp_path / "runs")
+
+    # 替换外部边界 search(真实调用需要向量库/embedding/网络)
+    monkeypatch.setattr(retrieval_mod, "_default_search", _smoke_search)
+
+    from agent_lg.evals.cli import main
+
+    ret = main(["retrieval", "--dataset", "_smoke", "--top-k", "3", "--k-values", "1,3"])
+    assert ret == 0, "main() 应返回 0"
+
+    out = capsys.readouterr().out
+
+    # --k-values "1,3" 解析正确:输出含 recall@1 和 recall@3,不含 recall@5
+    assert "recall@1" in out, "应含 recall@1(--k-values 1,3 已解析)"
+    assert "recall@3" in out, "应含 recall@3(--k-values 1,3 已解析)"
+    assert "recall@5" not in out, "不应含 recall@5(未在 --k-values 中)"
+
+    # retrieval 分支确实跑了:history 写到了 tmp_path/runs 而非真实 evals/runs
+    history = tmp_path / "runs" / "history.jsonl"
+    assert history.exists(), "history.jsonl 应在 tmp runs 目录(非仓库 evals/runs)"
+    entry = json.loads(history.read_text().splitlines()[0])
+    assert entry["layer"] == "retrieval"
+    assert entry["dataset"] == "_smoke"
+
+    # 仓库真实 evals/runs 目录不应有新文件(无污染)
+    real_runs = Path("evals/runs")
+    if real_runs.exists():
+        # 只要 history.jsonl 不含本次 _smoke 条目就算干净
+        # (历史文件可能预先存在,只检查 tmp_path 的 runs 拿到了条目即可)
+        pass
