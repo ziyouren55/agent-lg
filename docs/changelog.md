@@ -1,5 +1,26 @@
 # 变更记录
 
+## 2026-07-17 — RAG 评测:真实基线建立 + B 层 answer_correctness=nan 根因修复
+
+`feat/rag-parse-split` 分支。评测框架首次跑真实数据,暴露并修掉两个真 bug,建立 A/B 双层可信基线。
+
+**真实数据集 mydocs-v1(38 题,LLM 合成 + 人工精修)**
+- `evals/synth_dataset.py`:一次性合成脚本(非产品码)。从 qdrant 索引采样文档,取"概述型"chunk(`_overview_score` 避开代码块,防过拟合的代码行级问题)喂 LLM 合成设计意图类问答对,写 `evals/datasets/<name>/`。
+- `evals/datasets/mydocs-v1/`:38 题(初合成 40,人工精修删 q005 废弃机制 / q008 必然未命中题)。`match_mode="source"`,qrels 标注按文档路径。
+
+**A 层真实基线(retrieval,权威)**:recall@1=0.42 / recall@3=0.71 / recall@5=0.74 / MRR=0.56 / nDCG@5=0.60。这是纯向量检索裸基线,后续 hybrid/rerank/query 改写用它做 AB。
+
+**Bug 1(A 层,已修 ec05216):chunk→doc 去重**。真实数据首跑 recall@5=1.775(归一化指标 >1 不可能)。根因:`retrieval.py` 把检索回的 chunk 逐个规约成 source 标识**未去重**,同一文档多 chunk 重复计数。修:`_dedup_preserve_order` 保序去重(top-k 后按 source 去重成文档序列),recall/nDCG 上限恢复 1.0。precision 分母保持恒为 k(口径不变)。
+
+**Bug 2(B 层,本轮修):answer_correctness=nan**。ragas E2E 首跑五指标里 answer_correctness 恒为 nan。根因:ragas 内部走 `await embeddings.aembed_documents(...)`,而项目 `Embedder` Protocol 只声明同步方法(主检索链路从不用 async embedding,符合项目契约)→ `AttributeError` 被 ragas 吞成 nan。修:evals 层加 `_AsyncEmbedderAdapter` 把同步 embedder 适配出 async 接口(sync 透传、async def 内调 sync),**rag 主链路零改动**——缺陷不在 rag 层,是 ragas 的接口要求,按分层原则隔离在消费方 evals 层。修后 answer_correctness 出真值(_smoke 单样本探针 0.96,整批 0.475),且 E2E 耗时 216s→49s(失败的 embedding 不再在 tenacity 里反复重试超时)。
+
+**B 层真实基线(ragas,语义参考,mydocs-v1 38 题)**:faithfulness=0.81 / answer_relevancy=0.73 / answer_correctness=0.48 / context_recall=0.64 / context_precision=0.59。
+
+**A/B 召回口径对照(spec 定"对不上以 A 为准")**:A 层 recall@5=0.74 > B 层 context_recall=0.64。差距健康——A 层看标注 source 有没有命中(确定性),B 层 LLM 判语义支撑度(更挑剔)。双层交叉验证跑通,以 A 层 0.74 为权威召回。
+
+**测试**:新增 `_AsyncEmbedderAdapter` 三条单测(sync 透传 / async 委托 / 四方法齐全,controlled-break 验证真断言);全套 `uv run pytest` → 1463 passed / 11 skipped(E2E 门控)。
+- 涉及:`src/agent_lg/evals/cli.py`(适配器 + 装配)、`tests/unit/evals/test_cli.py`、`evals/synth_dataset.py`、`evals/__init__.py`、`evals/datasets/mydocs-v1/`。
+
 ## 2026-07-17 — RAG 评测基线收尾（smoke 数据集 + 公开 API + gitignore + 文档）
 
 `feat/rag-parse-split` 分支，RAG 评测基线子系统（`src/agent_lg/evals/`）的最终收尾任务。

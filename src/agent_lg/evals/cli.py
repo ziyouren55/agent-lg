@@ -94,6 +94,34 @@ def _default_answer_fn(chat_model: object) -> Callable[[str, list[str]], str]:
     return _answer
 
 
+class _AsyncEmbedderAdapter:
+    """把项目的同步 Embedder 适配出 ragas 需要的 async 接口(aembed_*)。
+
+    根因:ragas 内部走 `await embeddings.aembed_documents(...)`,而项目的
+    `Embedder` Protocol 只声明同步方法(主检索链路从不用 async embedding,是符合
+    项目契约的)。缺陷不在 rag 层,而在"喂给 ragas 的对象不满足 ragas 的接口预期"——
+    按分层原则,适配隔离在消费 ragas 的 evals 层,rag 主链路零改动。
+
+    同步方法直接透传;async 方法在 async def 里调同步实现(embedding 是网络 IO,
+    同步调用不阻塞事件循环之外的评测流程,评测是离线批处理不追求并发吞吐)。
+    """
+
+    def __init__(self, embedder: object) -> None:
+        self._e = embedder
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._e.embed_query(text)  # type: ignore[union-attr]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return self._e.embed_documents(texts)  # type: ignore[union-attr]
+
+    async def aembed_query(self, text: str) -> list[float]:
+        return self._e.embed_query(text)  # type: ignore[union-attr]
+
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        return self._e.embed_documents(texts)  # type: ignore[union-attr]
+
+
 def _default_evaluate_fn(
     chat_model: object, embedder: object
 ) -> Callable[[list[dict]], dict[str, float]]:
@@ -102,6 +130,9 @@ def _default_evaluate_fn(
     shim 注入在此函数体内、import ragas 之前——隔离 ragas 0.2.15 硬 import 已被
     langchain-community 0.4.2 删除的 vertexai 模块。项目不用 vertex，占位类永不实际调用。
     单测走注入的 fake evaluate_fn,不经此函数,因此 shim 不影响单测。
+
+    embedder 用 _AsyncEmbedderAdapter 包一层:ragas 走 async embedding 接口,项目
+    Embedder 只有同步方法,不包会让 answer_correctness 的语义相似度那半炸成 nan。
     """
     def _evaluate(samples: list[dict]) -> dict[str, float]:
         # --- shim: ragas 0.2.15 硬 import 已被 langchain-community 0.4.2 删除的
@@ -131,7 +162,7 @@ def _default_evaluate_fn(
 
         ds = HFDataset.from_list(samples)
         wrapped_llm = LangchainLLMWrapper(chat_model)  # type: ignore[arg-type]
-        wrapped_emb = LangchainEmbeddingsWrapper(embedder)  # type: ignore[arg-type]
+        wrapped_emb = LangchainEmbeddingsWrapper(_AsyncEmbedderAdapter(embedder))  # type: ignore[arg-type]
         result = evaluate(
             ds,
             metrics=[faithfulness, answer_relevancy, answer_correctness,
