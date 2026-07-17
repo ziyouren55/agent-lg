@@ -51,6 +51,26 @@ class TestServiceFactory:
         assert r._top_k == 7
         assert isinstance(r._embedder, OpenAIEmbedder)
         assert isinstance(r._store, ChromaStore)
+        # rerank 默认关 → 无 reranker、无扩召回(窄召回,行为不变)
+        assert r._reranker is None
+        assert r._rerank_fetch_k is None
+
+    def test_build_retriever_wires_rerank_fetch_k_when_enabled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # rerank 开时,build_retriever 把 rerank_top_n 接成 Retriever 的召回宽度
+        monkeypatch.setattr(
+            "agent_lg.rag.service.create_chat_model", lambda: object()
+        )
+        settings = RagSettings(
+            embedding_base_url="https://x.com/v1",
+            embedding_api_key="sk-x",
+            rerank_enabled=True,
+            rerank_top_n=25,
+        )
+        r = build_retriever(settings)
+        assert r._reranker is not None
+        assert r._rerank_fetch_k == 25  # 宽召回宽度接线正确
 
     def test_build_store_returns_qdrant_store_when_backend_qdrant(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -67,6 +87,34 @@ class TestServiceFactory:
         store = build_store(RagSettings())
         assert isinstance(store, QdrantStore)
         assert isinstance(store, VectorStore)
+
+
+class TestBuildReranker:
+    def test_build_reranker_disabled_returns_none(self) -> None:
+        from agent_lg.rag.service import build_reranker
+
+        settings = RagSettings(
+            embedding_base_url="https://x.com/v1",
+            embedding_api_key="sk-x",
+            rerank_enabled=False,
+        )
+        assert build_reranker(settings) is None
+
+    def test_build_reranker_llm_backend(self, monkeypatch) -> None:
+        from agent_lg.rag.rerank.llm import LLMReranker
+        from agent_lg.rag.service import build_reranker
+
+        # patch create_chat_model 避免真起 LLM client
+        monkeypatch.setattr(
+            "agent_lg.rag.service.create_chat_model", lambda: object()
+        )
+        settings = RagSettings(
+            embedding_base_url="https://x.com/v1",
+            embedding_api_key="sk-x",
+            rerank_enabled=True,
+        )
+        r = build_reranker(settings)
+        assert isinstance(r, LLMReranker)
 
 
 class TestBuildParserAndSplitter:

@@ -12,6 +12,7 @@ E2E 通路经过 _default_evaluate_fn(含 shim),验证 shim + ragas 真调用端
 """
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 
@@ -46,7 +47,7 @@ def test_ragas_e2e_produces_metrics(tmp_path: Path) -> None:
 
     chat = create_chat_model()
     embedder = build_embedder(RagSettings())
-    res = run_ragas_cli(
+    res = asyncio.run(run_ragas_cli(
         "_smoke",
         top_k=5,
         runs_dir=tmp_path,
@@ -56,7 +57,7 @@ def test_ragas_e2e_produces_metrics(tmp_path: Path) -> None:
         search_fn=search,
         answer_fn=_default_answer_fn(chat),
         evaluate_fn=_default_evaluate_fn(chat, embedder),
-    )
+    ))
     assert set(res.macro).issubset({
         "faithfulness", "answer_relevancy", "answer_correctness",
         "context_recall", "context_precision",

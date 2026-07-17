@@ -7,15 +7,16 @@
 
 from __future__ import annotations
 
-from typing import Callable
+import asyncio
+from typing import Awaitable, Callable
 
 from pydantic import BaseModel
 
-from agent_lg.evals.models import Dataset
+from agent_lg.evals.models import Dataset, Query
 from agent_lg.rag.models import RetrievedChunk
 
 SearchFn = Callable[..., list[RetrievedChunk]]
-AnswerFn = Callable[[str, list[str]], str]
+AnswerFn = Callable[[str, list[str]], Awaitable[str]]
 EvaluateFn = Callable[[list[dict]], dict[str, float]]
 
 _RAGAS_METRICS = [
@@ -31,25 +32,32 @@ class RagasResult(BaseModel):
     per_query: list[dict]
 
 
-def build_samples(
+async def _build_one(
+    q: Query, *, top_k: int, search_fn: SearchFn, answer_fn: AnswerFn
+) -> dict:
+    """单 query:sync search(本地快) + await answer(LLM)。协程内 sync 调 search 是标准做法。"""
+    chunks = search_fn(q.question, top_k=top_k)
+    contexts = [c.text for c in chunks]
+    answer = await answer_fn(q.question, contexts)
+    return {
+        "question": q.question,
+        "contexts": contexts,
+        "answer": answer,
+        "ground_truth": q.reference_answer,
+    }
+
+
+async def build_samples(
     dataset: Dataset, *, top_k: int, search_fn: SearchFn, answer_fn: AnswerFn
 ) -> list[dict]:
-    """每 query:search 取 contexts、生成答案,组 ragas 样本。纯组装,可测。"""
-    samples: list[dict] = []
-    for q in dataset.queries:
-        chunks = search_fn(q.question, top_k=top_k)
-        contexts = [c.text for c in chunks]
-        answer = answer_fn(q.question, contexts)
-        samples.append({
-            "question": q.question,
-            "contexts": contexts,
-            "answer": answer,
-            "ground_truth": q.reference_answer,
-        })
-    return samples
+    """并发组装所有 query 的 ragas 样本。gather 保序:结果顺序 == 输入顺序。"""
+    return list(await asyncio.gather(*[
+        _build_one(q, top_k=top_k, search_fn=search_fn, answer_fn=answer_fn)
+        for q in dataset.queries
+    ]))
 
 
-def run_ragas(
+async def run_ragas(
     dataset: Dataset,
     *,
     top_k: int,
@@ -57,8 +65,8 @@ def run_ragas(
     answer_fn: AnswerFn,
     evaluate_fn: EvaluateFn,
 ) -> RagasResult:
-    """组装样本 → evaluate_fn 打分 → 提取五指标。evaluate_fn 注入(测试 mock judge)。"""
-    samples = build_samples(dataset, top_k=top_k, search_fn=search_fn, answer_fn=answer_fn)
+    """组装样本 → evaluate_fn 打分 → 提取五指标。evaluate_fn 同步(ragas 并发靠 RunConfig)。"""
+    samples = await build_samples(dataset, top_k=top_k, search_fn=search_fn, answer_fn=answer_fn)
     scores = evaluate_fn(samples)
     macro = {m: float(scores[m]) for m in _RAGAS_METRICS if m in scores}
     return RagasResult(dataset=dataset.name, top_k=top_k, macro=macro, per_query=samples)

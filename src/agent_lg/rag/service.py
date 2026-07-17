@@ -11,11 +11,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from agent_lg.llm.factory import create_chat_model
 from agent_lg.rag.embedding import Embedder, OpenAIEmbedder
 from agent_lg.rag.parse.base import Parser
 from agent_lg.rag.parse.markdown import MarkdownParser
 from agent_lg.rag.parse.text import TextParser
 from agent_lg.rag.pipeline import Retriever
+from agent_lg.rag.rerank.base import Reranker
+from agent_lg.rag.rerank.llm import LLMReranker
 from agent_lg.rag.settings import RagSettings
 from agent_lg.rag.split.base import Splitter
 from agent_lg.rag.split.block_aware import BlockAwareSplitter
@@ -49,10 +52,23 @@ def build_store(settings: RagSettings, *, fresh: bool = False) -> VectorStore:
     return ChromaStore(settings, fresh=fresh)
 
 
+def build_reranker(settings: RagSettings) -> Reranker | None:
+    """按 settings 装配 reranker。关(默认)→ None。换实现 = 加 backend 分支。"""
+    if not settings.rerank_enabled:
+        return None
+    # 现在只 llm 一条分支;未来 cross-encoder / api reranker 加分支。
+    return LLMReranker(create_chat_model())
+
+
 def build_retriever(settings: RagSettings) -> Retriever:
     """装配一个可查的 Retriever。三个入口 + (间接)indexer 都走这里。"""
+    reranker = build_reranker(settings)
+    # rerank 开时传召回宽度(宽召回→精排→收窄);关时 None(窄召回,行为不变)。
+    rerank_fetch_k = settings.rerank_top_n if reranker is not None else None
     return Retriever(
         embedder=build_embedder(settings),
         store=build_store(settings, fresh=False),
         top_k=settings.top_k,
+        reranker=reranker,
+        rerank_fetch_k=rerank_fetch_k,
     )

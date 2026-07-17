@@ -88,18 +88,21 @@ def test_cli_second_run_shows_diff(tmp_path: Path, capsys) -> None:
     assert "-1.0000" in out
 
 
-def test_ragas_cli_writes_history_layer_ragas(tmp_path: Path, capsys) -> None:
+async def test_ragas_cli_writes_history_layer_ragas(tmp_path: Path, capsys) -> None:
     from agent_lg.evals.cli import run_ragas_cli
 
     datasets_root = tmp_path / "datasets"
     _seed_ragas_dataset(datasets_root)
     runs_dir = tmp_path / "runs"
 
-    res = run_ragas_cli(
+    async def _async_answer(q: str, ctx: list[str]) -> str:
+        return "GEN"
+
+    res = await run_ragas_cli(
         "ds1", top_k=5, runs_dir=runs_dir, datasets_root=datasets_root,
         now="2026-07-17T10:00:00", commit="abc",
         search_fn=lambda q, **k: [RetrievedChunk(source="a.md", section="", text="C", score=0.9)],
-        answer_fn=lambda q, ctx: "GEN",
+        answer_fn=_async_answer,
         evaluate_fn=lambda samples: {
             "faithfulness": 0.9, "answer_relevancy": 0.8, "answer_correctness": 0.7,
             "context_recall": 0.85, "context_precision": 0.75},

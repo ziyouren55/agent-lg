@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from agent_lg.rag.embedding import Embedder
 from agent_lg.rag.models import RetrievedChunk
+from agent_lg.rag.rerank.base import Reranker
 from agent_lg.rag.store import Hit, MetadataFilter, VectorStore
 
 
@@ -33,11 +34,16 @@ class Retriever:
     """
 
     def __init__(
-        self, embedder: Embedder, store: VectorStore, *, top_k: int
+        self, embedder: Embedder, store: VectorStore, *, top_k: int,
+        reranker: Reranker | None = None, rerank_fetch_k: int | None = None,
     ) -> None:
         self._embedder = embedder
         self._store = store
         self._top_k = top_k
+        self._reranker = reranker
+        # rerank 时的召回宽度:宽召回一个候选池喂 rerank,精排后再收窄到 top_k。
+        # None → 不扩召回(只对 top_k 条重排,退化为窄池,rerank 提升空间有限)。
+        self._rerank_fetch_k = rerank_fetch_k
 
     def retrieve(
         self, query: str, *, top_k: int | None = None, where: MetadataFilter | None = None
@@ -45,6 +51,14 @@ class Retriever:
         k = top_k or self._top_k
         # ── 未来插点: query = self._rewrite(query) ──  # 规划:问题重写
         vector = self._embedder.embed_query(query)
-        hits = self._store.query(vector, k=k, where=where)
-        # ── 未来插点: hits = self._rerank(query, hits) ──  # 规划:答案重排
-        return [_hit_to_chunk(h) for h in hits]
+        # rerank 开时宽召回(fetch_k ≥ k),给 rerank 一个更大的候选池:能把原本排在
+        # 第 k 名之后的相关文档提进前 k,真正提升 recall@k(而非只在 k 条内重排)。
+        fetch_k = k
+        if self._reranker is not None and self._rerank_fetch_k is not None:
+            fetch_k = max(k, self._rerank_fetch_k)
+        hits = self._store.query(vector, k=fetch_k, where=where)
+        chunks = [_hit_to_chunk(h) for h in hits]
+        if self._reranker is not None:
+            chunks = self._reranker.rerank(query, chunks)
+        return chunks[:k]  # 精排后收窄到 top_k(无 rerank 时 chunks 本就 ≤ k,不受影响)
+
