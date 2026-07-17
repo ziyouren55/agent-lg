@@ -47,7 +47,7 @@ def test_multi_query_returns_variants_plus_original() -> None:
     )
     res = r.rewrite("怎么不续费")
     # 变体 + 原 query(保原 query 保证不丢原始意图),去重保序
-    assert "怎么不续费" in res.queries
+    assert res.queries[0] == "怎么不续费"  # 原 query 锁死首位(spec 约束④)
     assert "取消订阅" in res.queries
     assert "关闭自动续费" in res.queries
 
