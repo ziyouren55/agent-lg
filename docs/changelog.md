@@ -1,5 +1,56 @@
 # 变更记录
 
+## 2026-07-17 — RAG 评测:真实基线建立 + B 层 answer_correctness=nan 根因修复
+
+`feat/rag-parse-split` 分支。评测框架首次跑真实数据,暴露并修掉两个真 bug,建立 A/B 双层可信基线。
+
+**真实数据集 mydocs-v1(38 题,LLM 合成 + 人工精修)**
+- `evals/synth_dataset.py`:一次性合成脚本(非产品码)。从 qdrant 索引采样文档,取"概述型"chunk(`_overview_score` 避开代码块,防过拟合的代码行级问题)喂 LLM 合成设计意图类问答对,写 `evals/datasets/<name>/`。
+- `evals/datasets/mydocs-v1/`:38 题(初合成 40,人工精修删 q005 废弃机制 / q008 必然未命中题)。`match_mode="source"`,qrels 标注按文档路径。
+
+**A 层真实基线(retrieval,权威)**:recall@1=0.42 / recall@3=0.71 / recall@5=0.74 / MRR=0.56 / nDCG@5=0.60。这是纯向量检索裸基线,后续 hybrid/rerank/query 改写用它做 AB。
+
+**Bug 1(A 层,已修 ec05216):chunk→doc 去重**。真实数据首跑 recall@5=1.775(归一化指标 >1 不可能)。根因:`retrieval.py` 把检索回的 chunk 逐个规约成 source 标识**未去重**,同一文档多 chunk 重复计数。修:`_dedup_preserve_order` 保序去重(top-k 后按 source 去重成文档序列),recall/nDCG 上限恢复 1.0。precision 分母保持恒为 k(口径不变)。
+
+**Bug 2(B 层,本轮修):answer_correctness=nan**。ragas E2E 首跑五指标里 answer_correctness 恒为 nan。根因:ragas 内部走 `await embeddings.aembed_documents(...)`,而项目 `Embedder` Protocol 只声明同步方法(主检索链路从不用 async embedding,符合项目契约)→ `AttributeError` 被 ragas 吞成 nan。修:evals 层加 `_AsyncEmbedderAdapter` 把同步 embedder 适配出 async 接口(sync 透传、async def 内调 sync),**rag 主链路零改动**——缺陷不在 rag 层,是 ragas 的接口要求,按分层原则隔离在消费方 evals 层。修后 answer_correctness 出真值(_smoke 单样本探针 0.96,整批 0.475),且 E2E 耗时 216s→49s(失败的 embedding 不再在 tenacity 里反复重试超时)。
+
+**B 层真实基线(ragas,语义参考,mydocs-v1 38 题)**:faithfulness=0.81 / answer_relevancy=0.73 / answer_correctness=0.48 / context_recall=0.64 / context_precision=0.59。
+
+**A/B 召回口径对照(spec 定"对不上以 A 为准")**:A 层 recall@5=0.74 > B 层 context_recall=0.64。差距健康——A 层看标注 source 有没有命中(确定性),B 层 LLM 判语义支撑度(更挑剔)。双层交叉验证跑通,以 A 层 0.74 为权威召回。
+
+**测试**:新增 `_AsyncEmbedderAdapter` 三条单测(sync 透传 / async 委托 / 四方法齐全,controlled-break 验证真断言);全套 `uv run pytest` → 1463 passed / 11 skipped(E2E 门控)。
+- 涉及:`src/agent_lg/evals/cli.py`(适配器 + 装配)、`tests/unit/evals/test_cli.py`、`evals/synth_dataset.py`、`evals/__init__.py`、`evals/datasets/mydocs-v1/`。
+
+## 2026-07-17 — RAG 评测基线收尾（smoke 数据集 + 公开 API + gitignore + 文档）
+
+`feat/rag-parse-split` 分支，RAG 评测基线子系统（`src/agent_lg/evals/`）的最终收尾任务。
+
+**A 层（retrieval，确定性护栏）**
+- `models.py`：`Dataset` / `Query` / `Qrel` / `MatchMode` 数据集内存模型（qrels 式，命中判定按 source ± section）。
+- `dataset.py`：`identifier`（source/section → 命中标识，单一权威）+ `load_dataset`（加载 `evals/datasets/<name>/` 三文件）。
+- `metrics.py`：`recall_at_k` / `precision_at_k` / `mrr` / `ndcg_at_k` 四指标纯函数，无状态。
+- `retrieval.py`：`run_retrieval` 编排（`search_fn` 注入，宏平均聚合）+ `RetrievalResult`。
+- `report.py`：`HistoryEntry` + `append_history` / `last_entry` append-only 历史；`write_detail` 详细结果存盘；`render_diff` 涨跌箭头渲染。
+- `cli.py`：`python -m agent_lg.evals retrieval --dataset <name>` 子命令（`--top-k`、`--k-values`、`--runs-dir`）；写 history + detail + 控制台 diff。
+
+**B 层（ragas，语义参考）**
+- `ragas_eval.py`：`build_samples`（`Dataset` + `RetrievedChunk` → ragas `EvaluationDataset`）+ `run_ragas`（`evaluate_fn` 注入，宏均聚合）+ `RagasResult`。
+- `cli.py` ragas 子命令：`python -m agent_lg.evals ragas --dataset <name> --run-e2e`；`E2E=true` 门控，缺 key `xfail(strict=True)` 不静默 skip；`answer_fn` / `evaluate_fn` 可注入。
+
+**本轮收尾（Task 8）**
+- `evals/datasets/_smoke/`：冒烟假数据集（3 条 query/qrel，source 均为仓库真实文件：`docs/project-structure.md`、`CLAUDE.md`、`docs/changelog.md`），验管道能加载 + 匹配，不追求召回真高。
+- `src/agent_lg/evals/__init__.py`：补全 A 层公开 API + `__all__`（17 个名字：四模型、两历史函数、两数据集函数、四指标、三报告函数、一编排类 + 函数）；ragas 相关不在顶层导出（避免 ragas import 兼容问题）。
+- `.gitignore`：追加 `evals/runs/`（run 产物本地化）；`evals/datasets/` 不 ignore（数据集是资产）。
+- `tests/unit/evals/test_package_exports.py`：验 `__all__` 每个名字均可导入。
+
+**ragas shim 坑与解法**：ragas 顶层 import 在部分环境会触发兼容性问题，故 B 层 cli 用 `importlib` 懒加载 + 注入 `evaluate_fn`；`__init__.py` 只导 A 层，不在包顶层触发 ragas。
+
+**测试**：`uv run pytest tests/unit/evals/ -v` → 38 passed（A 层 metrics/dataset/retrieval/report/cli 27 条 + B 层 ragas_eval 2 条 + E2E 基础架构 1 条（xfail） + package exports 1 条）。
+- 涉及：`src/agent_lg/evals/`（全部文件）、`evals/datasets/_smoke/`、`tests/unit/evals/`、`.gitignore`。
+- 设计见 `mydocs/plans/2026-07-17-rag-eval-baseline-plan.md`（本地不追踪）。
+
+---
+
 ## 2026-07-17 — RAG 元数据过滤（路径 / section 前缀）
 
 给 RAG 检索加元数据过滤，`search()` 可限定「只在满足条件的文档里检索」。本轮两维度：路径前缀 + section 前缀。

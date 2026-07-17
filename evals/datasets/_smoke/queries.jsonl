@@ -1,0 +1,3 @@
+{"query_id": "q1", "question": "如何切换 RAG 的向量库后端?", "reference_answer": "设置环境变量 RAG_STORE_BACKEND 为 qdrant 或 chroma。"}
+{"query_id": "q2", "question": "项目的技术栈是什么?", "reference_answer": "Python 3.11+、LangGraph、pydantic v2、uv、pytest、ruff。"}
+{"query_id": "q3", "question": "RAG 解析层和切分层分别做什么?", "reference_answer": "解析层把文件转成结构化 Block,切分层按结构和 token 计量切成 chunk。"}
