@@ -42,6 +42,17 @@ def test_section_distinguishes_dedup() -> None:
     assert len(out) == 2
 
 
+def test_same_source_section_different_text_not_deduped() -> None:
+    """source+section 同但 text 不同(长 section 切成多块)→ 不同 chunk,不去重。
+
+    终审 C1:去重键必须含 text,否则同章节多 chunk 被折叠丢结果。
+    """
+    lst = [_c("a", section="S", text="块1"), _c("a", section="S", text="块2")]
+    out = rrf_fuse([lst])
+    assert len(out) == 2  # text 不同 → 不折叠
+    assert {c.text for c in out} == {"块1", "块2"}
+
+
 def test_empty_lists() -> None:
     assert rrf_fuse([]) == []
     assert rrf_fuse([[]]) == []

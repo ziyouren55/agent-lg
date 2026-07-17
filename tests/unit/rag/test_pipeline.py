@@ -228,3 +228,22 @@ def test_rewriter_none_keeps_single_query_behavior() -> None:
     chunks = r.retrieve("q")
     assert store.queried_with == ([1.0, 2.0, 3.0], 5, None)  # 单次,k=top_k
     assert [c.text for c in chunks] == ["first"]
+
+
+def test_same_source_section_multiple_chunks_not_collapsed() -> None:
+    """同 source+section 的多个 chunk(长 section 切成多块)不被融合去重折叠。
+
+    回归护栏(终审 C1):去重键曾是 (source,section) → chunk 级不唯一 → 单 query
+    返回同章节多 chunk 时被静默折叠成 1 条,破坏 rewriter=None 现状行为。
+    改用 (source,section,text) 后,数量必须保持。
+    """
+    # 同一文档同一 section 的 3 个不同 chunk(section 恒等,text 不同)
+    store = FakeStore([
+        _hit("c1", "a.md", "S", "块1", 0.9),
+        _hit("c2", "a.md", "S", "块2", 0.8),
+        _hit("c3", "a.md", "S", "块3", 0.7),
+    ])
+    r = Retriever(embedder=FakeEmbedder(), store=store, top_k=5, rewriter=None)
+    chunks = r.retrieve("q")
+    assert len(chunks) == 3  # 3 块都保留,不折叠
+    assert [c.text for c in chunks] == ["块1", "块2", "块3"]
