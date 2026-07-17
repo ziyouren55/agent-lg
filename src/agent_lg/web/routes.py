@@ -15,10 +15,7 @@ from pydantic import BaseModel
 
 from agent_lg.cli.attachments import validate_media
 from agent_lg.errors import MediaError
-from agent_lg.media.blob import store_blob
 from agent_lg.transcript import FilePart
-
-from agent_lg.archive.reader import list_sessions, load_session
 from agent_lg.runtime.cancellation import CancellationToken
 from agent_lg.web.channel import EventChannel
 from agent_lg.web.deps import WebState, get_web_state
@@ -57,10 +54,15 @@ async def chat_stream(
             for a in req.attachments
         ]
 
-    producer = asyncio.create_task(drive_turn(
-        web_state=web_state, session_id=session_id, text=req.text, token=token,
-        attachments=attachments,
-    ))
+    producer = asyncio.create_task(
+        drive_turn(
+            web_state=web_state,
+            session_id=session_id,
+            text=req.text,
+            token=token,
+            attachments=attachments,
+        )
+    )
 
     async def _sse() -> AsyncIterator[str]:
         yield ": connected\n\n"  # SSE 注释心跳，稳定中间层连接
@@ -88,13 +90,15 @@ async def upload(
         validate_media(mime, len(data))
     except MediaError as exc:  # 含 MediaUnsupportedError 子类
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    ref = store_blob(web_state.archive_dir, data, mime)
+    ref = web_state.blob_store.store(data, mime)
     return {"ref": ref, "mime": mime, "filename": file.filename or ""}
 
 
 @router.get("/sessions")
-async def sessions(web_state: WebState = Depends(get_web_state)) -> list[dict[str, object]]:
-    entries = list_sessions(web_state.archive_dir)
+async def sessions(
+    web_state: WebState = Depends(get_web_state),
+) -> list[dict[str, object]]:
+    entries = web_state.session_store.list_sessions()
     return [
         {
             "thread_id": e.thread_id,
@@ -111,11 +115,14 @@ async def session_detail(
     thread_id: str,
     web_state: WebState = Depends(get_web_state),
 ) -> dict[str, object]:
-    # 未知 session → load_session 抛 FileNotFoundError → 404
+    # 未知 session → session_store.load(tid) 抛 FileNotFoundError → 404
+    # （此路径依赖 JsonlSessionStore 实现；NullSessionStore 返回空记录而非抛异常）
     try:
-        transcript = load_session(web_state.archive_dir, thread_id)
+        transcript = web_state.session_store.load(thread_id)
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=f"session {thread_id} not found") from exc
+        raise HTTPException(
+            status_code=404, detail=f"session {thread_id} not found"
+        ) from exc
     frames = project_history(transcript.parts, session_id=thread_id)
     return {
         "session_id": thread_id,

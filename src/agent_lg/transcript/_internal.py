@@ -8,12 +8,11 @@ from __future__ import annotations
 
 import base64
 import logging
-from pathlib import Path
 
 from langchain_core.messages import AIMessage, HumanMessage
 
 from agent_lg.errors import MediaError, MediaUnsupportedError
-from agent_lg.media.blob import load_blob
+from agent_lg.media.blob import BlobStore
 
 from .parts import Cancelled, FilePart, Part, StepStart, ToolCall, ToolResult
 
@@ -100,7 +99,7 @@ def _cancelled_to_ai_message(part: Cancelled) -> AIMessage:
     return AIMessage(content=INTERRUPTED_MARKER)
 
 
-def _file_part_to_block(part: FilePart, protocol: str, archive_dir: Path) -> dict:
+def _file_part_to_block(part: FilePart, protocol: str, blob_store: BlobStore) -> dict:
     """FilePart → LangChain 中立多模态 block(不手写各家 wire)。
 
     图片:所有协议放行,产 {type:"image", source_type:"base64", mime_type, data}。
@@ -110,7 +109,7 @@ def _file_part_to_block(part: FilePart, protocol: str, archive_dir: Path) -> dic
 
     设计见 mydocs/specs/2026-07-15-multimodal-input-design.md §2.4。
     """
-    data_b64 = base64.b64encode(load_blob(archive_dir, part.ref)).decode()
+    data_b64 = base64.b64encode(blob_store.load(part.ref)).decode()
     if part.mime.startswith("image/"):
         return {
             "type": "image",
@@ -133,7 +132,7 @@ def _file_part_to_block(part: FilePart, protocol: str, archive_dir: Path) -> dic
 
 
 def _file_part_block_or_placeholder(
-    part: FilePart, protocol: str, archive_dir: Path
+    part: FilePart, protocol: str, blob_store: BlobStore
 ) -> dict:
     """投影单个 FilePart;blob 悬空 / provider 不支持时降级成文本占位 block。
 
@@ -141,7 +140,7 @@ def _file_part_block_or_placeholder(
     一律捕获,产 {type:"text", text:"[附件缺失/不支持: <filename>]"} 并 log warning。
     """
     try:
-        return _file_part_to_block(part, protocol, archive_dir)
+        return _file_part_to_block(part, protocol, blob_store)
     except MediaError as exc:  # MediaUnsupportedError 是 MediaError 子类
         name = part.filename or part.ref
         _logger.warning("FilePart 降级成文本占位 (%s): %s", name, exc)
@@ -158,7 +157,7 @@ def _supports_media_in_tool_result(protocol: str) -> bool:
 
 
 def _tool_result_content_blocks(
-    part: "ToolResult", protocol: str, archive_dir: "Path"
+    part: "ToolResult", protocol: str, blob_store: "BlobStore"
 ) -> list[dict] | str:
     """产 ToolMessage.content。
     anthropic:文字 block + 媒体 block 混合列表(复用 _file_part_block_or_placeholder)。
@@ -167,7 +166,7 @@ def _tool_result_content_blocks(
         return part.content
     blocks: list[dict] = [{"type": "text", "text": part.content}]
     for fp in part.attachments:
-        blocks.append(_file_part_block_or_placeholder(fp, protocol, archive_dir))
+        blocks.append(_file_part_block_or_placeholder(fp, protocol, blob_store))
     return blocks
 
 
@@ -180,13 +179,13 @@ def _extract_unsupported_media(part: "ToolResult", protocol: str) -> list["FileP
 
 
 def _synthetic_media_human_message(
-    parts: list["FilePart"], protocol: str, archive_dir: "Path"
+    parts: list["FilePart"], protocol: str, blob_store: "BlobStore"
 ) -> "HumanMessage":
     """把抽出的媒体拼成一条合成 HumanMessage(照 opencode SYNTHETIC_ATTACHMENT_PROMPT)。
     文字块说明来源 + 各 media block。复用 _file_part_block_or_placeholder。"""
     blocks: list[dict] = [{"type": "text", "text": _SYNTHETIC_TOOL_MEDIA_PROMPT}]
     for fp in parts:
-        blocks.append(_file_part_block_or_placeholder(fp, protocol, archive_dir))
+        blocks.append(_file_part_block_or_placeholder(fp, protocol, blob_store))
     return HumanMessage(content=blocks)
 
 

@@ -26,6 +26,9 @@ def _make_fake_settings() -> SimpleNamespace:
         react_hard_ceiling=500,
         mcp_enabled=False,  # 单元测试禁用 MCP,避免依赖外部进程
         mcp_debug=False,
+        archive_enabled=False,  # 单元测试不需要归档
+        archive_dir="",  # resolve_archive_dir fallback → cwd/.agent-lg/archive
+        subagent_timeout_default_sec=300.0,
     )
 
 
@@ -57,7 +60,7 @@ def _make_fake_run_turn(
     calls: list[dict] = []
     seq = events or []
 
-    async def fake_run_turn(app, user_input, *, thread_id=None, recursion_config=None):
+    async def fake_run_turn(app, user_input, *, thread_id=None, recursion_config=None, session_store=None):
         calls.append({"app": app, "user_input": user_input, "thread_id": thread_id})
         if raise_exc is not None:
             raise raise_exc
@@ -75,10 +78,10 @@ async def test_oneshot_runs_to_completion(monkeypatch: pytest.MonkeyPatch) -> No
         events=[{"event": "on_chat_model_end", "data": {"output": None}}]
     )
 
-    async def _build_app(settings, tools) -> object:
+    async def _build_app(settings, tools, blob_store=None) -> object:
         return sentinel_app
 
-    async def _fake_assemble_tools(settings, mcp_manager=None):
+    async def _fake_assemble_tools(settings, blob_store=None, mcp_manager=None):
         return [], [], None
 
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", _build_app)
@@ -125,16 +128,16 @@ async def test_run_oneshot_starts_manager_before_assemble(
 
     fake_manager = FakeManager()
 
-    async def _fake_assemble(settings, mcp_manager=None):
+    async def _fake_assemble(settings, blob_store=None, mcp_manager=None):
         calls.append("assemble")
         return ([], [], None)
 
     sentinel_app = object()
 
-    async def _fake_build_app(settings, tools):
+    async def _fake_build_app(settings, tools, blob_store=None):
         return sentinel_app
 
-    async def _fake_run_turn(app, prompt, *, recursion_config=None):
+    async def _fake_run_turn(app, prompt, *, recursion_config=None, session_store=None):
         calls.append("run_turn")
         return
         yield  # make it an async generator
@@ -170,10 +173,10 @@ async def test_run_oneshot_starts_manager_before_assemble(
     )
     """决策 #12：app 组装阶段抛 ConfigError 必须冒泡（env 缺 key 等）。"""
 
-    async def _boom(settings, tools) -> NoReturn:
+    async def _boom(settings, tools, blob_store=None) -> NoReturn:
         raise ConfigError("missing LLM_API_KEY")
 
-    async def _fake_assemble_tools(settings, mcp_manager=None):
+    async def _fake_assemble_tools(settings, blob_store=None, mcp_manager=None):
         return [], [], None
 
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", _boom)
@@ -194,10 +197,10 @@ async def test_oneshot_propagates_error_from_run_turn(monkeypatch: pytest.Monkey
     fake_renderer = _FakeRenderer()
     fake_run_turn, _ = _make_fake_run_turn(raise_exc=ConfigError("LLM rejected"))
 
-    async def _build_app(settings, tools) -> object:
+    async def _build_app(settings, tools, blob_store=None) -> object:
         return sentinel_app
 
-    async def _fake_assemble_tools(settings, mcp_manager=None):
+    async def _fake_assemble_tools(settings, blob_store=None, mcp_manager=None):
         return [], [], None
 
     monkeypatch.setattr(oneshot_mod, "_build_oneshot_app", _build_app)

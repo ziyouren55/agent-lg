@@ -15,9 +15,9 @@ import logging
 
 from langchain_core.tools import BaseTool
 
-from agent_lg.archive.paths import resolve_archive_dir
 from agent_lg.config.settings import Settings
 from agent_lg.mcp import McpManager
+from agent_lg.media.blob import BlobStore
 from agent_lg.skills import SkillRegistry, discover_skills
 from agent_lg.tools.media_read import make_read_media_tool
 from agent_lg.tools.mcp_source import McpSource
@@ -30,6 +30,7 @@ _logger = logging.getLogger(__name__)
 
 async def assemble_tools(
     settings: Settings,
+    blob_store: BlobStore,
     mcp_manager: McpManager | None = None,
 ) -> tuple[list[BaseTool], ToolRegistry, SkillRegistry]:
     """构造 registry,挂四类 source,分组 wrap。返回 (wrapped_tools, registry, skill_registry)。
@@ -41,6 +42,8 @@ async def assemble_tools(
     返回 registry 是为了让调用方打 banner 时能取 source count——避免把 banner
     输出耦合进装配函数(各 CLI 的 visibility 偏好不同)。
     返回 skill_registry 供 CLI /skill slash 复用(避免 CLI 层再发现一次)。
+
+    blob_store 由 caller(cli/web 装配层)构造并注入,供 read_media_file 工具写 blob。
     """
     registry = ToolRegistry()
     registry.register(BuiltinSource())
@@ -58,9 +61,9 @@ async def assemble_tools(
     # 走 registry.list_tools 收集全部原生 tool
     raw = await registry.list_tools()
 
-    # read_media_file 需 archive_dir(store_blob),是工厂产物,不能进静态 BUILTIN_TOOLS。
-    # 用 resolve_archive_dir(settings) 与输入方向 store_blob 落同一 blobs/ 目录。
-    media_tool = make_read_media_tool(resolve_archive_dir(settings))
+    # read_media_file 需 blob_store(store bytes),是工厂产物,不能进静态 BUILTIN_TOOLS。
+    # blob_store 由 caller 装配层构造并注入。
+    media_tool = make_read_media_tool(blob_store)
 
     # 分组
     builtin_and_rag = [t for t in raw if not t.name.startswith("mcp__")]

@@ -13,6 +13,7 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
+from agent_lg.archive.store import JsonlSessionStore
 from agent_lg.graphs import build_react_graph
 from agent_lg.runtime.checkpoint import make_repl_serde
 from agent_lg.runtime.turn import run_turn
@@ -105,11 +106,12 @@ async def test_archive_only_writes_new_part_not_replayed_history(tmp_path, monke
 
     captured_writes: list[list] = []
 
-    import agent_lg.runtime.turn as turn_mod
     from agent_lg.archive.writer import ArchiveWriter
 
     orig_append_new = ArchiveWriter.append_new
 
+    # spy 依赖 JsonlSessionStore.writer() 返回 ArchiveWriter 实例；
+    # 若将来 SessionWriter 实现换掉，这里会失灵而暴露。
     def _spy_append_new(self, parts):
         captured_writes.append(list(parts))
         return orig_append_new(self, parts)
@@ -118,9 +120,11 @@ async def test_archive_only_writes_new_part_not_replayed_history(tmp_path, monke
 
     history = [UserText(content="旧问题"), AssistantText(content="旧回答")]
     llm = _FakeLLM(responses=[AIMessage(content="新回答")])
+    archive_dir = tmp_path / "archive"
     async for _ in run_turn(
         _build_app(llm), "新问题",
         thread_id="ckpt-tmp", archive_thread_id="sess1", history_parts=history,
+        session_store=JsonlSessionStore(archive_dir),
     ):
         pass
 
@@ -139,10 +143,11 @@ async def test_archive_thread_id_overrides_filename(tmp_path, monkeypatch) -> No
     monkeypatch.setattr("agent_lg.runtime.turn.get_settings", lambda: _settings(tmp_path))
 
     captured_ids: list[str] = []
-    import agent_lg.runtime.turn as turn_mod
     from agent_lg.archive.writer import ArchiveWriter
     orig_init = ArchiveWriter.__init__
 
+    # spy 依赖 JsonlSessionStore.writer() 返回 ArchiveWriter 实例；
+    # 若将来 SessionWriter 实现换掉，这里会失灵而暴露。
     def _spy_init(self, *, thread_id, archive_dir):
         captured_ids.append(thread_id)
         orig_init(self, thread_id=thread_id, archive_dir=archive_dir)
@@ -150,15 +155,19 @@ async def test_archive_thread_id_overrides_filename(tmp_path, monkeypatch) -> No
     monkeypatch.setattr(ArchiveWriter, "__init__", _spy_init)
 
     llm = _FakeLLM(responses=[AIMessage(content="a"), AIMessage(content="b")])
+    archive_dir = tmp_path / "archive"
+    store = JsonlSessionStore(archive_dir)
     # web: 传 archive_thread_id → 用它
     async for _ in run_turn(
         _build_app(llm), "q", thread_id="ckpt-tmp",
         archive_thread_id="sess1", history_parts=[],
+        session_store=store,
     ):
         pass
     assert captured_ids[-1] == "sess1"
 
     # CLI: 不传 archive_thread_id → 回退 thread_id
-    async for _ in run_turn(_build_app(llm), "q2", thread_id="cli-thread"):
+    async for _ in run_turn(_build_app(llm), "q2", thread_id="cli-thread",
+                            session_store=store):
         pass
     assert captured_ids[-1] == "cli-thread"

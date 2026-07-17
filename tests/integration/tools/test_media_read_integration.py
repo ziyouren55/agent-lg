@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_lg.media.blob import FileBlobStore
 from agent_lg.tools.media_read import make_read_media_tool
 from agent_lg.tools.wrap import wrap_tool
 from agent_lg.transcript.emit import part_from_tool_message
@@ -62,7 +63,7 @@ async def test_wrapped_read_media_through_toolnode_preserves_attachment(tmp_path
     archive = tmp_path / "archive"
     (tmp_path / "shot.png").write_bytes(_red_png())
 
-    tool = make_read_media_tool(archive)
+    tool = make_read_media_tool(FileBlobStore(archive))
     wrapped = wrap_tool(tool, timeout=30.0)
     node = ToolNode([wrapped], handle_tool_errors=True)
 
@@ -101,6 +102,6 @@ async def test_assemble_tools_includes_read_media_file(tmp_path: Path, monkeypat
     # Settings 在 chdir 前构造——避免 tmp_path 里没有 .env 导致 LLM_API_KEY 缺失。
     settings = Settings()
     monkeypatch.chdir(tmp_path)
-    tools, _registry, _skills = await assemble_tools(settings, mcp_manager=None)
+    tools, _registry, _skills = await assemble_tools(settings, FileBlobStore(tmp_path), mcp_manager=None)
     names = [t.name for t in tools]
     assert "read_media_file" in names

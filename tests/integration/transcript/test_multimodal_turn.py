@@ -19,6 +19,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from agent_lg.graphs import build_react_graph
 from agent_lg.media import store_blob
+from agent_lg.media.blob import FileBlobStore
 from agent_lg.runtime.checkpoint import make_repl_serde
 from agent_lg.runtime.turn import run_turn
 from agent_lg.transcript import FilePart
@@ -76,6 +77,7 @@ async def test_multimodal_turn_image_reaches_llm(tmp_path) -> None:
             llm=llm,
             tools=[],
             checkpointer=InMemorySaver(serde=make_repl_serde()),
+            blob_store=FileBlobStore(tmp_path),
         )
 
     # ── 跑 run_turn，收集所有事件 ─────────────────────────────────────────

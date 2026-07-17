@@ -7,10 +7,11 @@
 - [x] **上下文组装内聚(3a):base_state_fields 单一权威**（2026-07-16，feat/context-assembly-cohesion 分支）：新增 `context/assembly.py::base_state_fields()`，`initial_react_state` 与 `apply_to_checkpointer` 改用它，消灭字段清单手抄 drift。反射守护测锁漂移。
 
 後续线路（非阻塞，见 spec §8）：
-- **线 1**：archive Store 化（统一读写接口，消除 loader/reader 分散）
-- **线 2**：投影去污染（`derive_for_llm` 剥离 protocol 细节出核心层）
+- [x] **线 1**：archive Store 化（SessionStore 协议 + Jsonl/Null 实现，25 文件 archive_dir 渗透收敛）—— **2026-07-16 完成**，见 changelog
+- [x] **线 2**：投影去污染（transcript 媒体投影 archive_dir → blob_store，BlobStore 协议 + FileBlobStore 实现）—— **2026-07-16 与线1合并完成**，见 changelog
 - **线 3b（部分完成）**：执行编排（run_turn / runtime 层内聚）—— 补偿去重（`_write_compensation` 骨架）+ `build_turn_inputs` 已完成（2026-07-16）；病灶2（GeneratorExit 双写防护）、病灶3-b（`_ARCHIVE_NODE_NAMES` 落盘时机）见 spec §8 Future，未做。
-- **线 4**：compaction 内部（compact 节点测试与边界收口）
+- **线 4**：compaction 内部（compact 节点测试与边界收口）—— 低优先，见 spec §8
+- **Future**：SQLite session store / blob 后端替换 —— 协议已就位，将来换后端是干净增量，见各 spec §8
 
 ## 上一 phase —— Skill 系统 MVP 完成:元工具 + catalog 渐进披露(已归档 changelog / roadmap)
 

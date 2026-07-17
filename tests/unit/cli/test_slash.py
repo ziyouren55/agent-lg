@@ -262,6 +262,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from agent_lg.archive.index import SessionIndexEntry
 from agent_lg.archive.loader import LoadedSession
+from agent_lg.archive.store import JsonlSessionStore
 
 
 def _make_loaded_session(thread_id: str) -> LoadedSession:
@@ -287,7 +288,7 @@ async def test_cmd_resume_user_declines_confirmation(minimal_repl_kwargs, monkey
     from agent_lg.cli.repl import Repl
     from agent_lg.cli.slash import _COMMANDS
 
-    repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
+    repl = Repl(**minimal_repl_kwargs, session_store=JsonlSessionStore(Path("/tmp")))
     old_tid = repl.thread_id
 
     # patch confirm 返 False → 不切换
@@ -304,7 +305,7 @@ async def test_cmd_resume_picker_returns_none(minimal_repl_kwargs, monkeypatch) 
     from agent_lg.cli.repl import Repl
     from agent_lg.cli.slash import _COMMANDS
 
-    repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
+    repl = Repl(**minimal_repl_kwargs, session_store=JsonlSessionStore(Path("/tmp")))
     old_tid = repl.thread_id
 
     with patch("agent_lg.cli.slash.confirm", new=AsyncMock(return_value=True)), \
@@ -321,7 +322,7 @@ async def test_cmd_resume_switches_thread_and_swaps_locks(minimal_repl_kwargs) -
     from agent_lg.cli.repl import Repl
     from agent_lg.cli.slash import _COMMANDS
 
-    repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
+    repl = Repl(**minimal_repl_kwargs, session_store=JsonlSessionStore(Path("/tmp")))
     # 造一个"旧锁"挂在 repl 上
     old_stack = ExitStack()
     close_called = []
@@ -357,14 +358,34 @@ async def test_cmd_sessions_delegates_to_command(minimal_repl_kwargs) -> None:
     from agent_lg.cli.repl import Repl
     from agent_lg.cli.slash import _COMMANDS
 
-    repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
+    repl = Repl(**minimal_repl_kwargs, session_store=JsonlSessionStore(Path("/tmp")))
 
     with patch("agent_lg.cli.slash.list_sessions_command",
                return_value=0) as mock_cmd:
         result = await _COMMANDS["sessions"](repl, [])
 
     assert result is False
-    mock_cmd.assert_called_once_with(Path("/tmp"), repl.console)
+    mock_cmd.assert_called_once_with(repl.session_store, repl.console)
+
+
+@pytest.mark.asyncio
+async def test_cmd_sessions_disabled_prints_not_enabled(minimal_repl_kwargs) -> None:
+    """archive 禁用(默认 NullSessionStore)时 /sessions 打印 "archive not enabled"，
+    不调 list_sessions_command。直接覆盖 guard 的 disabled 分支。"""
+    from agent_lg.cli.repl import Repl
+    from agent_lg.cli.slash import _COMMANDS
+
+    out = StringIO()
+    kwargs = {**minimal_repl_kwargs, "console": Console(file=out, force_terminal=False, no_color=True)}
+    # 不传 session_store → Repl 默认 NullSessionStore
+    repl = Repl(**kwargs)
+
+    with patch("agent_lg.cli.slash.list_sessions_command") as mock_cmd:
+        result = await _COMMANDS["sessions"](repl, [])
+
+    assert result is False
+    mock_cmd.assert_not_called()
+    assert "archive not enabled" in out.getvalue()
 
 
 @pytest.mark.asyncio
@@ -431,7 +452,7 @@ async def test_cmd_resume_apply_invalid_update_error_returns_false_no_state_chan
     from agent_lg.cli.repl import Repl
     from agent_lg.cli.slash import _COMMANDS
 
-    repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
+    repl = Repl(**minimal_repl_kwargs, session_store=JsonlSessionStore(Path("/tmp")))
     original_tid = repl.thread_id
 
     new_loaded = _make_loaded_session("newthread" + "0" * 23)
@@ -470,7 +491,7 @@ async def test_cmd_resume_resolve_session_lock_error_returns_false_no_state_chan
     from agent_lg.cli.slash import _COMMANDS
     from agent_lg.errors import SessionLockError
 
-    repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
+    repl = Repl(**minimal_repl_kwargs, session_store=JsonlSessionStore(Path("/tmp")))
     original_tid = repl.thread_id
 
     with (
@@ -494,12 +515,12 @@ async def test_cmd_resume_excludes_current_session_from_picker(
     from agent_lg.cli.repl import Repl
     from agent_lg.cli.slash import _COMMANDS
 
-    repl = Repl(**minimal_repl_kwargs, archive_dir=Path("/tmp"))
+    repl = Repl(**minimal_repl_kwargs, session_store=JsonlSessionStore(Path("/tmp")))
     current_tid = repl.thread_id
 
     captured_exclude: list = []
 
-    async def _fake_picker(archive_dir, console, *, exclude_thread_ids=None):
+    async def _fake_picker(session_store, console, *, exclude_thread_ids=None):
         captured_exclude.append(exclude_thread_ids)
         return None  # 用户取消
 

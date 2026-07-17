@@ -14,7 +14,7 @@ from langchain_core.tools import BaseTool, tool
 
 from agent_lg.cli.attachments import validate_media
 from agent_lg.errors import ToolError
-from agent_lg.media.blob import store_blob
+from agent_lg.media.blob import BlobStore
 from agent_lg.transcript.parts import FilePart
 
 
@@ -23,10 +23,10 @@ def _guess_mime(path: Path) -> str:
     return mime or "application/octet-stream"
 
 
-def make_read_media_tool(archive_dir: Path) -> BaseTool:
-    """工厂:装配阶段注入 archive_dir(闭包捕获),返回 read_media_file 工具。
+def make_read_media_tool(blob_store: BlobStore) -> BaseTool:
+    """工厂:装配阶段注入 blob_store(闭包捕获),返回 read_media_file 工具。
 
-    archive_dir 必须与输入方向 store_blob 用的同一个 resolve_archive_dir(settings),
+    blob_store 必须与输入方向 parse_attachments 用的同一实例,
     否则重开会话时 blob 找不到。装配层(assembly)统一保证。
     """
 
@@ -50,7 +50,7 @@ def make_read_media_tool(archive_dir: Path) -> BaseTool:
         mime = _guess_mime(p)
         data = p.read_bytes()
         validate_media(mime, len(data))  # 白名单 + 大小上限(可抛 MediaUnsupportedError/MediaError)
-        ref = store_blob(archive_dir, data, mime)
+        ref = blob_store.store(data, mime)
         part = FilePart(mime=mime, ref=ref, filename=p.name)
         summary = (
             f"已加载媒体文件 {p.name}({mime}, {len(data)} 字节),内容已送入视觉通路。"

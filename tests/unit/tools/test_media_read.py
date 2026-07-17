@@ -4,6 +4,7 @@ import zlib
 import pytest
 
 from agent_lg.errors import MediaError, MediaUnsupportedError, ToolError
+from agent_lg.media.blob import FileBlobStore
 from agent_lg.tools.media_read import make_read_media_tool
 from agent_lg.transcript.parts import FilePart
 
@@ -25,7 +26,7 @@ async def test_read_media_file_returns_summary_and_file_part(tmp_path, monkeypat
     monkeypatch.chdir(tmp_path)
     archive = tmp_path / "archive"
     (tmp_path / "shot.png").write_bytes(_red_png())
-    tool = make_read_media_tool(archive)
+    tool = make_read_media_tool(FileBlobStore(archive))
     # content_and_artifact tool invoked in ToolCall format returns a ToolMessage
     from langchain_core.messages import ToolMessage
     out = await tool.ainvoke(
@@ -48,7 +49,7 @@ async def test_read_media_file_returns_summary_and_file_part(tmp_path, monkeypat
 @pytest.mark.asyncio
 async def test_read_media_file_missing_file_raises(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    tool = make_read_media_tool(tmp_path / "archive")
+    tool = make_read_media_tool(FileBlobStore(tmp_path / "archive"))
     with pytest.raises(ToolError):
         await tool.ainvoke(
             {"name": "read_media_file", "args": {"path": "nope.png"},
@@ -59,7 +60,7 @@ async def test_read_media_file_missing_file_raises(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_read_media_file_escape_cwd_raises(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    tool = make_read_media_tool(tmp_path / "archive")
+    tool = make_read_media_tool(FileBlobStore(tmp_path / "archive"))
     with pytest.raises(ToolError):
         await tool.ainvoke(
             {"name": "read_media_file", "args": {"path": "../outside.png"},
@@ -71,7 +72,7 @@ async def test_read_media_file_escape_cwd_raises(tmp_path, monkeypatch):
 async def test_read_media_file_unsupported_type_raises(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "clip.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
-    tool = make_read_media_tool(tmp_path / "archive")
+    tool = make_read_media_tool(FileBlobStore(tmp_path / "archive"))
     with pytest.raises((MediaUnsupportedError, MediaError, ToolError)):
         await tool.ainvoke(
             {"name": "read_media_file", "args": {"path": "clip.mp4"},

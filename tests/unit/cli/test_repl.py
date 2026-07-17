@@ -155,6 +155,7 @@ def _install_fake_run_turn(
         sink: Any = None,
         recursion_config: Any = None,
         attachments: Any = None,
+        session_store: Any = None,
     ):
         idx = len(calls)
         calls.append(
@@ -588,7 +589,7 @@ async def test_run_repl_starts_manager_before_assemble(
 
     fake_mgr = FakeMgr()
 
-    async def _fake_assemble(settings, mcp_manager=None):
+    async def _fake_assemble(settings, blob_store=None, mcp_manager=None):
         calls.append("assemble")
         return ([], [], None)
 
@@ -615,7 +616,7 @@ async def test_run_repl_starts_manager_before_assemble(
             tool_output_max_chars_for_llm=4_000,
             protected_tools_for_llm=[],
             subagent_timeout_default_sec=300.0,
-            archive_dir=None,  # resume 路由需要;None → 走 cwd/.agent-lg/archive 默认值
+            archive_dir="",  # resume 路由需要;"" → 走 cwd/.agent-lg/archive 默认值
         )
 
     def _fake_build_react_graph(llm, tools, **kw):
@@ -842,7 +843,7 @@ async def test_run_repl_archive_disabled_skips_resume(
         async def stop(self) -> None:
             calls.append("stop")
 
-    async def _fake_assemble(settings, mcp_manager=None):
+    async def _fake_assemble(settings, blob_store=None, mcp_manager=None):
         calls.append("assemble")
         return ([], [], None)
 
@@ -869,7 +870,7 @@ async def test_run_repl_archive_disabled_skips_resume(
             tool_output_max_chars_for_llm=4_000,
             protected_tools_for_llm=[],
             subagent_timeout_default_sec=300.0,
-            archive_dir=None,
+            archive_dir="",
             archive_enabled=False,  # ← Finding 3: archive disabled
         )
 

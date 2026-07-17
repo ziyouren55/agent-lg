@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from fastapi import Request
 from langgraph.graph.state import CompiledStateGraph
 
+from agent_lg.archive.store import SessionStore
 from agent_lg.config.settings import Settings
+from agent_lg.media.blob import BlobStore
 from agent_lg.web.channel import EventChannel
 
 
@@ -17,7 +18,8 @@ class WebState:
     """挂在 FastAPI app.state.web 上的运行期状态。"""
 
     app: CompiledStateGraph
-    archive_dir: Path
+    blob_store: BlobStore
+    session_store: SessionStore
     settings: Settings
     channels: dict[str, EventChannel] = field(default_factory=dict)
     tool_names: list[str] = field(default_factory=list)  # 可观测/测试用；routes 不依赖

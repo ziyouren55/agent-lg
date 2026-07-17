@@ -11,10 +11,11 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, ToolMessage
+
+from agent_lg.media.blob import BlobStore
 
 from ._internal import (
     _SUMMARY_WRAPPER,
@@ -141,11 +142,11 @@ class Transcript:
     def to_messages(
         self,
         protocol: str | None = None,
-        archive_dir: "Path | None" = None,
+        blob_store: "BlobStore | None" = None,
     ) -> list[BaseMessage]:
         """裸投影,不做 compaction 过滤。tools 节点 derived_messages 用这个。
 
-        protocol/archive_dir 同时给出时,FilePart 投成 LangChain 中立多模态 block,
+        protocol/blob_store 同时给出时,FilePart 投成 LangChain 中立多模态 block,
         且连续的 UserText + FilePart 合成一个 HumanMessage(content=blocks 列表)。
         两者为 None(文字路径 / tools 节点)时 FilePart 被跳过,文字投影逐字不变。
 
@@ -157,7 +158,7 @@ class Transcript:
             非 media 模式跳过
           - ToolResult / TurnEnd / StepStart / Cancelled 同原逻辑
         """
-        media_mode = protocol is not None and archive_dir is not None
+        media_mode = protocol is not None and blob_store is not None
         transcript = self.parts
         messages: list[BaseMessage] = []
         i = 0
@@ -170,7 +171,7 @@ class Transcript:
                     blocks: list[dict] = [{"type": "text", "text": part.content}]
                     while i < n and isinstance(transcript[i], FilePart):
                         blocks.append(
-                            _file_part_block_or_placeholder(transcript[i], protocol, archive_dir)
+                            _file_part_block_or_placeholder(transcript[i], protocol, blob_store)
                         )
                         i += 1
                     if len(blocks) > 1:
@@ -182,11 +183,11 @@ class Transcript:
                 continue
             if isinstance(part, FilePart):
                 if media_mode:
-                    blocks = [_file_part_block_or_placeholder(part, protocol, archive_dir)]
+                    blocks = [_file_part_block_or_placeholder(part, protocol, blob_store)]
                     i += 1
                     while i < n and isinstance(transcript[i], FilePart):
                         blocks.append(
-                            _file_part_block_or_placeholder(transcript[i], protocol, archive_dir)
+                            _file_part_block_or_placeholder(transcript[i], protocol, blob_store)
                         )
                         i += 1
                     messages.append(HumanMessage(content=blocks))
@@ -196,7 +197,7 @@ class Transcript:
             if isinstance(part, ToolResult):
                 if media_mode and part.attachments:
                     tool_msg = ToolMessage(
-                        content=_tool_result_content_blocks(part, protocol, archive_dir),
+                        content=_tool_result_content_blocks(part, protocol, blob_store),
                         tool_call_id=part.tool_call_id,
                         name=part.tool_name,
                         status=_map_tool_status(part.status),
@@ -209,7 +210,7 @@ class Transcript:
                     extracted = _extract_unsupported_media(part, protocol)
                     if extracted:
                         messages.append(
-                            _synthetic_media_human_message(extracted, protocol, archive_dir)
+                            _synthetic_media_human_message(extracted, protocol, blob_store)
                         )
                 else:
                     messages.append(ToolMessage(
@@ -251,14 +252,14 @@ class Transcript:
     def derive_for_llm(
         self,
         protocol: str | None = None,
-        archive_dir: "Path | None" = None,
+        blob_store: "BlobStore | None" = None,
     ) -> list[BaseMessage]:
         """LLM 视图:filter_compacted 后投影。
 
-        protocol/archive_dir 透传给 to_messages,让 FilePart 投成多模态 block。
+        protocol/blob_store 透传给 to_messages,让 FilePart 投成多模态 block。
         不做协议合法化。调用方应在结果上显式调 prepare_messages。
         """
-        return self.filter_compacted().to_messages(protocol, archive_dir)
+        return self.filter_compacted().to_messages(protocol, blob_store)
 
     def derive_for_reflect(self) -> list[BaseMessage]:
         """reflect 节点视图。当前实现 = derive_for_llm。"""

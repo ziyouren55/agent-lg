@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from unittest.mock import MagicMock
 
 from langchain_core.tools import StructuredTool
@@ -22,11 +23,18 @@ def _mk_tool(name: str) -> StructuredTool:
     )
 
 
-async def test_assemble_tools_without_mcp_manager_matches_baseline() -> None:
+def _fake_blob_store(tmp_path: Path):
+    from agent_lg.media.blob import FileBlobStore
+    return FileBlobStore(tmp_path / "blobs")
+
+
+async def test_assemble_tools_without_mcp_manager_matches_baseline(tmp_path) -> None:
     """mcp_manager=None → 行为等同 Plan A 的 assemble_tools。"""
     from agent_lg.tools.assembly import assemble_tools
 
-    tools, registry, _skill_registry = await assemble_tools(_fake_settings(), mcp_manager=None)
+    tools, registry, _skill_registry = await assemble_tools(
+        _fake_settings(), _fake_blob_store(tmp_path), mcp_manager=None
+    )
     # 至少内置工具都在
     names = {t.name for t in tools}
     assert "read_file" in names
@@ -35,7 +43,7 @@ async def test_assemble_tools_without_mcp_manager_matches_baseline() -> None:
     assert not any(n.startswith("mcp__") for n in names)
 
 
-async def test_assemble_tools_with_mcp_manager_appends_mcp_tools() -> None:
+async def test_assemble_tools_with_mcp_manager_appends_mcp_tools(tmp_path) -> None:
     """mcp_manager 有 tool → 追加到 tools 列表尾部。"""
     from agent_lg.tools.assembly import assemble_tools
 
@@ -46,13 +54,15 @@ async def test_assemble_tools_with_mcp_manager_appends_mcp_tools() -> None:
     fake_client.config.timeout = None
     fake_manager.servers.return_value = {"fs": fake_client}
 
-    tools, _reg, _skill_reg = await assemble_tools(_fake_settings(), mcp_manager=fake_manager)
+    tools, _reg, _skill_reg = await assemble_tools(
+        _fake_settings(), _fake_blob_store(tmp_path), mcp_manager=fake_manager
+    )
     names = {t.name for t in tools}
     assert "mcp__fs__read_file" in names
     assert "read_file" in names  # 内置也在
 
 
-async def test_assemble_tools_mcp_uses_per_server_timeout() -> None:
+async def test_assemble_tools_mcp_uses_per_server_timeout(tmp_path) -> None:
     """MCP tool 的 wrap timeout 应用 per-server config.timeout;
     内置 tool 走 settings.tool_timeout_default_sec。
 
@@ -89,7 +99,7 @@ async def test_assemble_tools_mcp_uses_per_server_timeout() -> None:
     settings = _fake_settings()
     try:
         tools, _, _skill_reg = await assembly_module.assemble_tools(
-            settings, mcp_manager=fake_manager,
+            settings, _fake_blob_store(tmp_path), mcp_manager=fake_manager,
         )
     finally:
         assembly_module.wrap_tools = original_wrap_tools
@@ -108,7 +118,7 @@ async def test_assemble_tools_mcp_uses_per_server_timeout() -> None:
     assert mcp_calls[0]["timeout"] == 120.0
 
 
-async def test_assemble_tools_mcp_no_per_server_uses_default() -> None:
+async def test_assemble_tools_mcp_no_per_server_uses_default(tmp_path) -> None:
     """server.config.timeout=None → 用 settings.mcp_timeout_default_sec 而非
     settings.tool_timeout_default_sec。这两个默认值可能不同。"""
     from agent_lg.tools import assembly as assembly_module
@@ -138,7 +148,7 @@ async def test_assemble_tools_mcp_no_per_server_uses_default() -> None:
 
     settings = _fake_settings()
     try:
-        await assembly_module.assemble_tools(settings, mcp_manager=fake_manager)
+        await assembly_module.assemble_tools(settings, _fake_blob_store(tmp_path), mcp_manager=fake_manager)
     finally:
         assembly_module.wrap_tools = original_wrap
         if original_wrap_single is not None:

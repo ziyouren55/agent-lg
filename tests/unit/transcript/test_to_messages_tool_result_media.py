@@ -5,7 +5,7 @@ from pathlib import Path
 
 from langchain_core.messages import HumanMessage, ToolMessage
 
-from agent_lg.media.blob import store_blob
+from agent_lg.media.blob import FileBlobStore, store_blob
 from agent_lg.transcript.parts import FilePart, ToolResult
 from agent_lg.transcript.transcript import Transcript
 
@@ -32,7 +32,7 @@ def _transcript_with_tool_media(archive: Path) -> Transcript:
 def test_anthropic_embeds_media_in_tool_message_content(tmp_path):
     archive = tmp_path / "archive"
     t = _transcript_with_tool_media(archive)
-    msgs = t.to_messages(protocol="anthropic", archive_dir=archive)
+    msgs = t.to_messages(protocol="anthropic", blob_store=FileBlobStore(archive))
     tool_msgs = [m for m in msgs if isinstance(m, ToolMessage)]
     assert len(tool_msgs) == 1
     content = tool_msgs[0].content
@@ -50,7 +50,7 @@ def test_anthropic_embeds_media_in_tool_message_content(tmp_path):
 def test_openai_extracts_media_to_trailing_human_message(tmp_path):
     archive = tmp_path / "archive"
     t = _transcript_with_tool_media(archive)
-    msgs = t.to_messages(protocol="openai", archive_dir=archive)
+    msgs = t.to_messages(protocol="openai", blob_store=FileBlobStore(archive))
     tool_msgs = [m for m in msgs if isinstance(m, ToolMessage)]
     human_msgs = [m for m in msgs if isinstance(m, HumanMessage)]
     assert len(tool_msgs) == 1
@@ -67,7 +67,7 @@ def test_openai_extracts_media_to_trailing_human_message(tmp_path):
 def test_empty_attachments_is_plain_tool_message(tmp_path):
     archive = tmp_path / "archive"
     tr = ToolResult(tool_call_id="c1", tool_name="read_file", content="plain text")
-    msgs = Transcript(parts=[tr]).to_messages(protocol="anthropic", archive_dir=archive)
+    msgs = Transcript(parts=[tr]).to_messages(protocol="anthropic", blob_store=FileBlobStore(archive))
     tool_msgs = [m for m in msgs if isinstance(m, ToolMessage)]
     assert len(tool_msgs) == 1
     assert tool_msgs[0].content == "plain text"  # byte-for-byte plain string
@@ -79,7 +79,7 @@ def test_protocol_none_ignores_attachments_plain_string(tmp_path):
     fp = _store_png(archive)
     tr = ToolResult(tool_call_id="c1", tool_name="read_media_file",
                     content="已加载媒体文件 x.png", attachments=[fp])
-    msgs = Transcript(parts=[tr]).to_messages(protocol=None, archive_dir=archive)
+    msgs = Transcript(parts=[tr]).to_messages(protocol=None, blob_store=FileBlobStore(archive))
     tool_msgs = [m for m in msgs if isinstance(m, ToolMessage)]
     assert len(tool_msgs) == 1
     assert tool_msgs[0].content == "已加载媒体文件 x.png"  # 纯字符串,非 block list
@@ -93,7 +93,7 @@ def test_openai_pdf_in_tool_result_degrades_to_placeholder(tmp_path):
     fp = FilePart(mime="application/pdf", ref=ref, filename="doc.pdf")
     tr = ToolResult(tool_call_id="c1", tool_name="read_media_file",
                     content="已加载 doc.pdf", attachments=[fp])
-    msgs = Transcript(parts=[tr]).to_messages(protocol="openai", archive_dir=archive)
+    msgs = Transcript(parts=[tr]).to_messages(protocol="openai", blob_store=FileBlobStore(archive))
     # PDF on openai → _file_part_block_or_placeholder degrades to a text block, no crash
     human_msgs = [m for m in msgs if isinstance(m, HumanMessage)]
     assert len(human_msgs) == 1

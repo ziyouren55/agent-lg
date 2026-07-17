@@ -8,12 +8,22 @@ from agent_lg.archive.lock import acquire_thread_lock
 from agent_lg.archive.paths import index_file, resolve_archive_dir, session_file
 from agent_lg.archive.reader import list_sessions, load_session
 from agent_lg.archive.sanitize import sanitize_transcript
+from agent_lg.archive.store import (
+    JsonlSessionStore,
+    NullSessionStore,
+    SessionStore,
+    SessionWriter,
+)
 from agent_lg.archive.writer import ArchiveWriter, NullWriter
 
 __all__ = [
     "ArchiveWriter",
+    "JsonlSessionStore",
     "LoadedSession",
+    "NullSessionStore",
     "NullWriter",
+    "SessionStore",
+    "SessionWriter",
     "acquire_thread_lock",
     "index_file",
     "list_sessions",
