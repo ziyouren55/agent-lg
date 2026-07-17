@@ -119,27 +119,26 @@ class TestOpenAIEmbedder:
         assert len(result) == len(texts)
 
     def test_preserves_input_order(self, rag_settings: RagSettings) -> None:
-        """分批后保留输入顺序。"""
+        """分批后保留输入顺序（跨 batch 也不乱序）。"""
         emb = OpenAIEmbedder(rag_settings)
         fake = _RecordingFakeImpl()
         emb._impl = fake
 
-        # 构造多个文本，强制分批
-        large_text = "word " * 52000  # ~260k tokens
-        texts = [f"prefix_{i}_{large_text}" for i in range(4)]
+        # 构造多个文本，总量超预算 → 强制分多批（大小不一，制造多种切分）
+        big = "word " * 40000  # 每条 ~40k token
+        texts = [f"doc_{i}_{big}" for i in range(8)]  # 8*40k=320k > 250k → 至少 2 批
 
         result = emb.embed_documents(texts)
 
-        # 结果向量数应与输入一致
+        # 结果向量数与输入一致
         assert len(result) == len(texts)
-
-        # 由于 fake impl 返回 [[float(i)]] 按 batch 内索引，
-        # 我们需要验证总体顺序。最简单的方法：
-        # 扁平化所有 batch 的返回向量，应该能还原出 0,1,2,... 的序列
-        all_vectors_flat = [v[0] for v in result]
-        assert all_vectors_flat == [0.0, 1.0, 2.0, 3.0], (
-            f"Order not preserved: {all_vectors_flat}"
-        )
+        # 确实分了批（≥2 次 API 调用）
+        assert len(fake.calls) >= 2, f"应分批，实得 {len(fake.calls)} 批"
+        # 跨 batch 顺序保真的硬证明：把所有 batch 收到的文本按调用顺序拼平，
+        # 必须逐字节等于原始 texts（每个文本都发出、且顺序不变）。
+        # 这不依赖 fake 返回向量的编码，直接验真实顺序契约。
+        sent_in_order = [t for batch in fake.calls for t in batch]
+        assert sent_in_order == texts, "分批未保留输入顺序（跨 batch 乱序会污染 chunk↔vector 对应）"
 
     def test_oversize_single_text_own_batch(
         self, rag_settings: RagSettings
