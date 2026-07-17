@@ -74,6 +74,7 @@ def build_retriever(settings: RagSettings) -> Retriever:
         top_k=settings.top_k,
         reranker=reranker,
         rerank_fetch_k=rerank_fetch_k,
+        rewriter=build_query_rewriter(settings),
     )
 
 

@@ -165,3 +165,66 @@ def test_missing_metadata_keys_default_to_empty() -> None:
     assert chunk.source == "a.md"
     assert chunk.section == ""
     assert chunk.text == "t"
+
+
+# ── 多腿召回 + 融合 + 回归护栏 ────────────────────────────────────────────────
+
+
+class FakeRewriter:
+    """出 2 个 query(含原 query),验多腿召回。"""
+    def __init__(self, queries: list[str]) -> None:
+        self._queries = queries
+
+    def rewrite(self, query: str):  # noqa: ANN201
+        from agent_lg.rag.rewrite.base import RewriteResult
+        return RewriteResult(queries=self._queries)
+
+
+class MultiQueryStore:
+    """按 query 向量返回不同结果——但 FakeEmbedder 对所有 query 返回同向量,
+    所以这里按调用次数返回不同组,模拟多腿召回不同结果。"""
+    def __init__(self, groups: list[list[Hit]]) -> None:
+        self._groups = groups
+        self.calls = 0
+
+    def add(self, *a: object, **k: object) -> None:
+        raise AssertionError
+
+    def query(
+        self, vector: list[float], k: int, *, where: MetadataFilter | None = None
+    ) -> list[Hit]:
+        g = self._groups[min(self.calls, len(self._groups) - 1)]
+        self.calls += 1
+        return g
+
+    def delete(self, *a: object, **k: object) -> None:
+        raise AssertionError
+
+    def existing_ids(self) -> set[str]:
+        return set()
+
+
+def test_multi_query_fetches_each_and_fuses() -> None:
+    """rewriter 出 2 query → store 被查 2 次 → RRF 融合去重。"""
+    g1 = [_hit("a", "a.md", "S", "ta", 0.9), _hit("b", "b.md", "S", "tb", 0.8)]
+    g2 = [_hit("a", "a.md", "S", "ta", 0.7), _hit("c", "c.md", "S", "tc", 0.6)]
+    store = MultiQueryStore([g1, g2])
+    r = Retriever(
+        embedder=FakeEmbedder(), store=store, top_k=5,
+        rewriter=FakeRewriter(["q1", "q2"]),
+    )
+    chunks = r.retrieve("orig")
+    assert store.calls == 2  # 2 腿召回
+    sources = [c.source for c in chunks]
+    assert sources.count("a.md") == 1  # 融合去重
+    assert set(sources) == {"a.md", "b.md", "c.md"}
+    assert sources[0] == "a.md"  # a 两组都命中 → RRF 分最高
+
+
+def test_rewriter_none_keeps_single_query_behavior() -> None:
+    """rewriter=None → 单腿召回,行为与现状一致(回归护栏)。"""
+    store = FakeStore([_hit("a", "a.md", "S", "first", 0.9)])
+    r = Retriever(embedder=FakeEmbedder(), store=store, top_k=5, rewriter=None)
+    chunks = r.retrieve("q")
+    assert store.queried_with == ([1.0, 2.0, 3.0], 5, None)  # 单次,k=top_k
+    assert [c.text for c in chunks] == ["first"]

@@ -1,19 +1,23 @@
 """检索管线。
 
-一条真实运行的检索链路,当下只有一个阶段(向量检索)。是规划里"问题重写/
-答案重排"的家,但现在只装向量检索这一简单策略。加阶段 = 在标注位置插一步,
-不改 retrieve 签名、不改调用方。
+统一链路:重写 → N 腿召回 → RRF 融合 → rerank → 收窄 top_k。
+rewriter=None 时退化为单腿召回、RRF 单组透传,行为与旧版完全一致。
 
-同步方法(Chroma similarity_search 同步;wrap_tool 已处理同步工具 cancel)。
-未来重写/重排若需 LLM(async)再议 async 化。
+同步方法(检索链保持 sync;rewriter/reranker 均用同步 LLM 调用)。
 """
 
 from __future__ import annotations
 
+import logging
+
 from agent_lg.rag.embedding import Embedder
 from agent_lg.rag.models import RetrievedChunk
 from agent_lg.rag.rerank.base import Reranker
+from agent_lg.rag.rewrite.base import QueryRewriter
+from agent_lg.rag.rewrite.fuse import rrf_fuse
 from agent_lg.rag.store import Hit, MetadataFilter, VectorStore
+
+logger = logging.getLogger(__name__)
 
 
 def _hit_to_chunk(hit: Hit) -> RetrievedChunk:
@@ -28,14 +32,15 @@ def _hit_to_chunk(hit: Hit) -> RetrievedChunk:
 
 
 class Retriever:
-    """检索链路编排器。当下单阶段:向量检索。
+    """检索链路编排器。统一链路:重写→N腿召回→RRF融合→rerank→收窄。
 
-    未来加阶段(重写/重排)在标注位置插,调用方永远只看到 retrieve()。
+    rewriter=None → 单腿召回、RRF 单组透传,行为与旧版完全一致。
     """
 
     def __init__(
         self, embedder: Embedder, store: VectorStore, *, top_k: int,
         reranker: Reranker | None = None, rerank_fetch_k: int | None = None,
+        rewriter: QueryRewriter | None = None,
     ) -> None:
         self._embedder = embedder
         self._store = store
@@ -44,21 +49,42 @@ class Retriever:
         # rerank 时的召回宽度:宽召回一个候选池喂 rerank,精排后再收窄到 top_k。
         # None → 不扩召回(只对 top_k 条重排,退化为窄池,rerank 提升空间有限)。
         self._rerank_fetch_k = rerank_fetch_k
+        self._rewriter = rewriter
 
     def retrieve(
         self, query: str, *, top_k: int | None = None, where: MetadataFilter | None = None
     ) -> list[RetrievedChunk]:
         k = top_k or self._top_k
-        # ── 未来插点: query = self._rewrite(query) ──  # 规划:问题重写
-        vector = self._embedder.embed_query(query)
-        # rerank 开时宽召回(fetch_k ≥ k),给 rerank 一个更大的候选池:能把原本排在
-        # 第 k 名之后的相关文档提进前 k,真正提升 recall@k(而非只在 k 条内重排)。
         fetch_k = k
         if self._reranker is not None and self._rerank_fetch_k is not None:
             fetch_k = max(k, self._rerank_fetch_k)
-        hits = self._store.query(vector, k=fetch_k, where=where)
-        chunks = [_hit_to_chunk(h) for h in hits]
+
+        # 1. 重写:无 rewriter → 单 query 退化(行为不变)
+        if self._rewriter is not None:
+            result = self._rewriter.rewrite(query)
+            queries = result.queries or [query]
+            eff_where = result.filter or where
+        else:
+            queries = [query]
+            eff_where = where
+
+        # 2. 每个 query 各召回 fetch_k 条(某腿失败跳过,不整体崩)
+        groups: list[list[RetrievedChunk]] = []
+        for q in queries:
+            try:
+                vector = self._embedder.embed_query(q)
+                hits = self._store.query(vector, k=fetch_k, where=eff_where)
+                groups.append([_hit_to_chunk(h) for h in hits])
+            except Exception:  # noqa: BLE001 — 单腿失败降级,剩余腿继续
+                logger.warning("multi-query 某腿检索失败,跳过", exc_info=True)
+
+        # 3. RRF 融合去重(单组透传),截到 fetch_k
+        chunks = rrf_fuse(groups)[:fetch_k] if groups else []
+
+        # 4. rerank(用原 query——判的是与用户真实意图的相关性)
         if self._reranker is not None:
             chunks = self._reranker.rerank(query, chunks)
-        return chunks[:k]  # 精排后收窄到 top_k(无 rerank 时 chunks 本就 ≤ k,不受影响)
+
+        # 5. 收窄
+        return chunks[:k]
 
