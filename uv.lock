@@ -36,7 +36,6 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
     { name = "qdrant-client" },
-    { name = "ragas" },
     { name = "rich" },
     { name = "tavily-python" },
     { name = "tiktoken" },
@@ -47,6 +46,7 @@ dependencies = [
 dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
+    { name = "ragas" },
     { name = "ruff" },
 ]
 
@@ -66,7 +66,6 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.14.1" },
     { name = "python-dotenv", specifier = ">=1.2.2" },
     { name = "qdrant-client", specifier = ">=1.18.0" },
-    { name = "ragas", specifier = ">=0.2,<0.3" },
     { name = "rich", specifier = ">=15.0.0" },
     { name = "tavily-python", specifier = ">=0.7.24" },
     { name = "tiktoken", specifier = ">=0.7.0" },
@@ -77,6 +76,7 @@ requires-dist = [
 dev = [
     { name = "pytest", specifier = ">=9.0.3" },
     { name = "pytest-asyncio", specifier = ">=1.4.0" },
+    { name = "ragas", specifier = ">=0.2,<0.3" },
     { name = "ruff", specifier = ">=0.15.14" },
 ]
 

@@ -7,6 +7,18 @@ from agent_lg.evals.cli import run_retrieval_cli
 from agent_lg.rag.models import RetrievedChunk
 
 
+def _seed_ragas_dataset(root: Path) -> None:
+    d = root / "ds1"
+    d.mkdir(parents=True)
+    (d / "manifest.json").write_text(json.dumps({"name": "ds1", "match_mode": "source"}))
+    (d / "queries.jsonl").write_text(
+        json.dumps({"query_id": "q1", "question": "Q1", "reference_answer": "REF"}) + "\n"
+    )
+    (d / "qrels.jsonl").write_text(
+        json.dumps({"query_id": "q1", "source": "a.md", "section": "", "grade": 1}) + "\n"
+    )
+
+
 def _seed_dataset(root: Path) -> None:
     d = root / "ds1"
     d.mkdir(parents=True)
@@ -70,3 +82,25 @@ def test_cli_second_run_shows_diff(tmp_path: Path, capsys) -> None:
     out = capsys.readouterr().out
     # 第二次报告应含 diff 箭头(1.0 → 0.0)
     assert "1.0000 → 0.0000" in out or "→ 0.0000" in out
+
+
+def test_ragas_cli_writes_history_layer_ragas(tmp_path: Path, capsys) -> None:
+    from agent_lg.evals.cli import run_ragas_cli
+
+    datasets_root = tmp_path / "datasets"
+    _seed_ragas_dataset(datasets_root)
+    runs_dir = tmp_path / "runs"
+
+    res = run_ragas_cli(
+        "ds1", top_k=5, runs_dir=runs_dir, datasets_root=datasets_root,
+        now="2026-07-17T10:00:00", commit="abc",
+        search_fn=lambda q, **k: [RetrievedChunk(source="a.md", section="", text="C", score=0.9)],
+        answer_fn=lambda q, ctx: "GEN",
+        evaluate_fn=lambda samples: {
+            "faithfulness": 0.9, "answer_relevancy": 0.8, "answer_correctness": 0.7,
+            "context_recall": 0.85, "context_precision": 0.75},
+    )
+    entry = json.loads((runs_dir / "history.jsonl").read_text().splitlines()[0])
+    assert entry["layer"] == "ragas"
+    assert entry["metrics"]["faithfulness"] == 0.9
+    assert res.macro["context_recall"] == 0.85

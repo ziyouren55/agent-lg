@@ -11,8 +11,10 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
 from agent_lg.evals.dataset import load_dataset
+from agent_lg.evals.ragas_eval import RagasResult, run_ragas
 from agent_lg.evals.report import (
     HistoryEntry,
     append_history,
@@ -80,8 +82,119 @@ def run_retrieval_cli(
     return result
 
 
+def _default_answer_fn(chat_model: object) -> Callable[[str, list[str]], str]:
+    """用项目 LLM 按 (question, contexts) 生成答案的真实实现。只在 main() 装配。"""
+    def _answer(question: str, contexts: list[str]) -> str:
+        joined = "\n\n".join(contexts)
+        prompt = (
+            f"基于以下资料回答问题,只用资料内容,不要编造。\n\n资料:\n{joined}\n\n问题:{question}"
+        )
+        resp = chat_model.invoke(prompt)  # type: ignore[union-attr]
+        return str(resp.content)
+    return _answer
+
+
+def _default_evaluate_fn(
+    chat_model: object, embedder: object
+) -> Callable[[list[dict]], dict[str, float]]:
+    """真实 ragas judge:样本→ragas Dataset→evaluate(注入 LLM/embedding)。只在 main() 装配。
+
+    shim 注入在此函数体内、import ragas 之前——隔离 ragas 0.2.15 硬 import 已被
+    langchain-community 0.4.2 删除的 vertexai 模块。项目不用 vertex，占位类永不实际调用。
+    单测走注入的 fake evaluate_fn,不经此函数,因此 shim 不影响单测。
+    """
+    def _evaluate(samples: list[dict]) -> dict[str, float]:
+        # --- shim: ragas 0.2.15 硬 import 已被 langchain-community 0.4.2 删除的
+        # vertexai chat model。项目不用 vertex，注入占位模块让 ragas 顶层 import 通过。
+        # 隔离在此处、import ragas 之前，不污染依赖树、不影响单测(单测走注入的 fake)。
+        import sys
+        import types
+        if "langchain_community.chat_models.vertexai" not in sys.modules:
+            _fake = types.ModuleType("langchain_community.chat_models.vertexai")
+            class ChatVertexAI:  # noqa: N801 — 占位，仅供 ragas 顶层 import 通过，永不实例化
+                pass
+            _fake.ChatVertexAI = ChatVertexAI
+            sys.modules["langchain_community.chat_models.vertexai"] = _fake
+        # --- shim 结束 ---
+
+        from datasets import Dataset as HFDataset
+        from ragas import evaluate
+        from ragas.embeddings import LangchainEmbeddingsWrapper
+        from ragas.llms import LangchainLLMWrapper
+        from ragas.metrics import (
+            answer_correctness,
+            answer_relevancy,
+            context_precision,
+            context_recall,
+            faithfulness,
+        )
+
+        ds = HFDataset.from_list(samples)
+        wrapped_llm = LangchainLLMWrapper(chat_model)  # type: ignore[arg-type]
+        wrapped_emb = LangchainEmbeddingsWrapper(embedder)  # type: ignore[arg-type]
+        result = evaluate(
+            ds,
+            metrics=[faithfulness, answer_relevancy, answer_correctness,
+                     context_recall, context_precision],
+            llm=wrapped_llm,
+            embeddings=wrapped_emb,
+        )
+        df = result.to_pandas()
+        metric_names = [
+            "faithfulness", "answer_relevancy", "answer_correctness",
+            "context_recall", "context_precision",
+        ]
+        return {
+            name: float(df[name].mean())
+            for name in metric_names
+            if name in df.columns
+        }
+    return _evaluate
+
+
+def run_ragas_cli(
+    dataset_name: str,
+    *,
+    top_k: int,
+    runs_dir: Path,
+    now: str,
+    commit: str,
+    datasets_root: Path | None = None,
+    search_fn: object = None,
+    answer_fn: object = None,
+    evaluate_fn: object = None,
+) -> RagasResult:
+    """B 层 ragas 评测编排(可测):加载→run_ragas→写 history+详细→打印 diff。now/commit 注入。"""
+    ds = load_dataset(dataset_name, root=datasets_root)
+    kwargs: dict = {}
+    if search_fn is not None:
+        kwargs["search_fn"] = search_fn
+    if answer_fn is not None:
+        kwargs["answer_fn"] = answer_fn
+    if evaluate_fn is not None:
+        kwargs["evaluate_fn"] = evaluate_fn
+    result = run_ragas(ds, top_k=top_k, **kwargs)
+
+    entry = HistoryEntry(
+        timestamp=now, git_commit=commit, layer="ragas",
+        dataset=dataset_name, top_k=top_k, metrics=result.macro,
+    )
+    prev = last_entry("ragas", dataset_name, history_path=runs_dir / "history.jsonl")
+    append_history(entry, history_path=runs_dir / "history.jsonl")
+    write_detail(
+        result.model_dump(),
+        path=runs_dir / f"{_ts_for_filename(now)}-ragas-{dataset_name}.json",
+    )
+
+    print(f"\n ragas 评测 · dataset={dataset_name} · top_k={top_k} · {commit}\n")
+    print("(注:context_recall/precision 为 LLM 语义参考口径,权威 recall 见 retrieval 层)\n")
+    print(render_diff(result.macro, prev.metrics if prev else None))
+    print()
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
-    """argparse 入口;取真 now/commit 再调 run_retrieval_cli。"""
+    """argparse 入口;取真 now/commit 再调 run_retrieval_cli / run_ragas_cli。"""
     parser = argparse.ArgumentParser(prog="agent_lg.evals", description="RAG 评测基线")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -89,6 +202,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--dataset", required=True)
     r.add_argument("--top-k", type=int, default=5)
     r.add_argument("--k-values", default="1,3,5", help="逗号分隔,如 1,3,5")
+
+    ra = sub.add_parser("ragas", help="B 层 ragas 评测")
+    ra.add_argument("--dataset", required=True)
+    ra.add_argument("--top-k", type=int, default=5)
 
     args = parser.parse_args(argv)
     if args.cmd == "retrieval":
@@ -102,6 +219,26 @@ def main(argv: list[str] | None = None) -> int:
             from agent_lg.rag.store import close_qdrant_clients
             close_qdrant_clients()
         return 0
+
+    if args.cmd == "ragas":
+        from agent_lg.llm.factory import create_chat_model
+        from agent_lg.rag.search import search as _search
+        from agent_lg.rag.service import build_embedder
+        from agent_lg.rag.settings import RagSettings
+        chat = create_chat_model()
+        embedder = build_embedder(RagSettings())
+        try:
+            run_ragas_cli(
+                args.dataset, top_k=args.top_k, runs_dir=_DEFAULT_RUNS,
+                now=now_iso(), commit=git_commit(), search_fn=_search,
+                answer_fn=_default_answer_fn(chat),
+                evaluate_fn=_default_evaluate_fn(chat, embedder),
+            )
+        finally:
+            from agent_lg.rag.store import close_qdrant_clients
+            close_qdrant_clients()
+        return 0
+
     return 1
 
 
