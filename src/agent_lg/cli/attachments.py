@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 
 from agent_lg.errors import MediaError, MediaUnsupportedError
-from agent_lg.media.blob import store_blob
+from agent_lg.media.blob import BlobStore
 from agent_lg.transcript import FilePart
 
 # 大小上限（align Anthropic）：图 ≤10MB、PDF ≤32MB（spec §4）。
@@ -45,17 +45,17 @@ def _mime_for(path: Path) -> str:
     return mime or "application/octet-stream"
 
 
-def _attach(path: Path, archive_dir: Path, parts: list[FilePart]) -> None:
+def _attach(path: Path, blob_store: BlobStore, parts: list[FilePart]) -> None:
     """校验 + 存 blob + 追加 FilePart。真实文件不合规才抛。"""
     mime = _mime_for(path)
     data = path.read_bytes()
     validate_media(mime, len(data))
-    ref = store_blob(archive_dir, data, mime)
+    ref = blob_store.store(data, mime)
     parts.append(FilePart(mime=mime, ref=ref, filename=path.name))
 
 
 def _resolve_bare_path(
-    candidate: str, archive_dir: Path, parts: list[FilePart]
+    candidate: str, blob_store: BlobStore, parts: list[FilePart]
 ) -> tuple[bool, str]:
     """candidate 是 @ 后到行尾/下个 @ 的整段（可能含空格+尾随文字）。
 
@@ -71,13 +71,13 @@ def _resolve_bare_path(
         maybe = " ".join(tokens[:n])
         p = Path(maybe).expanduser()
         if p.is_file():
-            _attach(p, archive_dir, parts)
+            _attach(p, blob_store, parts)
             trailing = " ".join(tokens[n:])
             return True, trailing
     return False, ""
 
 
-def parse_attachments(line: str, archive_dir: Path) -> tuple[str, list[FilePart]]:
+def parse_attachments(line: str, blob_store: BlobStore) -> tuple[str, list[FilePart]]:
     """从 line 提取 @<path> token，仅当路径指向真实存在的文件时才当附件。
 
     @后不是真实文件 → 当普通文字保留（不抛错），因 @ 在自然语言/代码里常见。
@@ -101,7 +101,7 @@ def parse_attachments(line: str, archive_dir: Path) -> tuple[str, list[FilePart]
             raw_path = m.group(2)
             p = Path(raw_path).expanduser()
             if p.is_file():
-                _attach(p, archive_dir, parts)
+                _attach(p, blob_store, parts)
                 i = m.end()
                 # 吃掉紧跟的一个空格（分隔符），避免尾随文字前多一空格
                 if i < len(line) and line[i] == " ":
@@ -113,7 +113,6 @@ def parse_attachments(line: str, archive_dir: Path) -> tuple[str, list[FilePart]
             continue
 
         # 裸路径：取 @ 之后到行尾或下一个 @ 的段
-        at_start = i
         i += 1  # 跳过 @
         # 找下一个 @ 的位置（只看 @ 字符，不用正则）
         next_at = line.find("@", i)
@@ -133,7 +132,7 @@ def parse_attachments(line: str, archive_dir: Path) -> tuple[str, list[FilePart]
             i = segment_end
             continue
 
-        matched, trailing = _resolve_bare_path(segment_stripped, archive_dir, parts)
+        matched, trailing = _resolve_bare_path(segment_stripped, blob_store, parts)
         if matched:
             # 附件识别成功：trailing 是剩余文字，需要补回输出
             # 注意：segment 前可能有前导空格（来自 @ 前的空格已在 out_chars）
