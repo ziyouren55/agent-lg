@@ -1,5 +1,32 @@
 # 变更记录
 
+## 2026-07-17 — RAG 元数据过滤（路径 / section 前缀）
+
+给 RAG 检索加元数据过滤，`search()` 可限定「只在满足条件的文档里检索」。本轮两维度：路径前缀 + section 前缀。
+
+- 新增 `rag/metadata.py`：`path_prefixes`/`section_prefixes` 纯函数（层级路径拆成 tag 列表，把「前缀查询」转成「list 包含某 tag」的等值匹配）。
+- `store.py`：`MetadataFilter{source_prefix, section_prefix}` 过滤契约 + `VectorStore.query` 加 `where` 参；ChromaStore 用 `where {$contains}` 下推、QdrantStore 用 `MatchValue` + payload keyword index 下推（前缀转 list 包含等值匹配，不漏召回、不应用层后过滤；实测两后端均无原生 startswith）。
+- `indexer` 建库存 `source_prefixes`/`section_prefixes` 派生字段（空 list 省略——Chroma 拒绝空 list metadata，否则无标题文件会被静默跳过）。
+- `search()`/`Retriever.retrieve` 透传 `where`；CLI `--source-prefix`/`--section-prefix`；web `/api/rag/search` 请求体加可选 `source_prefix`/`section_prefix`。
+- **迁移影响**：新增派生字段 → 现有索引需 `--rebuild` 重建才能用过滤（不带 filter 时旧库仍正常）。
+- **顺带修既有缺陷**：`OpenAIEmbedder.embed_documents` 按 token 预算分批（`_MAX_BATCH_TOKENS=250_000`，留余量于 API 30 万上限）。此前 indexer 一次性把全部 chunk 塞进单请求，真实规模文档（本地 test_rag：3404 chunk / 112 万 token）必超 embedding API 单请求上限报 400——此 bug 在 main 上既有，本轮造大语料手测时暴露并修（分批放 embedder 层，`Embedder` 契约不变、indexer 零改动；分批保序有受控破坏回归测护）。
+- **不做**（本轮非目标）：时间过滤（mtime 不可靠）、命中跳原文、glob/任意字符前缀、hybrid/rerank/重写。
+- 涉及：`rag/{metadata,store,indexer,pipeline,search}.py`、`web/rag_routes.py`、对应 unit/integration tests。
+- 设计见 `mydocs/specs/2026-07-16-rag-metadata-filter-design.md`。
+
+---
+
+## 2026-07-16 — RAG 解析层 + 切分策略层（Parse/Split 三层解耦）
+
+把 RAG「文件 → chunk」拆成可独立替换的解析(Parse)/切分(Split)/检索粒度三层，本轮实现前两层。
+
+- 新增 `rag/tokenizer.py::count_tokens`（cl100k_base，复用已有 tiktoken 依赖；不复用 `compaction/estimate.py`——那里焊死 transcript 领域）。
+- 新增 `rag/parse/`：`Parser` Protocol + `ParsedDocument`/`Block`/`BlockKind` 中间形态 + `MarkdownParser`（按行状态机：反引号围栏整块保护、围栏内 `#` 不误判标题、未闭合围栏收口到 EOF、标题 1~6；已知局限：不识别 `~~~` 波浪线围栏）+ `TextParser`（无标题按空行分段）。
+- 新增 `rag/split/`：`Splitter` Protocol + `BlockAwareSplitter`（结构感知贪心聚合、**按 token 计量**、块级 overlap 预算封顶、代码块原子不切碎；预算判断用 joined 文本口径，消除 separator token 漏算）。
+- `RagSettings.chunk_size`/`chunk_overlap` 语义从**字符**改为 **token**（默认 512/75）。
+- `service.py` 加 `build_parser`（按扩展名分发 md/txt）/`build_splitter` 装配；`indexer.build_index` 改走 Parser→Splitter，移除旧 `split_markdown` 及其 langchain header-splitter 依赖。
+- **迁移影响**：切法 + 计量单位都变 → chunk_id 全变，现有 `.qdrant`/`.chroma` 索引需 `--rebuild` 重建（换算法的预期行为，非 bug）。
+- 涉及：`rag/{tokenizer,indexer,splitter,service,settings}.py`、`rag/parse/*`、`rag/split/*`、对应 unit/integration tests；删除旧 `tests/unit/rag/test_splitter.py`。
 - 设计见 `mydocs/specs/2026-07-16-rag-parse-split-layers-design.md`。
 
 ---

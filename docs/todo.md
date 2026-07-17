@@ -170,7 +170,7 @@ Plan:`mydocs/plans/2026-07-09-resume-plan.md`(本地不追踪,10 tasks)
 - [x] **RAG 前端检索视窗**（2026-07-16，feat/rag-search-web 分支，基于 feat/rag-core-extraction）：独立入口版落地——`agent-lg rag-web` 独立子命令 + `create_rag_app`（不 build graph/不连 MCP/不装 subagent，只挂 `/api/rag/*`）+ 前端 vite 多页面 entry（rag.html 独立 vue app，与 chat 零共享）。搜索框 + top_k 输入框 → RetrievedChunk 结果卡片（source·section·score·正文），错误映射 400/503 前端可见。**未来合并进主 web 壳做 sidebar 面板仍留位**（include router + 挂组件即可，近零迁移）。详见 changelog 2026-07-16 条目。
 - [x] **RAG 换 DB 后端(Qdrant)**：service.build_store 已加 qdrant 分支，QdrantStore 实现（2026-07-16，feat/rag-qdrant-store）。`RAG_STORE_BACKEND=qdrant/chroma` 切换，score 方向契约统一。详见 changelog 2026-07-16 条目。
 - [x] **RAG 解析层 + 切分策略层**：文件→chunk 拆成 Parse/Split 两层（`rag/parse/` + `rag/split/`），结构感知 + 按 token 计量切分，解决无标题 txt 暴力切 / 代码块切碎两痛点（2026-07-16，feat/rag-parse-split）。详见 changelog 2026-07-16 条目。
-- [ ] **RAG 元数据过滤**：QdrantStore/ChromaStore 的 query 接口加 filter 参数，支持按 source_uri / section 过滤。触发：出现"只检索某目录/某类文档"需求。
+- [x] **RAG 元数据过滤**：`MetadataFilter{source_prefix,section_prefix}` + 两后端 where 下推（前缀拆 tag 等值匹配，Chroma $contains / Qdrant MatchValue），CLI `--source-prefix`/`--section-prefix` + web `/api/rag/search` 暴露过滤参（2026-07-17，feat/rag-metadata-filter）。详见 changelog。
 - [ ] **RAG hybrid 检索**：在 pipeline 层加稀疏/稠密双路检索 + RRF 融合。触发：纯向量召回率不足、需要关键词精确匹配。
 - [ ] **RAG 问题重写 / 查询扩展**：Retriever.retrieve 入口标注了 pre_retrieval 插点；实现时在 pipeline 层加 query_rewrite(query) → list[str] 多查询 + 合并去重。触发：召回率明显不足时。
 - [ ] **RAG 重排序（rerank）**：pipeline 层标注了 post_retrieval 插点；实现时加 reranker(chunks) → list[RetrievedChunk]，可插 cross-encoder 或 LLM rerank。触发：精排需求出现时。

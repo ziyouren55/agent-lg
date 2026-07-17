@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from agent_lg.rag.search import search
+from agent_lg.rag.store import MetadataFilter
 
 router = APIRouter(prefix="/api/rag")
 
@@ -17,6 +18,8 @@ router = APIRouter(prefix="/api/rag")
 class RagSearchRequest(BaseModel):
     query: str
     top_k: int | None = None  # None → 走 RagSettings.top_k 默认
+    source_prefix: str | None = None
+    section_prefix: str | None = None
 
 
 class RagSearchHit(BaseModel):
@@ -36,8 +39,11 @@ async def rag_search(req: RagSearchRequest) -> RagSearchResponse:
     query = req.query.strip()
     if not query:
         raise HTTPException(status_code=400, detail="query 不能为空")
+    where = MetadataFilter(
+        source_prefix=req.source_prefix, section_prefix=req.section_prefix
+    )
     try:
-        chunks = search(query, top_k=req.top_k)
+        chunks = search(query, top_k=req.top_k, where=where)
     except Exception as exc:  # RAG 未就绪/索引缺失/embedding 端点错 → 让前端看见
         raise HTTPException(status_code=503, detail=f"RAG 检索失败: {exc}") from exc
     hits = [

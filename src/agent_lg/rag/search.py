@@ -14,18 +14,20 @@ import sys
 from agent_lg.rag.models import RetrievedChunk
 from agent_lg.rag.service import build_retriever
 from agent_lg.rag.settings import RagSettings
+from agent_lg.rag.store import MetadataFilter
 
 
 def search(
     query: str,
     *,
     top_k: int | None = None,
+    where: MetadataFilter | None = None,
     settings: RagSettings | None = None,
 ) -> list[RetrievedChunk]:
     """面向消费者的检索入口。三个入口都调它。settings 可注入(测试喂 fake)。"""
     settings = settings or RagSettings()
     retriever = build_retriever(settings)
-    return retriever.retrieve(query, top_k=top_k)
+    return retriever.retrieve(query, top_k=top_k, where=where)
 
 
 def _format_result(index: int, chunk: RetrievedChunk) -> str:
@@ -40,16 +42,25 @@ def _format_result(index: int, chunk: RetrievedChunk) -> str:
 
 
 def main() -> int:
-    """独立 CLI:python -m agent_lg.rag.search "query" [--top-k N]。"""
+    """独立 CLI:python -m agent_lg.rag.search "query" [--top-k N] [--source-prefix PREFIX] [--section-prefix PREFIX]。"""
     parser = argparse.ArgumentParser(description="检索本地文档向量索引")
     parser.add_argument("query", help="自然语言查询")
     parser.add_argument(
         "--top-k", type=int, default=None, help="返回结果数,默认走 RAG_TOP_K"
     )
+    parser.add_argument(
+        "--source-prefix", default=None, help="只检索 source 以此目录前缀开头的文档"
+    )
+    parser.add_argument(
+        "--section-prefix", default=None, help="只检索 section 以此标题前缀开头的块"
+    )
     args = parser.parse_args()
 
     try:
-        results = search(args.query, top_k=args.top_k)
+        where = MetadataFilter(
+            source_prefix=args.source_prefix, section_prefix=args.section_prefix
+        )
+        results = search(args.query, top_k=args.top_k, where=where)
     finally:
         from agent_lg.rag.store import close_qdrant_clients
 

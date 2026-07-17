@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
+from agent_lg.rag.metadata import path_prefixes, section_prefixes
 from agent_lg.rag.service import build_embedder, build_parser, build_splitter, build_store
 from agent_lg.rag.settings import RagSettings
 from agent_lg.rag.splitter import Chunk
@@ -77,6 +78,27 @@ def _relative_source(path: Path, root: Path) -> str:
         return str(path)
 
 
+def _chunk_meta(ch: Chunk) -> dict[str, object]:
+    """构建 chunk 的 metadata,仅包含非空的前缀字段。
+
+    Chroma 拒绝空 list 的 metadata 值,因此:
+    - source_prefixes 总是非空(每个 chunk 都有 source),始终包含
+    - section_prefixes 可能为空(无标题 chunk),仅当非空时包含
+    """
+    meta: dict[str, object] = {
+        "source": ch.source,
+        "section": ch.section,
+        "text": ch.text,
+    }
+    sp = path_prefixes(ch.source)
+    if sp:
+        meta["source_prefixes"] = sp
+    secp = section_prefixes(ch.section)
+    if secp:
+        meta["section_prefixes"] = secp
+    return meta
+
+
 def build_index(
     source_dirs: list[Path],
     *,
@@ -130,14 +152,7 @@ def build_index(
             for i in add_ids
         ]
         vectors = embedder.embed_documents(embed_inputs)
-        metadatas: list[dict[str, object]] = [
-            {
-                "source": new_chunks[i].source,
-                "section": new_chunks[i].section,
-                "text": new_chunks[i].text,
-            }
-            for i in add_ids
-        ]
+        metadatas = [_chunk_meta(new_chunks[i]) for i in add_ids]
         store.add(ids=add_ids, vectors=vectors, metadatas=metadatas)
 
     return BuildStats(

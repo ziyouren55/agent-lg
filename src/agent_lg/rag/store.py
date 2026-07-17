@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 import chromadb
 from langchain_chroma import Chroma
+from pydantic import BaseModel
 
 from agent_lg.errors.types import ConfigError
 from agent_lg.rag.settings import RagSettings
@@ -37,6 +38,60 @@ class Hit:
     metadata: dict[str, object]  # {"source","section","text"} 由 indexer 写入
 
 
+class MetadataFilter(BaseModel):
+    """检索过滤条件。字段均可选；全 None = 不过滤（退化为纯 top-k）。
+
+    source_prefix / section_prefix 是目录级 / 标题级前缀（非任意字符）。
+    下推方式见各 store 实现：把前缀转成 list 字段包含该 tag 的等值匹配。
+    """
+
+    source_prefix: str | None = None
+    section_prefix: str | None = None
+
+    def is_empty(self) -> bool:
+        return self.source_prefix is None and self.section_prefix is None
+
+
+def _chroma_where(where: "MetadataFilter | None") -> dict | None:
+    """MetadataFilter → chroma where。list 字段用 $contains（实测对 list metadata 生效）。
+
+    两前缀都给 → $and 组合。空 filter → None（不过滤）。
+    """
+    if where is None or where.is_empty():
+        return None
+    conds: list[dict] = []
+    if where.source_prefix is not None:
+        conds.append({"source_prefixes": {"$contains": where.source_prefix}})
+    if where.section_prefix is not None:
+        conds.append({"section_prefixes": {"$contains": where.section_prefix}})
+    return conds[0] if len(conds) == 1 else {"$and": conds}
+
+
+def _qdrant_filter(where: "MetadataFilter | None") -> object | None:
+    """MetadataFilter → qdrant Filter。list payload 用 MatchValue 做成员等值匹配。
+
+    两前缀都给 → must（AND）。空 filter → None（不过滤）。
+    """
+    if where is None or where.is_empty():
+        return None
+    from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+    must = []
+    if where.source_prefix is not None:
+        must.append(
+            FieldCondition(
+                key="source_prefixes", match=MatchValue(value=where.source_prefix)
+            )
+        )
+    if where.section_prefix is not None:
+        must.append(
+            FieldCondition(
+                key="section_prefixes", match=MatchValue(value=where.section_prefix)
+            )
+        )
+    return Filter(must=must)
+
+
 @runtime_checkable
 class VectorStore(Protocol):
     """纯向量库适配接口。换 DB = 换这一层的实现,与 embedding 无关。
@@ -53,7 +108,9 @@ class VectorStore(Protocol):
         metadatas: list[dict[str, object]],
     ) -> None: ...
 
-    def query(self, vector: list[float], k: int) -> list[Hit]: ...
+    def query(
+        self, vector: list[float], k: int, *, where: "MetadataFilter | None" = None
+    ) -> list[Hit]: ...
 
     def delete(self, ids: list[str]) -> None: ...
 
@@ -114,9 +171,12 @@ class ChromaStore:
             metadatas=metadatas,
         )
 
-    def query(self, vector: list[float], k: int) -> list[Hit]:
+    def query(
+        self, vector: list[float], k: int, *, where: "MetadataFilter | None" = None
+    ) -> list[Hit]:
+        chroma_where = _chroma_where(where)
         pairs = self._chroma.similarity_search_by_vector_with_relevance_scores(
-            embedding=vector, k=k
+            embedding=vector, k=k, filter=chroma_where
         )
         # score 契约:返相似度(越大越近)。Chroma 给的是 cosine distance(越小越近),
         # 用 1 - distance 精确转成相似度(cosine 下 similarity = 1 - distance)。
@@ -225,6 +285,18 @@ class QdrantStore:
                     size=settings.embedding_dim, distance=Distance.COSINE
                 ),
             )
+            # 过滤字段建 keyword index（list payload 成员等值匹配用）。
+            # 注：嵌入式/本地 Qdrant 下 index 是 no-op（会 warn "no effect in local
+            # Qdrant"），本地无 index 也能正确过滤；index 只对 server 模式(RAG_QDRANT_URL)
+            # 的匹配效率有意义。
+            from qdrant_client.models import PayloadSchemaType
+
+            for field in ("source_prefixes", "section_prefixes"):
+                self._client.create_payload_index(
+                    collection_name=self._collection,
+                    field_name=field,
+                    field_schema=PayloadSchemaType.KEYWORD,
+                )
 
     def add(
         self,
@@ -244,12 +316,15 @@ class QdrantStore:
         ]
         self._client.upsert(collection_name=self._collection, points=points)
 
-    def query(self, vector: list[float], k: int) -> list[Hit]:
+    def query(
+        self, vector: list[float], k: int, *, where: "MetadataFilter | None" = None
+    ) -> list[Hit]:
         res = self._client.query_points(
             collection_name=self._collection,
             query=vector,
             limit=k,
             with_payload=True,
+            query_filter=_qdrant_filter(where),
         )
         return [
             Hit(

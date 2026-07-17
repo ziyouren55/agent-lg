@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from agent_lg.rag.models import RetrievedChunk
 from agent_lg.rag.pipeline import Retriever
-from agent_lg.rag.store import Hit
+from agent_lg.rag.store import Hit, MetadataFilter
 
 
 class FakeEmbedder:
@@ -27,13 +27,15 @@ class FakeEmbedder:
 class FakeStore:
     def __init__(self, hits: list[Hit]) -> None:
         self._hits = hits
-        self.queried_with: tuple[list[float], int] | None = None
+        self.queried_with: tuple[list[float], int, MetadataFilter | None] | None = None
 
     def add(self, ids, vectors, metadatas) -> None:  # noqa: ANN001
         raise AssertionError("retrieve 不应调 add")
 
-    def query(self, vector: list[float], k: int) -> list[Hit]:
-        self.queried_with = (vector, k)
+    def query(
+        self, vector: list[float], k: int, *, where: MetadataFilter | None = None
+    ) -> list[Hit]:
+        self.queried_with = (vector, k, where)
         return self._hits
 
     def delete(self, ids) -> None:  # noqa: ANN001
@@ -61,8 +63,8 @@ class TestRetriever:
 
         # 1) query 被 embed 过
         assert emb.seen == ["what is alpha?"]
-        # 2) 向量透传给 store.query,k 用默认 top_k
-        assert store.queried_with == ([1.0, 2.0, 3.0], 5)
+        # 2) 向量透传给 store.query,k 用默认 top_k,where 为 None
+        assert store.queried_with == ([1.0, 2.0, 3.0], 5, None)
         # 3) Hit → RetrievedChunk 字段映射正确
         assert chunks == [
             RetrievedChunk(
@@ -74,7 +76,7 @@ class TestRetriever:
         store = FakeStore([])
         r = Retriever(embedder=FakeEmbedder(), store=store, top_k=5)
         r.retrieve("q", top_k=2)
-        assert store.queried_with == ([1.0, 2.0, 3.0], 2)
+        assert store.queried_with == ([1.0, 2.0, 3.0], 2, None)
 
     def test_empty_hits_yields_empty_list(self) -> None:
         r = Retriever(embedder=FakeEmbedder(), store=FakeStore([]), top_k=5)
