@@ -9,6 +9,7 @@
 - `indexer` 建库存 `source_prefixes`/`section_prefixes` 派生字段（空 list 省略——Chroma 拒绝空 list metadata，否则无标题文件会被静默跳过）。
 - `search()`/`Retriever.retrieve` 透传 `where`；CLI `--source-prefix`/`--section-prefix`；web `/api/rag/search` 请求体加可选 `source_prefix`/`section_prefix`。
 - **迁移影响**：新增派生字段 → 现有索引需 `--rebuild` 重建才能用过滤（不带 filter 时旧库仍正常）。
+- **顺带修既有缺陷**：`OpenAIEmbedder.embed_documents` 按 token 预算分批（`_MAX_BATCH_TOKENS=250_000`，留余量于 API 30 万上限）。此前 indexer 一次性把全部 chunk 塞进单请求，真实规模文档（本地 test_rag：3404 chunk / 112 万 token）必超 embedding API 单请求上限报 400——此 bug 在 main 上既有，本轮造大语料手测时暴露并修（分批放 embedder 层，`Embedder` 契约不变、indexer 零改动；分批保序有受控破坏回归测护）。
 - **不做**（本轮非目标）：时间过滤（mtime 不可靠）、命中跳原文、glob/任意字符前缀、hybrid/rerank/重写。
 - 涉及：`rag/{metadata,store,indexer,pipeline,search}.py`、`web/rag_routes.py`、对应 unit/integration tests。
 - 设计见 `mydocs/specs/2026-07-16-rag-metadata-filter-design.md`。
