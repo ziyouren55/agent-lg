@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_lg.media.blob import FileBlobStore
 from agent_lg.skills import loader
 
 # 只对 async 测标记 asyncio
@@ -36,7 +37,7 @@ async def test_assemble_tools_includes_skill_tool(
     settings = SimpleNamespace(
         tool_timeout_default_sec=30, mcp_timeout_default_sec=60, archive_dir="",
     )
-    tools, _registry, skill_registry = await assemble_tools(settings)  # type: ignore[arg-type]
+    tools, _registry, skill_registry = await assemble_tools(settings, FileBlobStore(tmp_path))  # type: ignore[arg-type]
     names = [t.name for t in tools]
     assert "skill" in names
     assert skill_registry.get("foo")
@@ -56,7 +57,7 @@ async def test_assemble_tools_no_skill_no_tool(
     monkeypatch.setattr(loader, "_user_skills_dir", lambda: tmp_path / "b")
     monkeypatch.setattr(loader, "_claude_skills_dirs", lambda: [])
     settings = SimpleNamespace(tool_timeout_default_sec=30, mcp_timeout_default_sec=60, archive_dir="")
-    tools, _registry, skill_registry = await assemble_tools(settings)  # type: ignore[arg-type]
+    tools, _registry, skill_registry = await assemble_tools(settings, FileBlobStore(tmp_path))  # type: ignore[arg-type]
     assert "skill" not in [t.name for t in tools]
     assert len(skill_registry) == 0
 

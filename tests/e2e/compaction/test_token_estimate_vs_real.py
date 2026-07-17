@@ -26,6 +26,8 @@ from agent_lg.config.settings import get_settings
 from agent_lg.llm import create_chat_model
 from agent_lg.llm.client import DefaultLLMClient
 from agent_lg.llm.factory import resolve_client_protocol
+from agent_lg.media.blob import FileBlobStore
+from agent_lg.archive.paths import resolve_archive_dir
 from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
 from agent_lg.tools.assembly import assemble_tools
 from agent_lg.transcript.parts import UserText
@@ -45,7 +47,7 @@ async def test_estimate_vs_real_input_tokens_within_25pct() -> None:
     """
     settings = get_settings()
     llm = create_chat_model()
-    tools, _registry, _skill_registry = await assemble_tools(settings)
+    tools, _registry, _skill_registry = await assemble_tools(settings, FileBlobStore(resolve_archive_dir(settings)))
 
     tools_schema_text = build_tools_schema_text(tools)
     assert tools_schema_text is not None, "no tools registered; e2e fixture broken"

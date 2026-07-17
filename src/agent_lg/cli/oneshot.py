@@ -14,11 +14,14 @@ from agent_lg.cli.render import PanelRenderer, Renderer
 from agent_lg.cli.subagent_assembly import assemble_subagent_tool
 from agent_lg.config.settings import Settings, get_settings
 from agent_lg.mcp import McpManager
+from agent_lg.media.blob import BlobStore, FileBlobStore
 from agent_lg.runtime import run_turn
 from agent_lg.runtime.recursion import RuntimeRecursionConfig
 from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
 from agent_lg.tools.assembly import assemble_tools
+
+from agent_lg.archive.paths import resolve_archive_dir
 
 _logger = logging.getLogger(__name__)
 
@@ -26,6 +29,7 @@ _logger = logging.getLogger(__name__)
 async def _build_oneshot_app(
     settings: Settings,
     tools: list[BaseTool],
+    blob_store: BlobStore,
 ) -> CompiledStateGraph:
     """组装单次模式的 graph。不传 checkpointer：无状态一次性。
 
@@ -44,6 +48,7 @@ async def _build_oneshot_app(
     return build_react_graph(
         llm=llm,
         tools=tools_for_main_agent,
+        blob_store=blob_store,
     )
 
 
@@ -88,12 +93,13 @@ async def run_oneshot(args: argparse.Namespace) -> None:
             await print_mcp_banner(console, mcp_manager, debug=settings.mcp_debug)
 
         # 工具装配集中在顶层做一次(含 MCP tools)
-        tools, registry, _skill_registry = await assemble_tools(settings, mcp_manager=mcp_manager)
+        blob_store = FileBlobStore(resolve_archive_dir(settings))
+        tools, registry, _skill_registry = await assemble_tools(settings, blob_store, mcp_manager=mcp_manager)
         _logger.info("loaded %d tools from %d sources", len(tools), len(registry))
 
         # _build_oneshot_app 内部负责 subagent 装配(Phase 2B §2.9)
         # 见 _build_oneshot_app 注释 + assemble_subagent_tool
-        app = await _build_oneshot_app(settings, tools)
+        app = await _build_oneshot_app(settings, tools, blob_store)
         cfg = RuntimeRecursionConfig.from_settings(settings)
         # 懒 import _build_session_store: 与 main.py 对齐,避免在 oneshot import 时
         # 就拉起 repl.py 的重依赖链 (prompt_toolkit / McpManager / build_react_graph),

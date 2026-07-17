@@ -104,18 +104,22 @@ async def test_agent_reads_image_via_tool_and_sees_color(
     (tmp_path / "red.png").write_bytes(_make_red_png())
 
     # ── 构建真实 graph(mirror test_compact_three_turns.py)────────────────────
+    from agent_lg.archive.paths import resolve_archive_dir
     from agent_lg.graphs.react import build_react_graph
+    from agent_lg.media.blob import FileBlobStore
     from agent_lg.runtime.checkpoint import make_repl_serde
     from agent_lg.runtime.turn import run_turn
     from agent_lg.tools.assembly import assemble_tools
     from langgraph.checkpoint.memory import InMemorySaver
 
     llm = create_chat_model()
-    tools, _registry, _skills = await assemble_tools(settings, mcp_manager=None)
+    blob_store = FileBlobStore(resolve_archive_dir(settings))
+    tools, _registry, _skills = await assemble_tools(settings, blob_store, mcp_manager=None)
     app = build_react_graph(
         llm=llm,
         tools=tools,
         checkpointer=InMemorySaver(serde=make_repl_serde()),
+        blob_store=blob_store,
     )
 
     # ── 跑单轮,收集事件流 ───────────────────────────────────────────────────

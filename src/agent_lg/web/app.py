@@ -15,6 +15,7 @@ from agent_lg.cli.subagent_assembly import assemble_subagent_tool
 from agent_lg.config.settings import Settings, get_settings
 from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
+from agent_lg.media.blob import FileBlobStore
 from agent_lg.mcp import McpManager
 from agent_lg.runtime.checkpoint import make_repl_serde
 from agent_lg.tools.assembly import assemble_tools
@@ -50,8 +51,9 @@ def create_app(
             await mcp_manager.start()  # 形态①：每 client 起 _lifecycle task
         try:
             # start-before-assemble（同 CLI Option A）：MCP 连好才拉工具
+            blob_store = FileBlobStore(resolve_archive_dir(settings))
             tools, _registry, _skill_registry = await assemble_tools(
-                settings=settings, mcp_manager=mcp_manager
+                settings=settings, blob_store=blob_store, mcp_manager=mcp_manager
             )
             tools_for_main = assemble_subagent_tool(
                 settings, tools, llm, timeout=settings.subagent_timeout_default_sec
@@ -60,16 +62,16 @@ def create_app(
                 llm=llm,
                 tools=tools_for_main,
                 checkpointer=InMemorySaver(serde=make_repl_serde()),
+                blob_store=blob_store,
             )
-            archive_dir = resolve_archive_dir(settings)
             session_store = (
-                JsonlSessionStore(archive_dir)
+                JsonlSessionStore(resolve_archive_dir(settings))
                 if settings.archive_enabled
                 else NullSessionStore()
             )
             app.state.web = WebState(
                 app=graph,
-                archive_dir=archive_dir,
+                blob_store=blob_store,
                 session_store=session_store,
                 settings=settings,
                 tool_names=[t.name for t in tools_for_main],  # 测试/可观测用

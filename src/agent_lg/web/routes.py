@@ -15,7 +15,6 @@ from pydantic import BaseModel
 
 from agent_lg.cli.attachments import validate_media
 from agent_lg.errors import MediaError
-from agent_lg.media.blob import store_blob
 from agent_lg.transcript import FilePart
 from agent_lg.runtime.cancellation import CancellationToken
 from agent_lg.web.channel import EventChannel
@@ -91,7 +90,7 @@ async def upload(
         validate_media(mime, len(data))
     except MediaError as exc:  # 含 MediaUnsupportedError 子类
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    ref = store_blob(web_state.archive_dir, data, mime)
+    ref = web_state.blob_store.store(data, mime)
     return {"ref": ref, "mime": mime, "filename": file.filename or ""}
 
 
