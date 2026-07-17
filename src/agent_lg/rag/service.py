@@ -62,9 +62,13 @@ def build_reranker(settings: RagSettings) -> Reranker | None:
 
 def build_retriever(settings: RagSettings) -> Retriever:
     """装配一个可查的 Retriever。三个入口 + (间接)indexer 都走这里。"""
+    reranker = build_reranker(settings)
+    # rerank 开时传召回宽度(宽召回→精排→收窄);关时 None(窄召回,行为不变)。
+    rerank_fetch_k = settings.rerank_top_n if reranker is not None else None
     return Retriever(
         embedder=build_embedder(settings),
         store=build_store(settings, fresh=False),
         top_k=settings.top_k,
-        reranker=build_reranker(settings),
+        reranker=reranker,
+        rerank_fetch_k=rerank_fetch_k,
     )

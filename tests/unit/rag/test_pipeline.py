@@ -80,6 +80,50 @@ def test_retriever_without_reranker_keeps_order() -> None:
     assert [c.text for c in chunks] == ["first", "second"]  # 原序
 
 
+def test_rerank_wide_fetch_then_narrow_to_top_k() -> None:
+    """rerank 开 + rerank_fetch_k:宽召回 fetch_k 条喂 rerank,精排后收窄到 top_k。
+
+    这是 rerank 真正提升 recall@k 的关键——能把原本排在第 k 名之后的相关文档提进前 k。
+    """
+    # store 有 6 条;top_k=3,fetch_k=6 → 应以 k=6 宽召回
+    hits = [_hit(str(i), f"{i}.md", "S", f"c{i}", 1.0 - i * 0.1) for i in range(6)]
+    store = FakeStore(hits)
+
+    class PromoteLast:
+        """把最后一条(原召回第 6 名)提到最前——模拟 rerank 救回排在池尾的相关文档。"""
+        def rerank(self, query, chunks):
+            return [chunks[-1], *chunks[:-1]]
+
+    r = Retriever(
+        embedder=FakeEmbedder(), store=store, top_k=3,
+        reranker=PromoteLast(), rerank_fetch_k=6,
+    )
+    chunks = r.retrieve("q")
+    # 1) 宽召回:store 被以 fetch_k=6 查询(不是 top_k=3)
+    assert store.queried_with == ([1.0, 2.0, 3.0], 6, None)
+    # 2) 精排后收窄:返回恰好 top_k=3 条
+    assert len(chunks) == 3
+    # 3) 原第 6 名(c5)被 rerank 提到第 1、进入了 top_3(窄召回时它根本进不来)
+    assert chunks[0].text == "c5"
+
+
+def test_rerank_without_fetch_k_uses_top_k_width() -> None:
+    """rerank 开但 rerank_fetch_k=None:不扩召回,仍以 top_k 宽度召回(退化行为)。"""
+    hits = [_hit(str(i), f"{i}.md", "S", f"c{i}", 0.9) for i in range(3)]
+    store = FakeStore(hits)
+
+    class Identity:
+        def rerank(self, query, chunks):
+            return chunks
+
+    r = Retriever(
+        embedder=FakeEmbedder(), store=store, top_k=3,
+        reranker=Identity(), rerank_fetch_k=None,
+    )
+    r.retrieve("q")
+    assert store.queried_with == ([1.0, 2.0, 3.0], 3, None)  # k=top_k,不扩
+
+
 def test_retrieve_runs_full_chain() -> None:
     emb = FakeEmbedder()
     store = FakeStore([_hit("a", "a.md", "S", "alpha body", 0.1)])

@@ -43,6 +43,10 @@ class RagSettings(BaseSettings):
 
     # rerank(默认关:每次检索多一次 LLM 调用是真实成本,评测时显式开做对照)
     rerank_enabled: bool = Field(default=False, alias="RAG_RERANK_ENABLED")
+    # rerank 开时的召回宽度:向量召回取 max(top_k, rerank_top_n) 条喂 rerank,
+    # 精排后收窄到 top_k。宽召回是 rerank 真正提升 recall@k 的关键(否则只在
+    # top_k 条内重排,提升空间有限)。仅 rerank_enabled=True 时生效。
+    rerank_top_n: int = Field(default=20, alias="RAG_RERANK_TOP_N")
 
     # 实验开关:embedding 文本是否拼 section 前缀
     embed_with_section: bool = Field(default=False, alias="RAG_EMBED_WITH_SECTION")
