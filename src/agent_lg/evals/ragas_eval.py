@@ -12,7 +12,7 @@ from typing import Awaitable, Callable
 
 from pydantic import BaseModel
 
-from agent_lg.evals.models import Dataset
+from agent_lg.evals.models import Dataset, Query
 from agent_lg.rag.models import RetrievedChunk
 
 SearchFn = Callable[..., list[RetrievedChunk]]
@@ -33,7 +33,7 @@ class RagasResult(BaseModel):
 
 
 async def _build_one(
-    q, *, top_k: int, search_fn: SearchFn, answer_fn: AnswerFn
+    q: Query, *, top_k: int, search_fn: SearchFn, answer_fn: AnswerFn
 ) -> dict:
     """单 query:sync search(本地快) + await answer(LLM)。协程内 sync 调 search 是标准做法。"""
     chunks = search_fn(q.question, top_k=top_k)
