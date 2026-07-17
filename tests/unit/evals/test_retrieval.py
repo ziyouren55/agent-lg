@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 
 from agent_lg.evals.models import Dataset, Qrel, Query
-from agent_lg.evals.retrieval import run_retrieval
+from agent_lg.evals.retrieval import _dedup_preserve_order, run_retrieval
 from agent_lg.rag.models import RetrievedChunk
 
 
@@ -59,3 +59,38 @@ def test_source_section_mode_uses_section() -> None:
     })
     res = run_retrieval(ds, top_k=3, k_values=[1], search_fn=fake)
     assert res.macro["recall@1"] == 0.0
+
+
+def test_same_source_multiple_chunks_dedup() -> None:
+    """同一文档多个 chunk 命中 → 去重后只算一次，recall 不超 1（真实数据暴露的 bug）。
+
+    chunk 级窗口下 retrieved 是按 source 去重的文档序列，precision@k 分母恒为 k
+    (即使去重后文档数 < k)——精度值偏低是该口径的正常表现，不是 bug。
+    """
+    ds = Dataset(
+        name="t", match_mode="source",
+        queries=[Query(query_id="q1", question="Q1")],
+        qrels=[Qrel(query_id="q1", source="a.md", grade=1)],
+    )
+    # 检索回同一文档 a.md 的 3 个 chunk（section 不同但 source 同）
+    fake = _make_search({
+        "Q1": [
+            RetrievedChunk(source="a.md", section="S1", text="", score=0.9),
+            RetrievedChunk(source="a.md", section="S2", text="", score=0.8),
+            RetrievedChunk(source="a.md", section="S3", text="", score=0.7),
+        ],
+    })
+    res = run_retrieval(ds, top_k=5, k_values=[3, 5], search_fn=fake)
+    # a.md 是唯一相关文档，找到了 → recall=1.0，绝不 >1
+    assert res.macro["recall@3"] == 1.0
+    assert res.macro["recall@5"] == 1.0
+    assert res.macro["ndcg@5"] <= 1.0  # nDCG 也不超 1
+    # per_query.retrieved 去重后只有 1 个 a.md
+    assert res.per_query[0].retrieved == ["a.md"]
+
+
+def test_dedup_preserve_order() -> None:
+    """_dedup_preserve_order 保序去重纯函数。"""
+    assert _dedup_preserve_order(["a", "a", "b", "a", "c"]) == ["a", "b", "c"]
+    assert _dedup_preserve_order([]) == []
+    assert _dedup_preserve_order(["x"]) == ["x"]

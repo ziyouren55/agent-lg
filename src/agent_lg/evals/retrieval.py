@@ -18,6 +18,22 @@ from agent_lg.rag.search import search as _default_search
 SearchFn = Callable[..., list[RetrievedChunk]]
 
 
+def _dedup_preserve_order(items: list[str]) -> list[str]:
+    """按出现顺序去重（同一文档多个 chunk 只留首次出现的排名）。
+
+    chunk 级窗口下：检索单位是 chunk，但命中判定是文档级(match_mode=source)。
+    同一文档的多个 chunk 规约成同一标识，去重后该文档只算一次命中、保留其最靠前的排名。
+    不去重会让 recall/nDCG 分子重复计数 → >1（真实数据实测 recall@5=1.775）。
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    for x in items:
+        if x not in seen:
+            seen.add(x)
+            out.append(x)
+    return out
+
+
 class PerQueryResult(BaseModel):
     query_id: str
     retrieved: list[str]
@@ -54,9 +70,9 @@ def run_retrieval(
     per_query: list[PerQueryResult] = []
     for q in dataset.queries:
         chunks = search_fn(q.question, top_k=top_k, settings=settings)
-        retrieved = [
-            identifier(c.source, c.section, dataset.match_mode) for c in chunks
-        ]
+        retrieved = _dedup_preserve_order(
+            [identifier(c.source, c.section, dataset.match_mode) for c in chunks]
+        )
         relevant = dataset.relevant_for(q.query_id)
         m = _metrics_for(retrieved, relevant, k_values)
         per_query.append(
