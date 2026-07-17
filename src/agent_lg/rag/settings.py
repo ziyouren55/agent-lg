@@ -51,6 +51,12 @@ class RagSettings(BaseSettings):
     # 实验开关:embedding 文本是否拼 section 前缀
     embed_with_section: bool = Field(default=False, alias="RAG_EMBED_WITH_SECTION")
 
+    # 问题重写(默认关:每次检索多一次 LLM 调用;multi-query 还多 N 次检索)
+    query_rewrite_enabled: bool = Field(default=False, alias="RAG_QUERY_REWRITE_ENABLED")
+    rewrite_strategy: str = Field(default="normalize", alias="RAG_REWRITE_STRATEGY")
+    # normalize | multi_query
+    multi_query_count: int = Field(default=3, alias="RAG_MULTI_QUERY_COUNT")
+
     # 向量库后端选择
     store_backend: str = Field(default="chroma", alias="RAG_STORE_BACKEND")
     # "chroma" | "qdrant"

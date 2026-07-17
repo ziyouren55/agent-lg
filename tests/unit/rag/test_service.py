@@ -117,6 +117,39 @@ class TestBuildReranker:
         assert isinstance(r, LLMReranker)
 
 
+class TestBuildQueryRewriter:
+    def test_disabled_returns_none(self) -> None:
+        from agent_lg.rag.service import build_query_rewriter
+        settings = RagSettings(
+            embedding_base_url="https://x.com/v1", embedding_api_key="sk-x",
+            query_rewrite_enabled=False,
+        )
+        assert build_query_rewriter(settings) is None
+
+    def test_normalize_strategy(self, monkeypatch) -> None:
+        from agent_lg.rag.rewrite.normalize import NormalizeRewriter
+        from agent_lg.rag.service import build_query_rewriter
+        monkeypatch.setattr("agent_lg.rag.service.create_chat_model", lambda: object())
+        settings = RagSettings(
+            embedding_base_url="https://x.com/v1", embedding_api_key="sk-x",
+            query_rewrite_enabled=True, rewrite_strategy="normalize",
+        )
+        assert isinstance(build_query_rewriter(settings), NormalizeRewriter)
+
+    def test_multi_query_strategy(self, monkeypatch) -> None:
+        from agent_lg.rag.rewrite.multi_query import MultiQueryRewriter
+        from agent_lg.rag.service import build_query_rewriter
+        monkeypatch.setattr("agent_lg.rag.service.create_chat_model", lambda: object())
+        settings = RagSettings(
+            embedding_base_url="https://x.com/v1", embedding_api_key="sk-x",
+            query_rewrite_enabled=True, rewrite_strategy="multi_query",
+            multi_query_count=4,
+        )
+        r = build_query_rewriter(settings)
+        assert isinstance(r, MultiQueryRewriter)
+        assert r._count == 4
+
+
 class TestBuildParserAndSplitter:
     def test_build_parser_md(self, monkeypatch) -> None:
         from pathlib import Path

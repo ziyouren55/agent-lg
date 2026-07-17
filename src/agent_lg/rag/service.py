@@ -19,6 +19,9 @@ from agent_lg.rag.parse.text import TextParser
 from agent_lg.rag.pipeline import Retriever
 from agent_lg.rag.rerank.base import Reranker
 from agent_lg.rag.rerank.llm import LLMReranker
+from agent_lg.rag.rewrite.base import QueryRewriter
+from agent_lg.rag.rewrite.multi_query import MultiQueryRewriter
+from agent_lg.rag.rewrite.normalize import NormalizeRewriter
 from agent_lg.rag.settings import RagSettings
 from agent_lg.rag.split.base import Splitter
 from agent_lg.rag.split.block_aware import BlockAwareSplitter
@@ -72,3 +75,13 @@ def build_retriever(settings: RagSettings) -> Retriever:
         reranker=reranker,
         rerank_fetch_k=rerank_fetch_k,
     )
+
+
+def build_query_rewriter(settings: RagSettings) -> QueryRewriter | None:
+    """按 settings 装配 query rewriter。关(默认)→ None。换策略 = 加分支。"""
+    if not settings.query_rewrite_enabled:
+        return None
+    if settings.rewrite_strategy == "multi_query":
+        return MultiQueryRewriter(create_chat_model(), count=settings.multi_query_count)
+    # 默认 normalize;未来 decomposition/step_back/hyde/self_query 加分支。
+    return NormalizeRewriter(create_chat_model())
