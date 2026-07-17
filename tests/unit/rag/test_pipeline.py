@@ -221,6 +221,25 @@ def test_multi_query_fetches_each_and_fuses() -> None:
     assert sources[0] == "a.md"  # a 两组都命中 → RRF 分最高
 
 
+def test_all_legs_fail_returns_empty_not_crash() -> None:
+    """multi-query 所有腿检索都抛异常 → 返回 [] 不整体崩(降级链,终审 M1)。"""
+    class RaisingStore:
+        def add(self, *a: object, **k: object) -> None: ...
+        def query(  # noqa: ANN202
+            self, vector: list[float], k: int, *, where: MetadataFilter | None = None
+        ):
+            raise RuntimeError("store down")
+        def delete(self, *a: object, **k: object) -> None: ...
+        def existing_ids(self) -> set[str]:
+            return set()
+
+    r = Retriever(
+        embedder=FakeEmbedder(), store=RaisingStore(), top_k=5,
+        rewriter=FakeRewriter(["q1", "q2"]),
+    )
+    assert r.retrieve("orig") == []  # 每腿失败被跳过,groups 空 → [],不抛
+
+
 def test_rewriter_none_keeps_single_query_behavior() -> None:
     """rewriter=None → 单腿召回,行为与现状一致(回归护栏)。"""
     store = FakeStore([_hit("a", "a.md", "S", "first", 0.9)])
