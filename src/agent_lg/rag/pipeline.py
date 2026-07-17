@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from agent_lg.rag.embedding import Embedder
 from agent_lg.rag.models import RetrievedChunk
+from agent_lg.rag.rerank.base import Reranker
 from agent_lg.rag.store import Hit, MetadataFilter, VectorStore
 
 
@@ -33,11 +34,13 @@ class Retriever:
     """
 
     def __init__(
-        self, embedder: Embedder, store: VectorStore, *, top_k: int
+        self, embedder: Embedder, store: VectorStore, *, top_k: int,
+        reranker: "Reranker | None" = None,
     ) -> None:
         self._embedder = embedder
         self._store = store
         self._top_k = top_k
+        self._reranker = reranker
 
     def retrieve(
         self, query: str, *, top_k: int | None = None, where: MetadataFilter | None = None
@@ -46,5 +49,8 @@ class Retriever:
         # ── 未来插点: query = self._rewrite(query) ──  # 规划:问题重写
         vector = self._embedder.embed_query(query)
         hits = self._store.query(vector, k=k, where=where)
-        # ── 未来插点: hits = self._rerank(query, hits) ──  # 规划:答案重排
-        return [_hit_to_chunk(h) for h in hits]
+        chunks = [_hit_to_chunk(h) for h in hits]
+        if self._reranker is not None:
+            chunks = self._reranker.rerank(query, chunks)
+        return chunks
+

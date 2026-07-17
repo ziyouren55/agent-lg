@@ -41,6 +41,11 @@ class RagSettings(BaseSettings):
     # 召回参数
     top_k: int = Field(default=5, alias="RAG_TOP_K")
 
+    # rerank(默认关:每次检索多一次 LLM 调用是真实成本,评测时显式开做对照)
+    rerank_enabled: bool = Field(default=False, alias="RAG_RERANK_ENABLED")
+    reranker_backend: str = Field(default="llm", alias="RAG_RERANKER_BACKEND")
+    rerank_top_n: int = Field(default=20, alias="RAG_RERANK_TOP_N")
+
     # 实验开关:embedding 文本是否拼 section 前缀
     embed_with_section: bool = Field(default=False, alias="RAG_EMBED_WITH_SECTION")
 

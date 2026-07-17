@@ -69,6 +69,35 @@ class TestServiceFactory:
         assert isinstance(store, VectorStore)
 
 
+class TestBuildReranker:
+    def test_build_reranker_disabled_returns_none(self, monkeypatch) -> None:
+        from agent_lg.rag.service import build_reranker
+
+        settings = RagSettings(
+            embedding_base_url="https://x.com/v1",
+            embedding_api_key="sk-x",
+            rerank_enabled=False,
+        )
+        assert build_reranker(settings) is None
+
+    def test_build_reranker_llm_backend(self, monkeypatch) -> None:
+        from agent_lg.rag.rerank.llm import LLMReranker
+        from agent_lg.rag.service import build_reranker
+
+        # patch create_chat_model 避免真起 LLM client
+        monkeypatch.setattr(
+            "agent_lg.rag.service.create_chat_model", lambda: object()
+        )
+        settings = RagSettings(
+            embedding_base_url="https://x.com/v1",
+            embedding_api_key="sk-x",
+            rerank_enabled=True,
+            reranker_backend="llm",
+        )
+        r = build_reranker(settings)
+        assert isinstance(r, LLMReranker)
+
+
 class TestBuildParserAndSplitter:
     def test_build_parser_md(self, monkeypatch) -> None:
         from pathlib import Path

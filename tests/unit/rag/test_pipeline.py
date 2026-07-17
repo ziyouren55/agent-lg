@@ -53,7 +53,31 @@ def _hit(id_: str, source: str, section: str, text: str, score: float) -> Hit:
     )
 
 
-class TestRetriever:
+class FakeReranker:
+    def rerank(self, query, chunks):
+        return list(reversed(chunks))
+
+
+def test_retriever_applies_reranker() -> None:
+    store = FakeStore([
+        _hit("a", "a.md", "S", "first", 0.9),
+        _hit("b", "b.md", "S", "second", 0.8),
+    ])
+    r = Retriever(
+        embedder=FakeEmbedder(), store=store, top_k=5, reranker=FakeReranker()
+    )
+    chunks = r.retrieve("q")
+    assert [c.text for c in chunks] == ["second", "first"]  # reranker 反转生效
+
+
+def test_retriever_without_reranker_keeps_order() -> None:
+    store = FakeStore([
+        _hit("a", "a.md", "S", "first", 0.9),
+        _hit("b", "b.md", "S", "second", 0.8),
+    ])
+    r = Retriever(embedder=FakeEmbedder(), store=store, top_k=5, reranker=None)
+    chunks = r.retrieve("q")
+    assert [c.text for c in chunks] == ["first", "second"]  # 原序
     def test_retrieve_runs_full_chain(self) -> None:
         emb = FakeEmbedder()
         store = FakeStore([_hit("a", "a.md", "S", "alpha body", 0.1)])
