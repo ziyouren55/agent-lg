@@ -39,6 +39,20 @@ def _median(values: list[float]) -> float:
     return s[mid] if n % 2 else (s[mid - 1] + s[mid]) / 2
 
 
+def _flatten_table(rows: list[list[str | None]]) -> str:
+    """表格压平成 TEXT:单元格 None→'',' | ' 连接,行 '\\n';全空→''(跳过)。"""
+    out_rows: list[str] = []
+    any_cell = False
+    for row in rows:
+        cells = [(c or "").strip() for c in row]
+        if any(cells):
+            any_cell = True
+        out_rows.append(" | ".join(cells))
+    if not any_cell:
+        return ""
+    return "\n".join(out_rows).strip()
+
+
 @dataclass
 class _Line:
     """一行的派生信号(spec §3.2)。table 块用 text+top,size/bold/width 取占位。"""
@@ -67,14 +81,31 @@ class PdfParser:
         return ParsedDocument(blocks=blocks, source=source)
 
     def _page_lines(self, page) -> list[_Line]:
-        """抽一页的正文行(骨架:先不做表格、不做去重)。"""
-        out: list[_Line] = []
+        """抽一页:表格压平 + 正文行(排除落在表格 bbox 内的),按 top 合并排序。"""
+        tables = page.find_tables()
+        table_spans = [(t.bbox[1], t.bbox[3]) for t in tables]  # (top, bottom)
+
+        items: list[_Line] = []
+
+        # 表格块:压平成 TEXT,用 bbox.top 定位
+        for t in tables:
+            flat = _flatten_table(t.extract())
+            if flat:
+                items.append(_Line(text=flat, top=float(t.bbox[1]), size=0.0,
+                                   bold=False, width=0.0, is_table=True))
+
+        # 正文行:排除落在任一表格纵向区间内的
         for ln in page.extract_text_lines():
             text = ln["text"].strip()
             if not text:
                 continue
-            out.append(self._line_signals(ln, text))
-        return out
+            top = float(ln["top"])
+            if any(lo <= top <= hi for lo, hi in table_spans):
+                continue  # 表格区域文字,已由表格块承载
+            items.append(self._line_signals(ln, text))
+
+        items.sort(key=lambda x: x.top)  # 保交错顺序
+        return items
 
     def _line_signals(self, ln: dict, text: str) -> _Line:
         """从 extract_text_lines 的一行算派生信号:字号众数 + 是否加粗。"""

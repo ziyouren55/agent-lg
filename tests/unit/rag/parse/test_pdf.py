@@ -20,6 +20,15 @@ def _make_pdf(tmp_path: Path, draw) -> Path:
     return p
 
 
+def _grid_style():
+    from reportlab.lib import colors
+    from reportlab.platypus import TableStyle
+    return TableStyle([
+        ("GRID", (0, 0), (-1, -1), 1, colors.black),
+        ("FONTSIZE", (0, 0), (-1, -1), 10),
+    ])
+
+
 class TestPdfParserSkeleton:
     def test_satisfies_protocol(self) -> None:
         assert isinstance(PdfParser(), Parser)
@@ -74,3 +83,43 @@ class TestPdfHeadingDetection:
         doc = PdfParser().parse(p, source="t.pdf")
         by_text = {b.text: b for b in doc.blocks}
         assert by_text["bold same size line"].kind == BlockKind.TEXT
+
+
+class TestPdfTable:
+    def _draw_table(self, c, x, y, grid):
+        """在 (x,y) 画一个简单网格表(线 + 单元格文字),让 pdfplumber 能识别。"""
+        from reportlab.platypus import Table as RLTable
+        t = RLTable(grid)
+        t.setStyle(_grid_style())
+        w, h = t.wrapOn(c, 400, 200)
+        t.drawOn(c, x, y - h)
+
+    def test_table_flattened(self, tmp_path: Path) -> None:
+        def draw(c):
+            self._draw_table(c, 72, 740, [["port", "value"], ["http", "8080"]])
+        p = _make_pdf(tmp_path, draw)
+        doc = PdfParser().parse(p, source="t.pdf")
+        all_text = "\n".join(b.text for b in doc.blocks)
+        assert "port | value" in all_text
+        assert "http | 8080" in all_text
+
+    def test_empty_cells_table_skipped(self, tmp_path: Path) -> None:
+        def draw(c):
+            self._draw_table(c, 72, 740, [["", ""], ["", ""]])
+        p = _make_pdf(tmp_path, draw)
+        doc = PdfParser().parse(p, source="t.pdf")
+        # 全空表不产出任何 block(该 pdf 只有一个空表、无正文 → 0 block)
+        assert doc.blocks == []
+
+    def test_body_table_dedup(self, tmp_path: Path) -> None:
+        """表格里的字不在正文 block 里重复出现。"""
+        def draw(c):
+            c.setFont("Helvetica", 10)
+            c.drawString(72, 760, "intro paragraph before table")
+            self._draw_table(c, 72, 730, [["uniquecellword", "x"]])
+        p = _make_pdf(tmp_path, draw)
+        doc = PdfParser().parse(p, source="t.pdf")
+        # uniquecellword 只应出现在一个(表格)block 里
+        hits = [b for b in doc.blocks if "uniquecellword" in b.text]
+        assert len(hits) == 1
+        assert "|" in hits[0].text  # 是表格块
