@@ -27,7 +27,8 @@ def test_pdf_parse_split_section_and_table(tmp_path: Path, monkeypatch) -> None:
     c.drawString(72, 700, "install steps described in this paragraph one")
     c.drawString(72, 685, "install steps described in this paragraph two")
     c.drawString(72, 670, "install steps described in this paragraph three")
-    t = RLTable([["port", "value"], ["http", "8080"]])
+    # colWidths 必须指定,否则 Layout 探测不出列宽 → 无 " | " 分隔(Task2 踩坑)
+    t = RLTable([["port", "value"], ["http", "8080"]], colWidths=[100, 100])
     t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 1, colors.black),
                            ("FONTSIZE", (0, 0), (-1, -1), 10)]))
     w, h = t.wrapOn(c, 400, 200)
