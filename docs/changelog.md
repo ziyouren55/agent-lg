@@ -1,5 +1,21 @@
 # 变更记录
 
+## 2026-07-18 — RAG 文件类型底座:pdf 支持(字号启发式恢复标题 + 表格压平)
+
+`feat/rag-pdf-parser` 分支(4 commit,ff 进 main `d538937`→`55d3e07`)。文件类型底座第二块:让 RAG 支持有文本层 pdf 入库。复用 docx 轮定下的"parser 收路径"二进制入口,新增 PdfParser。范围经 brainstorm 锁定:**只做有文本层 pdf,OCR 不做**(扫描件/图片型页 warning 跳过)——避免引入 tesseract 系统依赖或云 API 数据外发,与本地 RAG 原则一致。
+
+**PdfParser(parse 层新增)**。`pdfplumber`(生产依赖)+ `reportlab`(dev,造真 pdf 测试)。逐页 `extract_text_lines()` 抽正文行,综合判据恢复标题:`size > base_size`(必要,base=全文正文字号众数)且 `bold or is_short`(行宽<base×0.6)至少一 → HEADING;**全文级字号分档**(所有标题字号去重排序,最大→level 1)映射 level,喂进 splitter 形成 `h1 > h2` section 路径。表格 `find_tables()` 抽出压平成 TEXT(复用 docx 的 ` | ` 逻辑),正文行 top 落在表格 bbox 纵向区间内则从正文排除(去重),正文+表格按 top 合并排序保交错。图片型页(0 字符)逐页兜底跳过,不整篇失败。`build_parser` 加 `.pdf` 分派,`_DEFAULT_PATTERNS` 加 `*.pdf`。
+
+**真实验证**。`test_rag/pdf/`(4 个真实 pdf:3 中文作业说明 + 1 SAP 英文政策)增量入库 +96 新增、旧内容 3485 未变;4 个 pdf 全部检索命中,实战确认:中英文都能抽、section 从字号标题恢复(`软件工程与计算Ⅲ > 软件学院-2026 > ...`)、表格 ` | ` 压平进 chunk。
+
+**质量**。SDD 全流程,每 task spec+质量双 review(修了 3 个 Minor:未用 import、防御 docstring、间接断言收紧),opus whole-branch 终审**可合并**,八条契约核对通过,重点确认 section 语义链路(字号标题→level 稠密分档→splitter `section_path[:lvl-1]`)端到端打通。全套 1517 passed / 11 skipped。
+
+**实测暴露的策略缺陷(记 `mydocs/problems/2026-07-18-pdf-heading-heuristic-weak.md`,不阻断合并,独立改进轮)**:
+- **splitter Bug1(通用,非 pdf 独有)**:连续 HEADING 之间无正文时,overlap 机制把同段正文在每个 section 下重复 emit(用户实测"3 条 text 相同仅 section 不同")。md/docx 有封面/目录页同样中招。
+- **标题策略弱**:字号启发式假设"正文单一字号"不成立——assignment2.pdf **26% block 被误判标题**(12.0 正文行 >众数10.4 + 加粗被放行);封面装饰字/页眉被当标题污染 section;SAP 政策(字号无层次)**0 标题**退化纯文本流。根因:只用几何信号,缺结构(编号/标题需正文跟随)、位置(页眉页脚/封面)、字号聚类信号。与"解析质量自检"backlog 同源,待外部求助定策略方向。
+
+涉及文件:`src/agent_lg/rag/parse/pdf.py`(新)、`src/agent_lg/rag/{service,indexer}.py`、`src/agent_lg/rag/parse/models.py`、`tests/unit/rag/parse/test_pdf.py`(新)、`tests/integration/rag/test_pdf_pipeline.py`(新)、`tests/unit/rag/test_service.py`、`pyproject.toml`/`uv.lock`。
+
 ## 2026-07-18 — RAG 文件类型底座:docx 支持 + Parser 契约改路径
 
 `feat/rag-docx-parser` 分支(叠在 `feat/rag-query-rewrite` 上,一并 ff 进 main)。为"多文件类型底座"落地第一块:让 RAG 支持 docx 入库(文本为主),并把解析层接口改成收路径,为后续 pdf/excel 统一二进制入口。动机:真实本地知识库混着 docx/pdf/excel,在只有 md/txt 的残缺库上做的评测无法外推——先补底座、完整入库,评测才真实。

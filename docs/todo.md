@@ -2,19 +2,23 @@
 
 > 进行中的任务。完成的条目移到 `changelog.md`。
 
-## 最新 —— RAG 文件类型底座:docx 完成(已归档 changelog 2026-07-18)
+## 最新 —— RAG 文件类型底座:docx + pdf 完成(已归档 changelog 2026-07-18)
 
-Spec:`mydocs/specs/2026-07-18-docx-parser-design.md`(本地不追踪)
-Plan:`mydocs/plans/2026-07-18-docx-parser-plan.md`(本地不追踪,4 tasks)
-已并入 main(与 query-rewrite 一并 ff,`871d148`→`6b924d8`),全套 1509 passed / 11 skipped。
+Spec/Plan/手测/problems 均在 `mydocs/`(本地不追踪)。docx + pdf 均已并入 main(`55d3e07`),全套 1517 passed / 11 skipped。
 
-- [x] **docx 支持 + Parser 契约改路径**(2026-07-18):`parse(text)`→`parse(path)` 读取下沉,新增 DocxParser(标题→section、表格压平、图片丢弃、底层 XML 保交错顺序)。真实混合库(4 docx + 108 md)增量入库 + 检索实战验证通过。
+- [x] **docx 支持 + Parser 契约改路径**(2026-07-18):`parse(text)`→`parse(path)` 读取下沉,新增 DocxParser。真实混合库(4 docx + 108 md)增量+检索验证通过。
+- [x] **pdf 支持**(2026-07-18):PdfParser(pdfplumber,字号分档+加粗+行独占恢复标题、表格压平、图片型页兜底、OCR 不做)。4 真实 pdf 增量入库 +96、全部召回。spec/plan/手测 `mydocs/{specs,plans,manual-tests}/*pdf*`,problems `mydocs/problems/2026-07-18-pdf-heading-heuristic-weak.md`。
 
-**文件类型底座后续线路**(非阻塞,按真实需求推进):
-- **pdf 支持**:复用"parser 收路径"二进制入口,加 pdf parser。取舍待 brainstorm:纯文本层 pdf(pdfplumber)vs 扫描件 OCR(量级大)。
-- **excel 支持**:同上。取舍:表格压平成文本 vs 保留行列结构。
-- **`.doc` 老格式**:当前不支持(落兜底 skip)。触发:真有 .doc 需求。
+**下一步 —— excel 支持**(待 brainstorm):同复用"parser 收路径"入口,加 excel parser。核心取舍(brainstorm 时定):① 压平成文本 vs 保留行列结构;② 多 sheet 怎么切(每 sheet 一段 / 每行一 chunk / 整表压平);③ 用哪个库(openpyxl 读 xlsx / pandas)。openpyxl 无 xls 老格式,与 pdf 的 OCR、docx 的 .doc 一样,老格式先不做。
+
+**pdf 标题策略改进轮**(独立,`mydocs/problems/2026-07-18-pdf-heading-heuristic-weak.md`,待外部求助定方向):
+- splitter Bug1:连续 HEADING 无正文时重复 emit 同段正文(通用缺陷,md/docx/pdf 都中招)。最小修:flush 时 current 只含 overlap 携带块则不 emit。
+- 标题策略弱(字号启发式 26% 误判/封面装饰字/页眉/无层次 pdf 失效):候选方向 规则增强 / PyMuPDF `get_toc` 读内嵌目录 / 版面分析模型 / 异常降级护栏。与"解析质量自检"同源。
+
+**文件类型底座其它后续**:
+- **`.doc` / `.xls` 老格式**:当前不支持(落兜底 skip)。触发:真有需求。
 - docx **水平合并单元格**文本按 grid 位重复(终审 backlog,spec 未要求,不崩)。
+- pdf 去重用行 top 单点落 bbox 区间(跨表格边界理论可漏,真实文档若边缘行重复可改区间重叠)。
 
 **检索增强后续**(独立于文件类型):
 - **hybrid(BM25 + 向量 RRF 融合)**:真实问法 baseline 召回天花板低,BM25 补术语鸿沟预期比问题重写更有效;`rrf_fuse` 纯函数已就位可复用。需 brainstorm:rank_bm25 vs qdrant 原生 sparse。
