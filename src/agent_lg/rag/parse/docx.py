@@ -17,7 +17,7 @@ from docx.text.paragraph import Paragraph
 
 from agent_lg.rag.parse.models import Block, BlockKind, ParsedDocument
 
-_HEADING_RE = re.compile(r"^Heading (\d)$")  # "Heading 1".."Heading 9"
+_HEADING_RE = re.compile(r"^Heading ([1-9])$")  # "Heading 1".."Heading 9"
 
 
 class DocxParser:
@@ -60,10 +60,15 @@ class DocxParser:
 
     def _table_block(self, table: Table, idx: int) -> Block | None:
         rows: list[str] = []
+        any_cell = False
         for row in table.rows:
             cells = [cell.text.strip() for cell in row.cells]
+            if any(cells):
+                any_cell = True
             rows.append(" | ".join(cells))
+        if not any_cell:
+            return None  # 全空表跳过
         joined = "\n".join(rows).strip()
         if not joined:
-            return None  # 空表跳过
+            return None
         return Block(text=joined, kind=BlockKind.TEXT, locator={"para": idx})

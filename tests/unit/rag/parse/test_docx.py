@@ -6,7 +6,7 @@ from pathlib import Path
 from docx import Document
 
 from agent_lg.rag.parse.base import Parser
-from agent_lg.rag.parse.docx import DocxParser
+from agent_lg.rag.parse.docx import DocxParser, _HEADING_RE
 from agent_lg.rag.parse.models import BlockKind
 
 
@@ -74,4 +74,16 @@ class TestDocxParser:
     def test_empty_docx_yields_no_blocks(self, tmp_path: Path) -> None:
         p = _make(tmp_path, lambda doc: None)
         doc = DocxParser().parse(p, source="empty.docx")
+        assert doc.blocks == []
+
+    def test_heading_0_style_not_heading(self) -> None:
+        """Heading 0 不在 spec 范围(N=1..9),正则不应匹配。"""
+        assert _HEADING_RE.match("Heading 0") is None
+
+    def test_all_empty_cells_table_skipped(self, tmp_path: Path) -> None:
+        """全空单元格的表格应跳过,不产出 TEXT block。"""
+        def build(doc):
+            doc.add_table(rows=2, cols=2)  # 所有单元格留空
+        p = _make(tmp_path, build)
+        doc = DocxParser().parse(p, source="t.docx")
         assert doc.blocks == []
