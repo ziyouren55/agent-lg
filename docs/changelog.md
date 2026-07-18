@@ -1,5 +1,23 @@
 # 变更记录
 
+## 2026-07-18 — RAG 问题重写(query rewriting)+ 外部标准评测集验证
+
+`feat/rag-query-rewrite` 分支(从 main 871d148 起)。给检索链加可插拔问题重写层,并引入真实问法/外部标准数据集验证其效果。**零新第三方依赖**(复用 create_chat_model)。
+
+**问题重写功能(rag 层)**。新建 `src/agent_lg/rag/rewrite/`:`QueryRewriter` Protocol + `RewriteResult(queries, filter)`(接口设计成能容纳规范化/multi-query/decomposition/step-back/HyDE/self-query 全族,首轮实现前两个)+ `rrf_fuse` RRF 融合纯函数(多查询结果按排名融合去重,multi-query/未来 hybrid 共用)+ `NormalizeRewriter`(单 query 规范化)+ `MultiQueryRewriter`(N 变体 + 原 query 保首位)。`build_query_rewriter` 开关(默认关 `RAG_QUERY_REWRITE_ENABLED`)+ `Retriever` 注入。pipeline `retrieve` 重构成统一链路:重写→N腿召回(each fetch_k)→RRF融合→rerank(用原 query)→收窄 top_k;rewriter=None 退化成现行为(零破坏,回归护栏锁死)。降级契约:重写异常/None/空→退回原 query,某腿失败→跳过用剩余腿。同步(不复用 async LlmClient)。
+
+**效果验证(诚实的负结果)**。三数据集对照(详见 `docs/rag-query-rewrite-eval-2026-07-18.md`):
+- 新建两个评测资产:`synth_realistic.py`(口语化真实问法合成)+ `load_duretrieval.py`(C-MTEB/DuRetrieval 中文百科长文 → 独立索引 + 300 题评测集)+ `run_duretrieval_sweep.sh`。
+- 结论:**问题重写(规范化/multi-query)在三数据集均边际或负收益**,远不及 rerank。规范化全程负;multi-query 微正(recall@5 +0.025~0.026)但 recall@1/MRR 略降。
+- 关键洞察:① mydocs-v1 高分是"问法贴合文档"假象(问题照正文倒推,重写反帮倒忙);② 真实口语问法下 baseline recall@5 暴跌 0.74→0.40(真实用户召回水平);③ rerank 两种问法都碾压重写(真实问法 recall@1 翻倍、MRR +53%),因为它是"带候选上下文判断相关性"而非"盲改 query"。
+- 决策:重写作为可插拔基础设施合并,**默认关**(数据证实默认关正确)。下一步 hybrid(BM25 补术语鸿沟)预期比重写更有效。
+
+**review 抓到的问题(全修)**:
+- Critical(d32b195,终审逮到):`rrf_fuse` 去重键 `(source,section)` 在 chunk 粒度不唯一——长 section 切成多子 chunk 时恒等,rewriter=None(默认路径,所有现存用户)下同章节多 chunk 被静默折叠成 1 条,破坏回归护栏 + 削减 rerank 候选池。三个 task reviewer 全漏(测试无一覆盖同 source+section 多 chunk)。改去重键为 `(source,section,text)`——本层内解决不动 core 模型。复现确认(修前 1 条→修后 3 条)+ controlled-break + 补护栏测。
+- M1(802e36b):补 multi-query 全腿失败→[] 不崩护栏测。
+
+涉及文件:`src/agent_lg/rag/rewrite/{base,models,fuse,normalize,multi_query}.py`(新)、`src/agent_lg/rag/{settings,service,pipeline}.py`、对应 tests、`evals/{synth_realistic,load_duretrieval,run_duretrieval_sweep}.*`。全套 1500 passed / 11 skipped。
+
 ## 2026-07-17 — RAG 主链路 rerank + B 层评测并行化
 
 `feat/rag-rerank-eval-parallel` 分支(从 main ea6b1fb 起)。给检索链加可插拔 rerank 层,把 ragas 评测串行改并发,用上一轮建的基线量化 rerank 效果。**零新第三方依赖**(LLM rerank 复用 create_chat_model,并行化用 asyncio 标准库)。
