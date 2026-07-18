@@ -165,3 +165,22 @@ class TestClassifyBoxEmptyTable:
         assert "a | b" in result.text
         assert result.level == 0
         assert result.page == 4
+
+
+class TestRepeatedHeaderDrop:
+    def test_cross_page_repeated_header_dropped(self, tmp_path: Path) -> None:
+        """同一段大标题文本在 3 页重复出现 → 判为页眉,不产 Block。"""
+        def draw(c):
+            for _ in range(3):
+                c.setFont("Helvetica-Bold", 20)
+                c.drawString(72, 750, "Repeated Page Header Text")  # 每页顶部同文本
+                c.setFont("Helvetica", 11)
+                for i, y in enumerate(range(710, 600, -18)):
+                    c.drawString(72, y, f"Unique body content page words line {i} here now today.")
+                c.showPage()  # 分页
+        p = _make_pdf(tmp_path, draw)
+        doc = PdfParser().parse(p, source="t.pdf")
+        # 重复页眉文本不应出现在任何 Block
+        assert all("Repeated Page Header Text" not in b.text for b in doc.blocks)
+        # 正文仍在
+        assert any("Unique body content" in b.text for b in doc.blocks)

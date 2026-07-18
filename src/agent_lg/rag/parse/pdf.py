@@ -9,6 +9,8 @@ heading_ratio 降级护栏(§3.5)在 _items_to_blocks 上层组合。
 from __future__ import annotations
 
 import logging
+import re
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -84,6 +86,35 @@ def _classify_box(box, page_index: int) -> _LayoutItem:
     return _LayoutItem(kind="text", text=text, level=0, page=page_index, top=top)
 
 
+_HEADER_REPEAT_MIN = 3  # 归一化标题文本在 ≥N 个不同页作为 heading 出现 → 判为重复页眉
+
+
+def _norm(text: str) -> str:
+    """归一化:strip + 折叠内部连续空白为单空格。"""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _drop_repeated_headers(
+    items: list[_LayoutItem], min_pages: int = _HEADER_REPEAT_MIN
+) -> list[_LayoutItem]:
+    """跨页重复的 heading 判为页眉,kind 改 'drop'。按【不同页】计数,非出现次数。"""
+    pages_by_text: dict[str, set[int]] = defaultdict(set)
+    for it in items:
+        if it.kind == "heading":
+            pages_by_text[_norm(it.text)].add(it.page)
+    repeated = {t for t, pages in pages_by_text.items() if len(pages) >= min_pages}
+    if not repeated:
+        return items
+    out: list[_LayoutItem] = []
+    for it in items:
+        if it.kind == "heading" and _norm(it.text) in repeated:
+            out.append(_LayoutItem(kind="drop", text="", level=0,
+                                   page=it.page, top=it.top))
+        else:
+            out.append(it)
+    return out
+
+
 def _items_to_blocks(items: list[_LayoutItem]) -> list[Block]:
     """中间项 → Block 列表(纯函数)。Task 3/4 在调用前对 items 做检测/降级处理。"""
     blocks: list[Block] = []
@@ -114,5 +145,6 @@ class PdfParser:
             for box in page.boxes:
                 items.append(_classify_box(box, pi))
 
+        items = _drop_repeated_headers(items)
         blocks = _items_to_blocks(items)
         return ParsedDocument(blocks=blocks, source=source)
