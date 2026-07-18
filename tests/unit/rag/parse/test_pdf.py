@@ -41,6 +41,9 @@ class TestPdfParserSkeleton:
             c.setFont("Helvetica", 11)
             for i, y in enumerate(range(700, 560, -18)):
                 c.drawString(72, y, f"This is body paragraph line {i} with enough prose words here now.")
+            # 第二段正文放在页面下方,确保 Layout 产多个文本 box(heading_ratio 不超 0.4 阈值)
+            for i, y in enumerate(range(520, 380, -18)):
+                c.drawString(72, y, f"Second section paragraph line {i} with additional words for context today.")
         p = _make_pdf(tmp_path, draw)
         doc = PdfParser().parse(p, source="t.pdf")
         by_text = {b.text: b for b in doc.blocks}
@@ -62,6 +65,11 @@ class TestPdfHeadingLevels:
             c.setFont("Helvetica", 11)
             for i, y in enumerate(range(660, 520, -18)):
                 c.drawString(72, y, f"Body under subsection line {i} with filler words here today now.")
+            # 第二段正文确保 heading_ratio 不超 0.4 阈值(2 heading vs ≥4 text box)
+            for i, y in enumerate(range(480, 340, -18)):
+                c.drawString(72, y, f"Additional body paragraph line {i} with more content words here today.")
+            for i, y in enumerate(range(300, 200, -18)):
+                c.drawString(72, y, f"Third body paragraph line {i} with supplementary text here now words.")
         p = _make_pdf(tmp_path, draw)
         doc = PdfParser().parse(p, source="t.pdf")
         by_text = {b.text: b for b in doc.blocks}
@@ -165,6 +173,56 @@ class TestClassifyBoxEmptyTable:
         assert "a | b" in result.text
         assert result.level == 0
         assert result.page == 4
+
+
+class TestDegradeGuard:
+    def test_high_heading_ratio_degrades_to_text(self) -> None:
+        from agent_lg.rag.parse.pdf import _LayoutItem, _degrade_if_untrustworthy
+        # 3 heading + 1 text = 75% > 0.4 → 全降级
+        items = [
+            _LayoutItem("heading", "H1", 1, 0, 100.0),
+            _LayoutItem("heading", "H2", 1, 0, 120.0),
+            _LayoutItem("heading", "H3", 1, 0, 140.0),
+            _LayoutItem("text", "body", 0, 0, 160.0),
+        ]
+        out = _degrade_if_untrustworthy(items, source="x.pdf")
+        assert all(it.kind != "heading" for it in out)
+        # 内容不丢:原 heading 文本仍在(变成 text)
+        assert {it.text for it in out if it.text} == {"H1", "H2", "H3", "body"}
+
+    def test_normal_ratio_keeps_headings(self) -> None:
+        from agent_lg.rag.parse.pdf import _LayoutItem, _degrade_if_untrustworthy
+        # 1 heading + 9 text = 10% < 0.4 → 保持
+        items = [_LayoutItem("heading", "H", 1, 0, 100.0)] + [
+            _LayoutItem("text", f"t{i}", 0, 0, 100.0 + i) for i in range(9)
+        ]
+        out = _degrade_if_untrustworthy(items, source="x.pdf")
+        assert sum(1 for it in out if it.kind == "heading") == 1
+
+
+class TestRepeatedHeaderCounting:
+    """_drop_repeated_headers 计数口径纯函数级边界测(Task 3 遗留加固)。"""
+
+    def test_same_heading_three_times_on_same_page_kept(self) -> None:
+        """同一 heading 文本在同一页出现 3 次 → 只跨 1 页,不满足 min_pages=3 → 保持 heading。"""
+        from agent_lg.rag.parse.pdf import _LayoutItem, _drop_repeated_headers
+        items = [
+            _LayoutItem("heading", "Chapter One", 1, 0, 100.0),
+            _LayoutItem("heading", "Chapter One", 1, 0, 200.0),
+            _LayoutItem("heading", "Chapter One", 1, 0, 300.0),
+        ]
+        out = _drop_repeated_headers(items)
+        assert all(it.kind == "heading" for it in out)
+
+    def test_same_heading_on_two_pages_kept(self) -> None:
+        """同一 heading 跨 2 页出现 → 2 < _HEADER_REPEAT_MIN=3 → 保持 heading。"""
+        from agent_lg.rag.parse.pdf import _LayoutItem, _drop_repeated_headers
+        items = [
+            _LayoutItem("heading", "Chapter One", 1, 0, 100.0),
+            _LayoutItem("heading", "Chapter One", 1, 1, 100.0),
+        ]
+        out = _drop_repeated_headers(items)
+        assert all(it.kind == "heading" for it in out)
 
 
 class TestRepeatedHeaderDrop:

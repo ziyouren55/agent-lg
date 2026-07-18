@@ -115,6 +115,31 @@ def _drop_repeated_headers(
     return out
 
 
+_DEGRADE_HEADING_RATIO = 0.4  # heading 占比超此值 → 判 Layout 不可信,整篇降级纯 TEXT
+
+
+def _degrade_if_untrustworthy(
+    items: list[_LayoutItem], source: str,
+    threshold: float = _DEGRADE_HEADING_RATIO,
+) -> list[_LayoutItem]:
+    """heading 占比超阈值 → 所有 heading 降级为 text(section 自然为空)。仅改 kind。"""
+    kept = [it for it in items if it.kind != "drop"]
+    if not kept:
+        return items
+    n_heading = sum(1 for it in kept if it.kind == "heading")
+    ratio = n_heading / len(kept)
+    if ratio <= threshold:
+        return items
+    _logger.warning(
+        "pdf %s heading_ratio %.2f > %.2f, degrade to plain TEXT",
+        source, ratio, threshold,
+    )
+    return [
+        _LayoutItem("text", it.text, 0, it.page, it.top) if it.kind == "heading" else it
+        for it in items
+    ]
+
+
 def _items_to_blocks(items: list[_LayoutItem]) -> list[Block]:
     """中间项 → Block 列表(纯函数)。Task 3/4 在调用前对 items 做检测/降级处理。"""
     blocks: list[Block] = []
@@ -146,5 +171,6 @@ class PdfParser:
                 items.append(_classify_box(box, pi))
 
         items = _drop_repeated_headers(items)
+        items = _degrade_if_untrustworthy(items, source)
         blocks = _items_to_blocks(items)
         return ParsedDocument(blocks=blocks, source=source)
