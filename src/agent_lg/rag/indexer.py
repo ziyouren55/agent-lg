@@ -118,13 +118,8 @@ def build_index(
     for root in source_dirs:
         for path in _iter_files(root):
             try:
-                text = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as exc:
-                _logger.warning("skip unreadable file %s: %s", path, exc)
-                continue
-            try:
                 doc = build_parser(path).parse(
-                    text, source=_relative_source(path, root)
+                    path, source=_relative_source(path, root)
                 )
                 chunks = splitter.split(doc)
             except Exception as exc:  # noqa: BLE001
