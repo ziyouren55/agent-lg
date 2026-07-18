@@ -116,6 +116,7 @@ def _drop_repeated_headers(
 
 
 _DEGRADE_HEADING_RATIO = 0.4  # heading 占比超此值 → 判 Layout 不可信,整篇降级纯 TEXT
+_DEGRADE_MIN_BOXES = 8  # 短文档保护:kept box 数 < 此值时不降级,避免误伤正常小 pdf
 
 
 def _degrade_if_untrustworthy(
@@ -125,6 +126,9 @@ def _degrade_if_untrustworthy(
     """heading 占比超阈值 → 所有 heading 降级为 text(section 自然为空)。仅改 kind。"""
     kept = [it for it in items if it.kind != "drop"]
     if not kept:
+        return items
+    # 短文档保护:box 数不足时,无论 ratio 多高都不降级(崩坏文档通常 box 数很多)
+    if len(kept) < _DEGRADE_MIN_BOXES:
         return items
     n_heading = sum(1 for it in kept if it.kind == "heading")
     ratio = n_heading / len(kept)

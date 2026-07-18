@@ -178,17 +178,21 @@ class TestClassifyBoxEmptyTable:
 class TestDegradeGuard:
     def test_high_heading_ratio_degrades_to_text(self) -> None:
         from agent_lg.rag.parse.pdf import _LayoutItem, _degrade_if_untrustworthy
-        # 3 heading + 1 text = 75% > 0.4 → 全降级
+        # 6 heading + 2 text = 75% > 0.4 且 box 数 >= 8 → 全降级
         items = [
             _LayoutItem("heading", "H1", 1, 0, 100.0),
             _LayoutItem("heading", "H2", 1, 0, 120.0),
             _LayoutItem("heading", "H3", 1, 0, 140.0),
-            _LayoutItem("text", "body", 0, 0, 160.0),
+            _LayoutItem("heading", "H4", 1, 0, 160.0),
+            _LayoutItem("heading", "H5", 1, 0, 180.0),
+            _LayoutItem("heading", "H6", 1, 0, 200.0),
+            _LayoutItem("text", "body1", 0, 0, 220.0),
+            _LayoutItem("text", "body2", 0, 0, 240.0),
         ]
         out = _degrade_if_untrustworthy(items, source="x.pdf")
         assert all(it.kind != "heading" for it in out)
         # 内容不丢:原 heading 文本仍在(变成 text)
-        assert {it.text for it in out if it.text} == {"H1", "H2", "H3", "body"}
+        assert {it.text for it in out if it.text} == {"H1", "H2", "H3", "H4", "H5", "H6", "body1", "body2"}
 
     def test_normal_ratio_keeps_headings(self) -> None:
         from agent_lg.rag.parse.pdf import _LayoutItem, _degrade_if_untrustworthy
@@ -198,6 +202,37 @@ class TestDegradeGuard:
         ]
         out = _degrade_if_untrustworthy(items, source="x.pdf")
         assert sum(1 for it in out if it.kind == "heading") == 1
+
+    def test_short_doc_not_degraded_despite_high_ratio(self) -> None:
+        from agent_lg.rag.parse.pdf import _LayoutItem, _degrade_if_untrustworthy
+        # 3 heading + 1 text = 75% > 0.4 但 box 数 4 < 8 → 不降级(短文档保护)
+        items = [
+            _LayoutItem("heading", "Title", 1, 0, 100.0),
+            _LayoutItem("heading", "Subtitle", 1, 0, 120.0),
+            _LayoutItem("heading", "H3", 1, 0, 140.0),
+            _LayoutItem("text", "body", 0, 0, 160.0),
+        ]
+        out = _degrade_if_untrustworthy(items, source="short.pdf")
+        # 断言 heading 保持不变(不被降级为 text)
+        assert sum(1 for it in out if it.kind == "heading") == 3
+        assert all(it.kind == "heading" for it in out[:3])
+
+    def test_high_ratio_with_enough_boxes_degrades(self) -> None:
+        from agent_lg.rag.parse.pdf import _LayoutItem, _degrade_if_untrustworthy
+        # 6 heading + 2 text = 75% > 0.4 且 box 数 8 >= 8 → 降级
+        items = [
+            _LayoutItem("heading", "H1", 1, 0, 100.0),
+            _LayoutItem("heading", "H2", 1, 0, 120.0),
+            _LayoutItem("heading", "H3", 1, 0, 140.0),
+            _LayoutItem("heading", "H4", 1, 0, 160.0),
+            _LayoutItem("heading", "H5", 1, 0, 180.0),
+            _LayoutItem("heading", "H6", 1, 0, 200.0),
+            _LayoutItem("text", "body1", 0, 0, 220.0),
+            _LayoutItem("text", "body2", 0, 0, 240.0),
+        ]
+        out = _degrade_if_untrustworthy(items, source="collapsed.pdf")
+        # 断言全部降级(no heading left)
+        assert all(it.kind != "heading" for it in out)
 
 
 class TestRepeatedHeaderCounting:
