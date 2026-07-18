@@ -89,3 +89,79 @@ class TestPdfTable:
         all_text = "\n".join(b.text for b in doc.blocks)
         assert "port | value" in all_text
         assert "http | 8080" in all_text
+
+
+class TestClassifyBoxEmptyTable:
+    """纯函数级单测覆盖 _classify_box 空表→drop 三条路径。"""
+
+    def test_table_is_none(self) -> None:
+        """box.table=None → _flatten_table 返 '' → kind='drop'。"""
+        from types import SimpleNamespace
+        from agent_lg.rag.parse.pdf import _classify_box
+
+        box = SimpleNamespace(boxclass="table", y0=100.5, table=None)
+        result = _classify_box(box, page_index=0)
+        assert result.kind == "drop"
+        assert result.text == ""
+        assert result.level == 0
+        assert result.page == 0
+        assert result.top == 100.5
+
+    def test_table_extract_all_empty_cells(self) -> None:
+        """box.table={'extract':[['',''],['','']]} 全空单元格→kind='drop'。"""
+        from types import SimpleNamespace
+        from agent_lg.rag.parse.pdf import _classify_box
+
+        box = SimpleNamespace(
+            boxclass="table",
+            y0=200.0,
+            table={"extract": [["", ""], ["", ""]]}
+        )
+        result = _classify_box(box, page_index=1)
+        assert result.kind == "drop"
+        assert result.text == ""
+        assert result.page == 1
+
+    def test_table_extract_empty_list(self) -> None:
+        """box.table={'extract':[]} 空行列表→kind='drop'。"""
+        from types import SimpleNamespace
+        from agent_lg.rag.parse.pdf import _classify_box
+
+        box = SimpleNamespace(
+            boxclass="table",
+            y0=300.0,
+            table={"extract": []}
+        )
+        result = _classify_box(box, page_index=2)
+        assert result.kind == "drop"
+        assert result.text == ""
+
+    def test_table_missing_extract_key(self) -> None:
+        """box.table={} 无 extract key→rows=None→kind='drop'。"""
+        from types import SimpleNamespace
+        from agent_lg.rag.parse.pdf import _classify_box
+
+        box = SimpleNamespace(
+            boxclass="table",
+            y0=400.0,
+            table={}
+        )
+        result = _classify_box(box, page_index=3)
+        assert result.kind == "drop"
+        assert result.text == ""
+
+    def test_table_non_empty_cells(self) -> None:
+        """对照: box.table={'extract':[['a','b']]} 非空→kind='table'且 text 含'|'。"""
+        from types import SimpleNamespace
+        from agent_lg.rag.parse.pdf import _classify_box
+
+        box = SimpleNamespace(
+            boxclass="table",
+            y0=500.0,
+            table={"extract": [["a", "b"]]}
+        )
+        result = _classify_box(box, page_index=4)
+        assert result.kind == "table"
+        assert "a | b" in result.text
+        assert result.level == 0
+        assert result.page == 4
