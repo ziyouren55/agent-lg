@@ -5,13 +5,16 @@
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from agent_lg.rag.parse.models import Block, BlockKind, ParsedDocument
 
 
 class TextParser:
     """纯文本 Parser：空行分段，全 TEXT block。"""
 
-    def parse(self, text: str, *, source: str) -> ParsedDocument:
+    def parse(self, path: Path, *, source: str) -> ParsedDocument:
+        text = path.read_text(encoding="utf-8")
         blocks: list[Block] = []
         lines = text.split("\n")
         buf: list[str] = []

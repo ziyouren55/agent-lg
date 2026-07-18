@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from agent_lg.rag.parse.models import Block, BlockKind, ParsedDocument
 
@@ -18,7 +19,8 @@ _FENCE_RE = re.compile(r"^(`{3,})")  # 开/闭围栏：≥3 反引号开头
 class MarkdownParser:
     """Markdown Parser：标题 / 反引号代码围栏 / 空行分段。"""
 
-    def parse(self, text: str, *, source: str) -> ParsedDocument:
+    def parse(self, path: Path, *, source: str) -> ParsedDocument:
+        text = path.read_text(encoding="utf-8")
         blocks: list[Block] = []
         lines = text.split("\n")
 
