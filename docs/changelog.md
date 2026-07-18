@@ -1,5 +1,23 @@
 # 变更记录
 
+## 2026-07-18 — RAG pdf 标题识别改进:PyMuPDF4LLM Layout 版面分类替代字号启发式 + splitter Bug1 修复
+
+`feat/rag-pdf-layout` 分支(8 commit,ff 进 main `07832f6`→`b283fae`)。承接上一轮 pdf 支持暴露的策略缺陷(`mydocs/problems/2026-07-18-pdf-heading-heuristic-weak.md`),把标题识别的**判断单位从"字号几何"升级到"版面元素类别"**。经两轮实测 spike 坐实方向(Layout API 可用性 + 表格双通道/坐标系),brainstorm→spec→plan→SDD 全流程。许可:PyMuPDF 系 AGPL,已确认项目发布方式可接受。
+
+**换库(parse 层整体重写)**。依赖 `pdfplumber` → `pymupdf4llm`+`pymupdf-layout`(pdfplumber 全仓零残留;reportlab 仍 dev 造真 pdf)。`PdfParser` 用 `pymupdf4llm.use_layout(True)` + `parse_document(fitz.open(path), force_text=True)` 拿到带 `boxclass` 的版面元素,映射到现有 `Block`:section-header/title→HEADING(level=header_level,兜底1)、text/list-item/caption/footnote→TEXT、table→`box.table["extract"]` 压平复用 `_flatten_table`、page-header/footer/picture/formula→丢弃、未知 boxclass→保守 TEXT。映射逻辑抽成纯函数(`_classify_box`/`_items_to_blocks`)可脱离 pdf 单测。`parse_document` try/except 返空文档逐份兜底。**Block 中间契约零改动**——换库是 parser 内部实现替换,消费方无感。
+
+**两层护栏(都在 parser 层,不外溢到通用 splitter)**。① 跨页重复页眉检测:归一化 heading 文本在 ≥3 个不同页出现 → 判页眉丢弃(解 Layout 认不出的幻灯片式重复页眉,`_HEADER_REPEAT_MIN=3`,按不同页 set 计数非出现次数)。② heading_ratio 降级:剔页眉后 heading 占比 >0.4 **且** kept box 数 ≥8(`_DEGRADE_MIN_BOXES`,防短文档误降级)→ 整篇 heading 改 TEXT(section 自然为空,靠 TEXT 聚合切分),仅改 kind 不丢内容。
+
+**splitter Bug1 修复(split 层通用缺陷,非 pdf 独有)**。连续 HEADING 之间无新正文时,flush 后 current 携带的 overlap 正文被反复 emit(用户实测"3 条 text 相同仅 section 不同")。加 `has_new_content` 标志:flush 时 current 纯 overlap 携带则不 emit。不回归正常 overlap 携带(`test_block_level_overlap_is_whole_paragraph` PASS)。
+
+**真实验证(4 份 pdf 增量+召回,与首轮对比)**。`+47/-224/=3357`(-224 是首轮 pdfplumber 旧 chunk 替换)。首轮 3 个关键问题全部改善/修复:PDF1 Bug1 重复 chunk **已解决**(47 chunk 无文本重复)、封面装饰字已归 TEXT;PDF4 首轮**零标题→9 个正确 HEADING**(召回 score 0.77);PDF3 误判 **26%→13.04% 减半**;PDF2 heading_ratio 0.60 正常触发降级护栏。
+
+**质量**。SDD 全流程,每 task spec+质量双 review。修了 2 个缺口:Task2 删旧测留下的空表跳过覆盖缺口(补 5 个 `_classify_box` 空表纯函数测)、Task4 reviewer 逮到的**降级护栏短文档误伤 Important**(1 标题+1 段→Layout 合 1 box→ratio 0.5>0.4 被误降级,违背 spec"宁漏勿误伤"——加最小 box 门槛修)。opus whole-branch 终审**可合并**,逐路径验调用顺序无双重计数、splitter 状态机无丢内容、跨修改正交。全套 1527 passed/11 skipped。
+
+**留 backlog(不阻断)**:① `_TEXT_CLASSES` 死代码常量(行为靠 else fall-through 正确);② 既有 heading 测依赖 Layout 分块把正文切够 box(pymupdf4llm 已 lock `==1.28.0`,升级期回归监控);③ `_HEADER_REPEAT_MIN=3` 对只跨 2 页的页眉偏保守(PDF1 `n迭代一问题汇总` 未被剔,但 Bug1 已修故不再重复,仅多一层 section)。
+
+涉及文件:`src/agent_lg/rag/parse/pdf.py`(重写)、`src/agent_lg/rag/split/block_aware.py`、`tests/unit/rag/parse/test_pdf.py`(重写)、`tests/unit/rag/split/test_block_aware.py`、`tests/integration/rag/test_pdf_pipeline.py`、`pyproject.toml`/`uv.lock`。
+
 ## 2026-07-18 — RAG 文件类型底座:pdf 支持(字号启发式恢复标题 + 表格压平)
 
 `feat/rag-pdf-parser` 分支(4 commit,ff 进 main `d538937`→`55d3e07`)。文件类型底座第二块:让 RAG 支持有文本层 pdf 入库。复用 docx 轮定下的"parser 收路径"二进制入口,新增 PdfParser。范围经 brainstorm 锁定:**只做有文本层 pdf,OCR 不做**(扫描件/图片型页 warning 跳过)——避免引入 tesseract 系统依赖或云 API 数据外发,与本地 RAG 原则一致。

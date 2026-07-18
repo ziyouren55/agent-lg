@@ -8,12 +8,9 @@ Spec/Plan/手测/problems 均在 `mydocs/`(本地不追踪)。docx + pdf 均已�
 
 - [x] **docx 支持 + Parser 契约改路径**(2026-07-18):`parse(text)`→`parse(path)` 读取下沉,新增 DocxParser。真实混合库(4 docx + 108 md)增量+检索验证通过。
 - [x] **pdf 支持**(2026-07-18):PdfParser(pdfplumber,字号分档+加粗+行独占恢复标题、表格压平、图片型页兜底、OCR 不做)。4 真实 pdf 增量入库 +96、全部召回。spec/plan/手测 `mydocs/{specs,plans,manual-tests}/*pdf*`,problems `mydocs/problems/2026-07-18-pdf-heading-heuristic-weak.md`。
+- [x] **pdf 标题策略改进轮**(2026-07-18,`feat/rag-pdf-layout`):字号启发式 → PyMuPDF4LLM Layout 版面分类(判断单位 字号→boxclass)。换库 pdfplumber→pymupdf4llm+pymupdf-layout;两层 parser 护栏(跨页页眉检测 `_HEADER_REPEAT_MIN=3` + heading_ratio>0.4 且 box≥8 降级);splitter Bug1 修(连续 HEADING 间 overlap 不重复 emit)。真实验证:PDF4 零标题→9 HEADING、PDF3 误判 26%→13%、PDF1 重复 chunk 解决。opus 终审可合并,1527 passed。spec/plan/notes `mydocs/{specs,plans,notes}/*pdf-layout*`+`*pymupdf4llm*`+`*table-dual-channel*`。
 
-**下一步 —— excel 支持**(待 brainstorm):同复用"parser 收路径"入口,加 excel parser。核心取舍(brainstorm 时定):① 压平成文本 vs 保留行列结构;② 多 sheet 怎么切(每 sheet 一段 / 每行一 chunk / 整表压平);③ 用哪个库(openpyxl 读 xlsx / pandas)。openpyxl 无 xls 老格式,与 pdf 的 OCR、docx 的 .doc 一样,老格式先不做。
-
-**pdf 标题策略改进轮**(独立,`mydocs/problems/2026-07-18-pdf-heading-heuristic-weak.md`,待外部求助定方向):
-- splitter Bug1:连续 HEADING 无正文时重复 emit 同段正文(通用缺陷,md/docx/pdf 都中招)。最小修:flush 时 current 只含 overlap 携带块则不 emit。
-- 标题策略弱(字号启发式 26% 误判/封面装饰字/页眉/无层次 pdf 失效):候选方向 规则增强 / PyMuPDF `get_toc` 读内嵌目录 / 版面分析模型 / 异常降级护栏。与"解析质量自检"同源。
+**下一步 —— excel 支持**(待 brainstorm):同复用"parser 收路径"入口,加 excel parser。核心取舍(brainstorm 时定):① 压平成文本 vs 保留行列结构;② 多 sheet 怎么切(每 sheet 一段 / 每行一 chunk / 整表压平);③ 用哪个库(openpyxl 读 xlsx / pandas)。openpyxl 无 xls 老格式,与 pdf 的 OCR、docx 的 .doc 一样,老格式先不做。设计思路参考 `mydocs/notes/2026-07-18-rag-xlsx-parser.md`(外部求助:Excel RAG 需保结构+多视图chunk+SQL通道的完整方案,但与现有线性 Block 管线冲突,MVP 应大幅裁剪——先看真实 excel 构成再定范围)。
 
 **文件类型底座其它后续**:
 - **`.doc` / `.xls` 老格式**:当前不支持(落兜底 skip)。触发:真有需求。
