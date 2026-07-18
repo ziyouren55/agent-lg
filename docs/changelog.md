@@ -1,5 +1,22 @@
 # 变更记录
 
+## 2026-07-18 — RAG 文件类型底座:docx 支持 + Parser 契约改路径
+
+`feat/rag-docx-parser` 分支(叠在 `feat/rag-query-rewrite` 上,一并 ff 进 main)。为"多文件类型底座"落地第一块:让 RAG 支持 docx 入库(文本为主),并把解析层接口改成收路径,为后续 pdf/excel 统一二进制入口。动机:真实本地知识库混着 docx/pdf/excel,在只有 md/txt 的残缺库上做的评测无法外推——先补底座、完整入库,评测才真实。
+
+**架构改造:Parser 契约 `str`→`Path`**。`Parser.parse(text: str)` → `parse(path: Path)`,读文件职责从 `indexer` 下沉到各 parser。md/txt 内部自己 `read_text()`,**解析逻辑逐字节不变**(回归护栏锁死);indexer 删掉外层 `read_text` try 块,读取/解码错误改由通用 `except Exception` 兜底 skip(行为等价)。这样 docx 等二进制格式各自决定怎么读,pdf/excel 后续复用同一入口。
+
+**DocxParser(parse 层新增)**。`python-docx`(唯一新依赖)遍历文档 body **底层 XML**(`w:p`/`w:tbl`,而非拼 paragraphs+tables——那样丢交错顺序),压平成统一 `list[Block]`:标题样式 `Heading 1~9`→HEADING(level=N)、`Title`→HEADING(level=1)、正文→TEXT、空段落跳过;表格压平成 TEXT(单元格 ` | ` 连接、行 `\n`,全空表跳过);图片丢弃。`build_parser` 加 `.docx` 分派,`_iter_files` 的 `_DEFAULT_PATTERNS` 加 `*.docx`。`.doc` 老格式不支持(落兜底解码失败 skip)。
+
+**真实混合库验证**。`test_rag/`(4 个真实 docx + 108 md)增量入库 +81 新增、旧内容 3404 未变(增量 diff 正确);4 个 docx 全部检索命中,实战确认:多级标题→section 路径(`八、复习抓手 > 1. 复习抓手`)、表格压平可检索(`等级 | 典型名称 | 职责证据…`)、长文走切分、跨文件语义召回。
+
+**review 抓到的问题(全修)**:
+- Critical(300f4f7,task review 逮到):接口迁移漏改唯一生产调用点 `indexer.py`——仍传字符串给已收 Path 的 parse,`build_index` 会崩。根因是计划把 indexer 下沉错放到后续任务,导致中间态生产代码不可用。修:读取下沉并入接口迁移任务,行为等价。
+- Minor(f5cb63a):标题正则 `\d`→`[1-9]`(原会把 `Heading 0` 误判 level=0)+ 全空单元格表格返回 None 跳过(原产出 `"|"` 噪声块)。
+- 终审(opus whole-branch)裁决**可合并**:接口迁移完整无残留、读取下沉行为等价、md/txt 逐字节不变、DocxParser 交错顺序真遍历 XML、测试真造 docx 不 mock 被测层,六项核对通过。留 backlog:docx 水平合并单元格文本按 grid 位重复(不崩、spec 未要求);`locator["para"]` 语义(无消费方)。
+
+涉及文件:`src/agent_lg/rag/parse/docx.py`(新)、`src/agent_lg/rag/parse/{base,markdown,text,models}.py`、`src/agent_lg/rag/{indexer,service}.py`、`tests/unit/rag/parse/test_docx.py`(新)+ `test_{markdown,text}.py`(迁移)、`tests/integration/rag/test_docx_pipeline.py`(新)、`pyproject.toml`/`uv.lock`。全套 1509 passed / 11 skipped。
+
 ## 2026-07-18 — RAG 问题重写(query rewriting)+ 外部标准评测集验证
 
 `feat/rag-query-rewrite` 分支(从 main 871d148 起)。给检索链加可插拔问题重写层,并引入真实问法/外部标准数据集验证其效果。**零新第三方依赖**(复用 create_chat_model)。

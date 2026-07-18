@@ -2,6 +2,25 @@
 
 > 进行中的任务。完成的条目移到 `changelog.md`。
 
+## 最新 —— RAG 文件类型底座:docx 完成(已归档 changelog 2026-07-18)
+
+Spec:`mydocs/specs/2026-07-18-docx-parser-design.md`(本地不追踪)
+Plan:`mydocs/plans/2026-07-18-docx-parser-plan.md`(本地不追踪,4 tasks)
+已并入 main(与 query-rewrite 一并 ff,`871d148`→`6b924d8`),全套 1509 passed / 11 skipped。
+
+- [x] **docx 支持 + Parser 契约改路径**(2026-07-18):`parse(text)`→`parse(path)` 读取下沉,新增 DocxParser(标题→section、表格压平、图片丢弃、底层 XML 保交错顺序)。真实混合库(4 docx + 108 md)增量入库 + 检索实战验证通过。
+
+**文件类型底座后续线路**(非阻塞,按真实需求推进):
+- **pdf 支持**:复用"parser 收路径"二进制入口,加 pdf parser。取舍待 brainstorm:纯文本层 pdf(pdfplumber)vs 扫描件 OCR(量级大)。
+- **excel 支持**:同上。取舍:表格压平成文本 vs 保留行列结构。
+- **`.doc` 老格式**:当前不支持(落兜底 skip)。触发:真有 .doc 需求。
+- docx **水平合并单元格**文本按 grid 位重复(终审 backlog,spec 未要求,不崩)。
+
+**检索增强后续**(独立于文件类型):
+- **hybrid(BM25 + 向量 RRF 融合)**:真实问法 baseline 召回天花板低,BM25 补术语鸿沟预期比问题重写更有效;`rrf_fuse` 纯函数已就位可复用。需 brainstorm:rank_bm25 vs qdrant 原生 sparse。
+- **duretrieval sweep 重跑**:上轮 rerank 档因 LLM 调用无超时卡死,需先给 rerank/sweep 加超时保护再跑完整对照。
+- rewrite backlog 策略(decomposition/step-back/HyDE/self-query)+ `rewrite_strategy` 收敛成 enum(终审 M2)。
+
 ## 上下文链路重构 3a 完成（已归档 changelog 2026-07-16）
 
 - [x] **上下文组装内聚(3a):base_state_fields 单一权威**（2026-07-16，feat/context-assembly-cohesion 分支）：新增 `context/assembly.py::base_state_fields()`，`initial_react_state` 与 `apply_to_checkpointer` 改用它，消灭字段清单手抄 drift。反射守护测锁漂移。
