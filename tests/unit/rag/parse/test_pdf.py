@@ -35,3 +35,42 @@ class TestPdfParserSkeleton:
         assert "first body line" in texts
         assert "second body line" in texts
         assert all(b.kind == BlockKind.TEXT for b in doc.blocks)
+
+
+class TestPdfHeadingDetection:
+    def test_font_size_headings(self, tmp_path: Path) -> None:
+        """大字号加粗→HEADING,字号分档映射 level;正文→TEXT。"""
+        def draw(c):
+            c.setFont("Helvetica-Bold", 20)
+            c.drawString(72, 740, "Big Title")
+            c.setFont("Helvetica-Bold", 14)
+            c.drawString(72, 710, "Section Head")
+            c.setFont("Helvetica", 10)
+            # 多行正文,让 10pt 成为字号众数(base_size)
+            c.drawString(72, 680, "body text line one here now")
+            c.drawString(72, 660, "body text line two here now")
+            c.drawString(72, 640, "body text line three here")
+        p = _make_pdf(tmp_path, draw)
+        doc = PdfParser().parse(p, source="t.pdf")
+        by_text = {b.text: b for b in doc.blocks}
+        assert by_text["Big Title"].kind == BlockKind.HEADING
+        assert by_text["Section Head"].kind == BlockKind.HEADING
+        # 字号分档:20 → level 1,14 → level 2
+        assert by_text["Big Title"].level == 1
+        assert by_text["Section Head"].level == 2
+        # 正文仍是 TEXT
+        assert by_text["body text line one here now"].kind == BlockKind.TEXT
+
+    def test_bold_body_not_heading(self, tmp_path: Path) -> None:
+        """字号=基准的加粗行不是标题(size > base_size 是必要条件)。"""
+        def draw(c):
+            c.setFont("Helvetica", 10)
+            c.drawString(72, 740, "normal body line alpha here")
+            c.drawString(72, 720, "normal body line beta here")
+            c.drawString(72, 700, "normal body line gamma here")
+            c.setFont("Helvetica-Bold", 10)  # 同字号,仅加粗
+            c.drawString(72, 680, "bold same size line")
+        p = _make_pdf(tmp_path, draw)
+        doc = PdfParser().parse(p, source="t.pdf")
+        by_text = {b.text: b for b in doc.blocks}
+        assert by_text["bold same size line"].kind == BlockKind.TEXT

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,6 +18,25 @@ import pdfplumber
 from agent_lg.rag.parse.models import Block, BlockKind, ParsedDocument
 
 _logger = logging.getLogger(__name__)
+
+
+def _mode(values: list[float]) -> float:
+    """众数;并列取较大值(字号偏大更可能是标题信号,保守偏高)。
+
+    前置条件:values 非空(调用方须先判空)。空列表会在 max() 抛 ValueError。
+    """
+    counts = Counter(values)
+    top = max(counts.values())
+    return max(v for v, n in counts.items() if n == top)
+
+
+def _median(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    s = sorted(values)
+    n = len(s)
+    mid = n // 2
+    return s[mid] if n % 2 else (s[mid - 1] + s[mid]) / 2
 
 
 @dataclass
@@ -57,18 +77,47 @@ class PdfParser:
         return out
 
     def _line_signals(self, ln: dict, text: str) -> _Line:
-        """从 extract_text_lines 的一行算派生信号。Task 2 用 chars 算 size/bold。"""
+        """从 extract_text_lines 的一行算派生信号:字号众数 + 是否加粗。"""
+        chars = ln.get("chars") or []
+        # size 为 None/0 的字符极罕见(数据异常),不参与字号众数——过滤掉更稳。
+        sizes = [round(float(c["size"]), 1) for c in chars if c.get("size")]
+        size = _mode(sizes) if sizes else 0.0
+        bold_count = sum(1 for c in chars if "Bold" in (c.get("fontname") or ""))
+        bold = bold_count * 2 > len(chars) if chars else False  # 过半加粗
         return _Line(
             text=text,
             top=float(ln["top"]),
-            size=0.0,   # Task 2 填
-            bold=False,  # Task 2 填
+            size=size,
+            bold=bold,
             width=float(ln["x1"]) - float(ln["x0"]),
         )
 
     def _lines_to_blocks(self, lines: list[_Line]) -> list[Block]:
-        """把行序列转 Block(骨架:全 TEXT,无标题分档)。Task 2 加标题分档。"""
-        return [
-            Block(text=ln.text, kind=BlockKind.TEXT, locator={"top": round(ln.top)})
-            for ln in lines
-        ]
+        """标题判定 + 全文级字号分档,产出 Block 序列。"""
+        text_lines = [ln for ln in lines if not ln.is_table and ln.size > 0]
+        base_size = _mode([ln.size for ln in text_lines]) if text_lines else 0.0
+        base_width = _median([ln.width for ln in text_lines]) if text_lines else 0.0
+
+        # 判为标题的行:size > base_size 且(bold 或 is_short)
+        def is_heading(ln: _Line) -> bool:
+            if ln.is_table or ln.size <= base_size:
+                return False
+            is_short = base_width > 0 and ln.width < base_width * 0.6
+            return ln.bold or is_short
+
+        heading_sizes = sorted(
+            {ln.size for ln in lines if is_heading(ln)}, reverse=True
+        )
+        level_of = {s: i + 1 for i, s in enumerate(heading_sizes)}  # 最大→1
+
+        blocks: list[Block] = []
+        for ln in lines:
+            loc = {"top": round(ln.top)}
+            if ln.is_table:
+                blocks.append(Block(text=ln.text, kind=BlockKind.TEXT, locator=loc))
+            elif is_heading(ln):
+                blocks.append(Block(text=ln.text, kind=BlockKind.HEADING,
+                                    level=level_of[ln.size], locator=loc))
+            else:
+                blocks.append(Block(text=ln.text, kind=BlockKind.TEXT, locator=loc))
+        return blocks
