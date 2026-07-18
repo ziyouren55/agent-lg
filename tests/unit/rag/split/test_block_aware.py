@@ -192,3 +192,23 @@ class TestBlockAwareSplitter:
             BlockAwareSplitter(chunk_size=10, chunk_overlap=20)
         with pytest.raises(ConfigError):
             BlockAwareSplitter(chunk_size=10, chunk_overlap=10)  # 相等也不行
+
+    def test_consecutive_headings_no_duplicate_body(self) -> None:
+        # Bug1 回归:连续 HEADING 之间的正文,overlap 携带下不得被反复 emit。
+        # 复现 problems 里 [heading, text, heading, heading, heading] 序列。
+        from agent_lg.rag.split.block_aware import BlockAwareSplitter
+
+        doc = _doc(
+            [
+                Block(text="H1", kind=BlockKind.HEADING, level=1),
+                Block(text="the only body paragraph here", kind=BlockKind.TEXT),
+                Block(text="H2", kind=BlockKind.HEADING, level=2),
+                Block(text="H3", kind=BlockKind.HEADING, level=3),
+                Block(text="H4", kind=BlockKind.HEADING, level=2),
+            ]
+        )
+        # overlap>0 才会触发 overlap 携带路径(Bug1 前提)
+        chunks = BlockAwareSplitter(chunk_size=512, chunk_overlap=5).split(doc)
+        # 那段正文只应出现在一个 chunk(不再 text 相同、section 不同重复出现)
+        hits = [c for c in chunks if "the only body paragraph here" in c.text]
+        assert len(hits) == 1
