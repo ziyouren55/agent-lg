@@ -28,7 +28,7 @@ from agent_lg.rag.splitter import Chunk
 
 _logger = logging.getLogger(__name__)
 
-_DEFAULT_PATTERNS = ("*.md", "*.markdown", "*.txt")
+_DEFAULT_PATTERNS = ("*.md", "*.markdown", "*.txt", "*.docx")
 
 
 @dataclass(frozen=True)

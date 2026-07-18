@@ -156,6 +156,7 @@ class TestBuildParserAndSplitter:
 
         monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "https://x.com/v1")
         monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "sk-x")
+        from agent_lg.rag.parse.docx import DocxParser
         from agent_lg.rag.parse.markdown import MarkdownParser
         from agent_lg.rag.parse.text import TextParser
         from agent_lg.rag.service import build_parser
@@ -164,6 +165,7 @@ class TestBuildParserAndSplitter:
         assert isinstance(build_parser(Path("a.markdown")), MarkdownParser)
         assert isinstance(build_parser(Path("a.txt")), TextParser)
         assert isinstance(build_parser(Path("a.log")), TextParser)  # 兜底
+        assert isinstance(build_parser(Path("a.docx")), DocxParser)
 
     def test_build_splitter_injects_settings(self, monkeypatch) -> None:
         monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "https://x.com/v1")

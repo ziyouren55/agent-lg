@@ -14,6 +14,7 @@ from pathlib import Path
 from agent_lg.llm.factory import create_chat_model
 from agent_lg.rag.embedding import Embedder, OpenAIEmbedder
 from agent_lg.rag.parse.base import Parser
+from agent_lg.rag.parse.docx import DocxParser
 from agent_lg.rag.parse.markdown import MarkdownParser
 from agent_lg.rag.parse.text import TextParser
 from agent_lg.rag.pipeline import Retriever
@@ -35,8 +36,11 @@ def build_embedder(settings: RagSettings) -> Embedder:
 
 def build_parser(path: Path) -> Parser:
     """按扩展名选 Parser。换格式支持 = 这里加分支。"""
-    if path.suffix.lower() in (".md", ".markdown"):
+    suffix = path.suffix.lower()
+    if suffix in (".md", ".markdown"):
         return MarkdownParser()
+    if suffix == ".docx":
+        return DocxParser()
     return TextParser()  # .txt 及其他文本兜底
 
 
