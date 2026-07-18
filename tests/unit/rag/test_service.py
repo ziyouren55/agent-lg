@@ -166,6 +166,8 @@ class TestBuildParserAndSplitter:
         assert isinstance(build_parser(Path("a.txt")), TextParser)
         assert isinstance(build_parser(Path("a.log")), TextParser)  # 兜底
         assert isinstance(build_parser(Path("a.docx")), DocxParser)
+        from agent_lg.rag.parse.pdf import PdfParser
+        assert isinstance(build_parser(Path("a.pdf")), PdfParser)
 
     def test_build_splitter_injects_settings(self, monkeypatch) -> None:
         monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "https://x.com/v1")

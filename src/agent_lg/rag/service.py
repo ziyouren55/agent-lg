@@ -16,6 +16,7 @@ from agent_lg.rag.embedding import Embedder, OpenAIEmbedder
 from agent_lg.rag.parse.base import Parser
 from agent_lg.rag.parse.docx import DocxParser
 from agent_lg.rag.parse.markdown import MarkdownParser
+from agent_lg.rag.parse.pdf import PdfParser
 from agent_lg.rag.parse.text import TextParser
 from agent_lg.rag.pipeline import Retriever
 from agent_lg.rag.rerank.base import Reranker
@@ -41,6 +42,8 @@ def build_parser(path: Path) -> Parser:
         return MarkdownParser()
     if suffix == ".docx":
         return DocxParser()
+    if suffix == ".pdf":
+        return PdfParser()
     return TextParser()  # .txt 及其他文本兜底
 
 

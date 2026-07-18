@@ -24,7 +24,7 @@ class Block(BaseModel):
 
     text: str  # 块的文本内容
     kind: BlockKind  # 切分层据此保护代码块 / 识别标题边界
-    level: int | None = None  # 标题层级（HEADING 时 1~9：md 1~6，docx Heading 1~9/Title=1）；非标题为 None
+    level: int | None = None  # 标题层级（HEADING 时：md 1~6，docx Heading 1~9/Title=1，pdf 字号分档 1~N）；非标题为 None
     locator: dict[str, object] = Field(default_factory=dict)
     # 定位信息，各格式填各自的（md: {"line": N}）。本轮留位，无消费方（Future: 命中跳原文）。
 
