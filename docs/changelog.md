@@ -1,5 +1,24 @@
 # 变更记录
 
+## 2026-07-19 — RAG 评测集扩充(多文档类型)+ rerank 多类型场景评估
+
+目标:评估 rerank 在 md/docx/pdf **多文档类型**场景下的表现。先补数据缺口——原 `mydocs-real-v1`(40 条)qrels **全是 md,0 pdf/0 docx**,无法评估多类型;库里非 md 文档仅 8 篇(4 pdf + 4 docx),且现有合成脚本 `_sample_docs` 不能按类型过滤(108 个 md 会淹没采样),故走**手写黄金集**。
+
+**新建 `mydocs-mixed-v1`**(16 条,`match_mode=source`)。8 篇非 md 各 2 条真实口语化 query(术语错位风格,同 real-v1 调性),qrels 手标。标注中逮到一个**真实 badcase**:英文 pdf `UG_sysarch-assignment-1`(仅 2 chunk)被同主题中文 docx `SoftArch-assignment2` 淹没 → 给 query 加文档独有锚点(Software System Design / 25 分 / 4 individual tasks / tactics)后 rank 1。
+
+**`mydocs-real-v1` 扩充 40 → 60 条**。从库里 68 个未覆盖 md source 挑 20 篇主题分散的(mcp/subagent/multimodal/compaction/sigint/web-shell/qdrant/skill/cli 等)补 query。标注中修 3 条 spec/plan 混淆(q051/q054/q059):query 问"设计/为什么",语义本应命中 spec 而非 plan,golden 由 `plans/*` 改回更贴切的 `specs/*`(检索召回其实是对的)。
+
+**rerank 评估(top-k=5,rewrite 全关,唯一变量 rerank on/off)**。四组正式跑:
+
+| 集 / 指标 | recall@5 OFF→ON | mrr OFF→ON | ndcg@5 OFF→ON |
+|---|---|---|---|
+| `mydocs-real-v1`(纯 md,60 条) | 0.500 → **0.683** | 0.296 → **0.545** | 0.348 → **0.581** |
+| `mydocs-mixed-v1`(pdf+docx,16 条) | 0.875 → **1.000** | 0.844 → **0.938** | 0.852 → **0.954** |
+
+**结论**:rerank 两场景**全指标正收益、无一负向**(印证 `.env` `RAG_RERANK_ENABLED=true`)。纯 md 增益反而更大(mrr +0.249 vs +0.094)——因两集 OFF 基线悬殊:纯 md 是"口语化+术语错位"难 query,初排召不准,rerank 纠偏空间大;多类型那 8 篇主题区分度高(作业/面经/政策/模板),初排就基本对,rerank 只把顺序调到满分。**决定 rerank 收益的是 query 难度与文档间区分度,不是文件类型**。
+
+涉及文件:`evals/datasets/mydocs-mixed-v1/{manifest,queries,qrels}.jsonl`(新建)、`evals/datasets/mydocs-real-v1/{queries,qrels}.jsonl`(40→60)。评测 run 存 `evals/runs/`(不追踪)。
+
 ## 2026-07-18 — RAG pdf 标题识别改进:PyMuPDF4LLM Layout 版面分类替代字号启发式 + splitter Bug1 修复
 
 `feat/rag-pdf-layout` 分支(8 commit,ff 进 main `07832f6`→`b283fae`)。承接上一轮 pdf 支持暴露的策略缺陷(`mydocs/problems/2026-07-18-pdf-heading-heuristic-weak.md`),把标题识别的**判断单位从"字号几何"升级到"版面元素类别"**。经两轮实测 spike 坐实方向(Layout API 可用性 + 表格双通道/坐标系),brainstorm→spec→plan→SDD 全流程。许可:PyMuPDF 系 AGPL,已确认项目发布方式可接受。

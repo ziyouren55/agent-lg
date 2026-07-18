@@ -18,7 +18,8 @@ Spec/Plan/手测/problems 均在 `mydocs/`(本地不追踪)。docx + pdf 均已�
 - pdf 去重用行 top 单点落 bbox 区间(跨表格边界理论可漏,真实文档若边缘行重复可改区间重叠)。
 
 **检索增强后续**(独立于文件类型):
-- **hybrid(BM25 + 向量 RRF 融合)**:真实问法 baseline 召回天花板低,BM25 补术语鸿沟预期比问题重写更有效;`rrf_fuse` 纯函数已就位可复用。需 brainstorm:rank_bm25 vs qdrant 原生 sparse。
+- [x] **rerank 多文档类型评估**(2026-07-19):新建 `mydocs-mixed-v1`(16 条 pdf+docx 手写黄金集)+ `mydocs-real-v1` 扩 40→60。四组 on/off 实测 rerank 全指标正收益,纯 md 增益更大(初排更难)。见 changelog。
+- **hybrid(BM25 + 向量 RRF 融合)**:真实问法 baseline 召回天花板低(纯 md OFF recall@5 仅 0.50),BM25 补术语鸿沟预期比问题重写更有效;`rrf_fuse` 纯函数已就位可复用。需 brainstorm:rank_bm25 vs qdrant 原生 sparse。
 - **duretrieval sweep 重跑**:上轮 rerank 档因 LLM 调用无超时卡死,需先给 rerank/sweep 加超时保护再跑完整对照。
 - rewrite backlog 策略(decomposition/step-back/HyDE/self-query)+ `rewrite_strategy` 收敛成 enum(终审 M2)。
 

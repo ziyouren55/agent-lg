@@ -1,0 +1,5 @@
+{
+  "name": "mydocs-mixed-v1",
+  "match_mode": "source",
+  "note": "手写黄金集,专测 pdf/docx 多文档类型下的检索(含 rerank)。8 篇非 md 文档(4 pdf + 4 docx)各 2 条真实口语化 query,共 16 条,qrels 手标。用于与纯 md 的 mydocs-real-v1 对比 rerank 在多文档类型下的表现。source=手标的命中文档。"
+}

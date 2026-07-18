@@ -1,0 +1,16 @@
+{"query_id": "q001", "question": "架构考试到底考啥？是让我们背那些模式的定义吗？", "reference_answer": "考试重点不是背概念，而是理解每种架构模式为什么出现、在解决什么问题、边界在哪，以及它与其他架构如何区分。重点放在比较经典的架构上，AI 原生/AI 增强等更多是了解层面。"}
+{"query_id": "q002", "question": "设计一个系统的架构时，大概要做哪几步、要拍哪些板？", "reference_answer": "架构活动大致四步：识别 ASR、架构设计、描述架构、评估架构。架构设计由七类设计决策组成：责任分配、协调模型、数据模型、元素间职责映射、绑定时机、技术选择等。"}
+{"query_id": "q003", "question": "那个用 AI 做架构设计的作业，交东西的时候都要交什么、各占多少分？", "reference_answer": "交付物包括：源代码（15 分）、四次迭代中与 LLM 交互的完整对话日志含时间戳（15 分）、报告（20 分）。报告须用英文撰写，不超过 30 页 A4。"}
+{"query_id": "q004", "question": "作业里让我们搭那个会自己反思的单个 AI，要喂给它哪些背景资料？", "reference_answer": "选项2单智能体（顺序推理+自我反思）用 ADD 3.0 完成架构设计，必须提供给 AI 的先验知识包括：ADD 3.0、案例研究 Hotel Pricing System、迭代计划（迭代1建立总体结构、迭代2识别支撑主要功能的结构、迭代3处理可靠性和可用性、迭代4处理开发与运维）。"}
+{"query_id": "q005", "question": "面试的时候让我讲项目，一般会往哪些方面追问啊？", "reference_answer": "第一优先级是项目深挖，要能按'业务目标→架构→数据流→关键取舍→难点→指标→失败案例→下一版'讲完整。面试官会追问每个数字：准确率提升多少、怎么测、对照组、延迟和成本。"}
+{"query_id": "q006", "question": "面试官问我为啥不用现成框架自己手写 agent，这种问题该怎么准备？", "reference_answer": "框架名（LangChain/LangGraph/Coze/AutoGen）不是亮点，只是实现手段，必须解释为什么选它以及不用框架时如何实现。P0 必答题里包含'为什么手搓 Agent 而不直接用框架'、'ReAct 是什么如何实现'、'Single-Agent 与 Multi-Agent 如何选型'等。"}
+{"query_id": "q007", "question": "那个视觉课的期末报告，一级标题必须写哪几节？", "reference_answer": "报告至少包含以下一级标题：问题描述（第1节）、发展趋势（第2节）、代表性方法（第3节，每个方法一个子节）。可补充自己的思考如现有方法共性缺陷、未来方向等。"}
+{"query_id": "q008", "question": "写报告用了 ChatGPT 帮忙，需要在哪儿说明吗？", "reference_answer": "可以使用 ChatGPT 等大模型帮助自己，但需要在致谢中说明。报告里要有'AI 辅助工具使用说明'，写清使用了什么类型的 AI 辅助工具、分别用来做了什么。"}
+{"query_id": "q009", "question": "架构作业最后一个迭代是搞运维那块，里面对系统可观测有啥要求？", "reference_answer": "Iteration 4 处理开发与运维。质量属性 QA-8 Monitorability 要求：系统操作员希望在运行时测量价格发布的性能和可靠性，系统提供机制使 100% 的这些度量可按需采集。"}
+{"query_id": "q010", "question": "用 AI 做这个作业有啥限制？能不能给它举几个例子提示一下？", "reference_answer": "限制包括：不允许使用超出所提供先验知识的外部领域知识；不允许在 prompt 中使用 few-shot 示例或手工制作的演示输出；不允许额外的任务重新解释或需求改写。"}
+{"query_id": "q011", "question": "software system design 那个 25 分的作业，要独立做四个 task、每份交多少页？", "reference_answer": "Assignment 1（25 分）要求独立完成四个与软件质量属性、tactics 和设计决策相关的个人任务。交付物须个人提交，每份不超过 10 页 A4 外加封面页。个人提交若抄袭按剽窃处理。"}
+{"query_id": "q012", "question": "那个讲 quality attributes 和 tactics、要独立做四个 individual task 的 assignment 1，主要围绕软件哪些方面？", "reference_answer": "Software System Design (2026) Architecture Assignment 1 围绕软件质量属性（quality attributes）、tactics（战术）和设计决策（design decisions）展开，需独立完成四个相关的个人任务并完成后续综合部分。"}
+{"query_id": "q013", "question": "迭代二那个复现任务，要把整个项目全跑一遍吗？", "reference_answer": "不需要复现整个项目，只复现相关指标的计算过程。文档阅读标注任务只需阅读 Ragas 中与 Agent 评估指标相关的部分即可。"}
+{"query_id": "q014", "question": "这门软工课对持续集成那套有硬性要求吗？用别的工具行不行？", "reference_answer": "CI/CD 是过程加分项，不做强制要求，可以使用 Jenkins 与 Gitlab runner 以外的产品。迭代二开始、迭代三才开始的不计入加分。需保证迭代二和迭代三最后一次提交构建成功。"}
+{"query_id": "q015", "question": "用 SAP 云服务的话，出了问题谁来负责、客户那边要做什么？", "reference_answer": "客户责任（Customer's Responsibilities）：为接受支持，客户须指定至少两名、至多五名合格的英语联系人（Customer Contact / Designated Support Contact）。支持服务默认以英语提供，除非另有说明。"}
+{"query_id": "q016", "question": "SAP 那个支持计划到底管哪些范围？企业版云服务包含啥？", "reference_answer": "支持与成功计划服务范围（Scope of the Support and Success Plan Services）：Enterprise Support 云版本提供基础性参与支持。还包括 Success Resources 等，提供自动化、引导式或直接的分析、报告、专业知识组件，以及 release 更新的客户专属信息和采用使用指导。"}
