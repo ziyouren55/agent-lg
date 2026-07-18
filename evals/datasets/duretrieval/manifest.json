@@ -1,0 +1,5 @@
+{
+  "name": "duretrieval",
+  "match_mode": "source",
+  "note": "C-MTEB/DuRetrieval(中文百科长文)采样。source=文档 id。人工标注 qrels。需配 RAG_QDRANT_COLLECTION=duretrieval 独立索引。"
+}
