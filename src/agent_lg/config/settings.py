@@ -134,6 +134,12 @@ class Settings(BaseSettings):
     archive_enabled: bool = Field(default=True, alias="AGENT_LG_ARCHIVE_ENABLED")
     archive_dir: str = Field(default="", alias="AGENT_LG_ARCHIVE_DIR")
 
+    memory_enabled: bool = Field(default=True, alias="AGENT_LG_MEMORY_ENABLED")
+    memory_dir: str = Field(default="", alias="AGENT_LG_MEMORY_DIR")
+    memory_recall_top_k: int = Field(default=5, alias="AGENT_LG_MEMORY_RECALL_TOP_K")
+    memory_extract_enabled: bool = Field(default=True, alias="AGENT_LG_MEMORY_EXTRACT_ENABLED")
+    memory_freshness_warn_days: int = Field(default=7, alias="AGENT_LG_MEMORY_FRESHNESS_WARN_DAYS")
+
     tool_timeout_default_sec: float = Field(
         default=30.0, alias="TOOL_TIMEOUT_DEFAULT_SEC"
     )
