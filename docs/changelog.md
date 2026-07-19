@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-07-19 — 工具执行人工审批系统(MVP)+ 审批 SIGINT 修复 + reflect 连线暂切
+
+`feat/tool-permission` 分支(12 commit,`--no-ff` 合入 main `baf53b3`→`ed4cc9a`)。给 agent 的工具执行加人工审查关口——写/执行类工具执行前暂停问人(allow/deny),只读类放行。对标 cc(`bridgePermissionCallbacks`)/oc(`permission/index.ts`)的"工具白名单 + 危险操作弹确认",两者核心一致:三档决策 + Promise 挂起 + 核心不认识 UI。全流程 brainstorm→spec→plan→SDD(6 task 各 spec+质量双 review)→opus 整分支终审。spec/plan/problems/手测均在 `mydocs/`(本地不追踪)。
+
+**审批系统 MVP**。新建 `src/agent_lg/permissions/` 纯决策子包(不依赖 tools/cli/graphs/runtime):`rules.py::evaluate` 短路纯函数(safety→工具名 deny→ask→matcher→allow→默认档→passthrough归一ask,deny/safety 优先于 allow 的 fail-safe)、`defaults.py::is_sensitive` 不可绕过的 safety_check(rm -rf/sudo/写 .git、.claude、.ssh 等,即使 session always 也强制 ask)、`matchers.py` 内容 glob matcher(框架不懂命令/路径,交工具自解释)、`pending.py::PendingApprovals`(request_id→asyncio.Future 注册表,竞速守卫,web 未来复用只换 transport)、`gate.py::check_permission` 编排。默认档:只读(read_file/glob_search/doc_search/web_search/task_write/spawn_subagent)allow、写与执行(write_file/run_shell)ask。
+
+**挂起机制:wrap_tool 内 await Future,对 LangGraph 图零侵入**(不用 interrupt——它依赖 checkpoint 重放节点会与既有 astream_events/cancel/recursion 补偿纠缠)。审批点插在 `wrap_tool._runner`(统一关口,内置/RAG/MCP/subagent 工具全经此,无绕过);ask 时发 `adispatch_custom_event("permission_asked")` + await future,CLI renderer 监听问 stdin,答案经注册表回填。审批 await 在工具 wait_for timeout 之外(等人可无限等)。settings 开关 `PERMISSION_ENABLED`(默认开)+ oneshot/非交互(interactive=False)降级 allow 不挂起(显式判定+日志)。记忆:once/session(内存)。**留 backlog(已铺路)**:web 审批(复用注册表+DTO+事件三件套)、subagent 权限收窄、配置持久化、PermissionMode、reject_all 接进 turn 级 cancel(并发审批兜底)、safety 多空格/管道变体。
+
+**手测揪出并修复 2 个 SIGINT bug**(逻辑层测不到的键盘交互,systematic-debugging 定位)。① 审批 Ctrl+C 曾被 `except BaseException` 吞成 deny(KI/CancelledError 是 BaseException 非 Exception 子类)→ 工具 error → 图继续 → 误触发 reflect;② 收窄后裸 raise KI 又崩顶层(审批用裸 PromptSession,重犯 2026-07-08 已修的 pt 默认 c-c binding 抛 KI 坑)。终修:审批 PromptSession 装自定义 c-c binding(复用 StdinInputSource 范式)`cancel_event.set()+app.exit()`,Ctrl+C 走既有软路径,与"任务期 Ctrl+C"完全同构(走同一套 cancel 补偿,Part 序列逐字一致)。诊断存 `mydocs/problems/2026-07-19-approval-prompt-bare-session-sigint.md`。
+
+**reflect 连线暂时切断**(`08b6f9b`)。手测发现"多次取消同一命令后正常问答必触发 reflect",复现坐实根因:`_repeated_tool_args` 规则只比 ToolCall 签名、不看调用是否被取消/失败——反复调同一命令+取消,cancel 补偿留下的重复 ToolCall(status=cancelled)被误判为 agent 卡死。对照实验证明与审批/取消机制无关,是规则本身语义缺陷。切断:`route_after_agent` 直接 END,不调 should_reflect。**零删除**——reflect 节点/边/state 字段全保留,恢复只需还原一个分支;4 个断言 reflect 行为的测试标 `xfail(strict=True)`(恢复时提醒取消)。reflect 最终去留(彻底移除/保持切断/改按调用结果过滤)待决。
+
+全套 1565 passed / 4 xfailed / 0 failed。涉及文件:`src/agent_lg/permissions/*`(新子包)、`tools/wrap.py`(接入)、`cli/{render,permission_prompt,repl,main}.py`、`config/settings.py`、`graphs/react.py`(reflect 切断)、对应 tests。
+
 ## 2026-07-19 — RAG 评测集扩充(多文档类型)+ rerank 多类型场景评估
 
 目标:评估 rerank 在 md/docx/pdf **多文档类型**场景下的表现。先补数据缺口——原 `mydocs-real-v1`(40 条)qrels **全是 md,0 pdf/0 docx**,无法评估多类型;库里非 md 文档仅 8 篇(4 pdf + 4 docx),且现有合成脚本 `_sample_docs` 不能按类型过滤(108 个 md 会淹没采样),故走**手写黄金集**。
