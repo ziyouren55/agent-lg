@@ -1,7 +1,7 @@
 import asyncio
 import pytest
 from agent_lg.permissions.models import ApprovalReply
-from agent_lg.permissions.pending import PendingApprovals
+from agent_lg.permissions.pending import PendingApprovals, ApprovalCancelled
 
 @pytest.mark.asyncio
 async def test_create_and_resolve():
@@ -30,7 +30,7 @@ async def test_reject_all_fails_pending():
     p = PendingApprovals()
     fut = p.create("r1")
     p.reject_all("turn_cancelled")
-    with pytest.raises(Exception):
+    with pytest.raises(ApprovalCancelled):
         await fut
     # reject 後注册表清空
     assert p.resolve("r1", ApprovalReply(decision="allow")) is False
