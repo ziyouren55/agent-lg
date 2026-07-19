@@ -3,13 +3,17 @@
 decode_choice 纯函数（键→reply）单测覆盖；
 prompt_and_resolve 读键盘走手测清单（mydocs/manual-tests/permission.md）。
 
-非法输入（含 Ctrl+C / EOF / 空行）安全默认 deny（fail-safe）：
-  decode_choice 对任何非 "1"/"2" 键均返 deny。
-  prompt_and_resolve 的 except BaseException 兜底同样 deny，不让审批交互
-  崩掉整个 render 循环。
+异常语义：
+  KeyboardInterrupt / asyncio.CancelledError：取消信号，必须穿透到 REPL 整轮
+    取消逻辑（SIGINT → cancel token → CancelledError 穿透 → cancel 补偿路径）。
+    不 resolve future——REPL 的 cancel 补偿（gate finally discard + turn 级补偿）
+    会接管清理。
+  Exception（含 EOFError/Ctrl+D、空行、键盘读失败）：fail-safe deny，
+    不让审批交互崩掉 render 循环。
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from prompt_toolkit import PromptSession
@@ -40,16 +44,23 @@ async def prompt_and_resolve(request: ApprovalRequest) -> None:
     """读单键 1/2/3，resolve 对应 pending future。
 
     用 prompt_toolkit PromptSession + patch_stdout 保证与 Rich 输出兼容。
-    任何异常（EOF / KeyboardInterrupt / 键盘读失败）均 fail-safe 为 deny，
-    不让交互崩掉 render 循环。
+
+    - 正常输入 / Exception（EOF/Ctrl+D 等）→ resolve future（fail-safe deny）。
+    - KeyboardInterrupt / asyncio.CancelledError → 不 resolve，直接 raise，
+      穿透到 REPL 整轮取消逻辑。
     """
     try:
         session: PromptSession[str] = PromptSession()
         with patch_stdout():
             raw = await session.prompt_async("选择 [1/2/3] > ")
         key = raw.strip()
-    except BaseException:
-        # EOF / KeyboardInterrupt / PromptSession 失败 → 安全默认 deny
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        # Ctrl+C / 取消信号：必须穿透到 REPL 整轮取消逻辑，绝不吞成 deny。
+        # 穿透前不 resolve future——REPL 的 cancel 补偿（gate finally discard +
+        # turn 级补偿）会接管清理。
+        raise
+    except Exception:
+        # EOF（Ctrl+D）/ 空行 / PromptSession 失败 → fail-safe deny
         _logger.debug("permission prompt 读键盘失败，fail-safe deny (request_id=%s)", request.request_id)
         key = "3"
     get_pending().resolve(request.request_id, decode_choice(key))
