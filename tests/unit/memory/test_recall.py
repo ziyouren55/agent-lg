@@ -21,7 +21,7 @@ class FakeClient:
     def __init__(self, selected_files: list[str]) -> None:
         self._selected = selected_files
 
-    async def call_structured(self, *, schema, system, messages):
+    async def call_structured(self, *, schema: type, system: str, messages: list) -> StructuredResult:
         return StructuredResult(
             parsed=RecallSelection(selected_files=self._selected),
             raw=None,
@@ -31,14 +31,14 @@ class FakeClient:
 class RaisingClient:
     """Simulates an LLM network/parse error."""
 
-    async def call_structured(self, *, schema, system, messages):
+    async def call_structured(self, *, schema: type, system: str, messages: list) -> StructuredResult:
         raise RuntimeError("LLM failure")
 
 
 class NoneClient:
     """Simulates parse failure (parsed is None)."""
 
-    async def call_structured(self, *, schema, system, messages):
+    async def call_structured(self, *, schema: type, system: str, messages: list) -> StructuredResult:
         return StructuredResult(parsed=None, raw=None)
 
 
@@ -238,8 +238,8 @@ async def test_recall_freshness_note_injected_for_old_memory(tmp_path):
     out = await recall_memories(
         store=store, client=client, query="q", top_k=5, freshness_warn_days=7
     )
-    # The warning should mention days or "核实"
-    assert "核实" in out or "天前" in out
+    # The warning should mention BOTH days count and "核实"
+    assert "核实" in out and "天前" in out
 
 
 @pytest.mark.asyncio
@@ -257,6 +257,57 @@ async def test_recall_no_freshness_note_for_recent_memory(tmp_path):
     client = FakeClient(["fresh-mem.md"])
     out = await recall_memories(
         store=store, client=client, query="q", top_k=5, freshness_warn_days=7
+    )
+    assert "核实" not in out
+    assert "天前" not in out
+
+
+# ---------------------------------------------------------------------------
+# recall_memories — deterministic today injection
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_recall_freshness_note_deterministic_today_present(tmp_path):
+    """today= injection: created_at 2026-01-01, today 2026-01-10, warn_days 7 → note present."""
+    store = MemoryStore(tmp_path)
+    store.write(Memory(
+        name="old-inject",
+        description="injectable today test",
+        type="reference",
+        created_at="2026-01-01",
+        body="some old content",
+    ))
+    client = FakeClient(["old-inject.md"])
+    out = await recall_memories(
+        store=store,
+        client=client,
+        query="q",
+        top_k=5,
+        freshness_warn_days=7,
+        today="2026-01-10",  # 9 days after created_at — exceeds warn_days=7
+    )
+    assert "核实" in out and "天前" in out
+
+
+@pytest.mark.asyncio
+async def test_recall_freshness_note_deterministic_today_absent(tmp_path):
+    """today= injection: created_at 2026-01-01, today 2026-01-05, warn_days 7 → note absent."""
+    store = MemoryStore(tmp_path)
+    store.write(Memory(
+        name="recent-inject",
+        description="injectable today test",
+        type="reference",
+        created_at="2026-01-01",
+        body="some recent content",
+    ))
+    client = FakeClient(["recent-inject.md"])
+    out = await recall_memories(
+        store=store,
+        client=client,
+        query="q",
+        top_k=5,
+        freshness_warn_days=7,
+        today="2026-01-05",  # 4 days after created_at — within warn_days=7
     )
     assert "核实" not in out
     assert "天前" not in out

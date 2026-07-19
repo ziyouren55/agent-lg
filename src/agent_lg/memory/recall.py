@@ -55,6 +55,7 @@ async def recall_memories(
     query: str,
     top_k: int,
     freshness_warn_days: int,
+    today: str | None = None,
 ) -> str:
     """从记忆库中召回与 query 相关的记忆，返回可直接注入的 system-reminder 字符串。
 
@@ -65,6 +66,8 @@ async def recall_memories(
         4. 读每个文件正文，附新鲜度告警
         5. 拼成 <system-reminder>...</system-reminder> 返回
 
+    today: 可选注入今日日期（"YYYY-MM-DD"），用于确定性测试 freshness 路径。
+           None（默认）时取 datetime.date.today().isoformat()。
     任何 LLM / 解析异常 → warn + 返 ""（降级，不崩）。
     """
     memories = store.list_memories()
@@ -97,14 +100,14 @@ async def recall_memories(
         return ""
 
     # 4. 读正文，附新鲜度告警
-    today = datetime.date.today().isoformat()
+    effective_today = today if today is not None else datetime.date.today().isoformat()
     sections: list[str] = []
     for file_name in selected:
         mem: Memory | None = store.read_memory(file_name)
         if mem is None:
             logger.warning("recall_memories: selected file %r not found, skipping", file_name)
             continue
-        note = _freshness_note(created_at=mem.created_at, today=today, warn_days=freshness_warn_days)
+        note = _freshness_note(created_at=mem.created_at, today=effective_today, warn_days=freshness_warn_days)
         header = f"## {mem.name}{('  ' + note) if note else ''}"
         sections.append(f"{header}\n{mem.body}")
 
