@@ -48,7 +48,6 @@
 - [ ] **scheduler drain() 语义边界**:drain() 不覆盖 drain 开始后新建的 task(schedule 在 drain awaiting 期间起新 task 则不被 drain)。MVP 退出不调 drain(靠 cursor 落盘补),真需要"退出前 drain 干净"时补。
 - [ ] **CursorStore body-`---` 限制**:_parse_frontmatter 用 find("\\n---") 匹配首个 fence,body 含 `---` 行会截断。docstring 已标注,MVP 范围外;真需求出现再改按前两个 fence 精确切。
 - [ ] **B6 隔离测未穿生产路径**:重写的隔离测通过直调 _capturing_assemble 验不变式,未穿 repl/oneshot 生产调用点。可加端到端穿线测。
-- [ ] **recall Part 进 archive 的多轮重放问题**:recall Part 当前进 entry_archive_parts(写 archive)。多轮 web 场景 history_parts 会含上轮召回 Part → 下轮作为历史重放。CLI 路径目前无影响;接通 web 记忆时须决定召回 Part 该不该进 archive/history_parts。
 
 ## 体验 / 工具契约 backlog
 

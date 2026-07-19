@@ -18,6 +18,8 @@
 
 **测试红线均守**。FakeClient 只替 LLM 边界,MemoryStore/scheduler/graph 真跑;缺 key 用 xfail(strict=True) 不静默 skip(B7 E2E);失败一律 warn 不崩主流。全量 1693 passed / 11 skip / 4 xfailed(B7 E2E 无真 key)。
 
+**终审阻塞修复(commit `b9b6996`)——召回改投影层动态注入**。opus 终审发现唯一 merge blocker:召回正文原作 `UserText` 进 `build_turn_inputs` → `inputs.transcript`(operator.add 累积)+ `entry_archive_parts`(写 archive),导致每轮变的召回上下文作为伪历史跨轮重放、并随天数变陈旧持久化到 archive(resume/web 共享会话)。根治:召回下沉到投影层动态注入(对齐 CC「不作为历史消息,而是动态 prompt 注入」)——`graphs/react.py` 的 `build_react_graph`/`_make_call_llm` 加 `recall_provider`,`call_llm` 内投影后临时追加一条 `HumanMessage`,仅本次调用可见,绝不写 transcript(不进 checkpoint 累积/archive),零 memory import 守分层红线;`build_turn_inputs` 去 `recall_reminder` 参数还原污染;`run_turn` 对记忆无感;`memory/assembly.py` 加 per-turn `_recall_holder`(turn 前写、finally 清)。测试重写 `test_recall_wiring` 到新契约(核心不变式:读 checkpoint state 断言召回绝不进 transcript)。
+
 涉及文件:`src/agent_lg/memory/`(新子包,11 文件)、`src/agent_lg/graphs/react.py`(call_llm Callable provider)、`src/agent_lg/cli/repl.py` + `cli/oneshot.py`(接线)、`src/agent_lg/config/settings.py`(memory 配置字段)、`tests/unit/memory/`(全覆盖)、`tests/integration/memory/test_memory_isolation.py`、`tests/e2e/memory/test_memory_e2e.py`。
 
 ## 2026-07-19 — 工具执行人工审批系统(MVP)+ 审批 SIGINT 修复 + reflect 连线暂切
