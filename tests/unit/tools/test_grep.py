@@ -93,8 +93,18 @@ def _real_rg_present() -> bool:
     not _real_rg_present(), reason="真 ripgrep 二进制不在 PATH", strict=True
 )
 def test_grep_rg_path_matches_python(tmp_path, monkeypatch):
-    """rg 路径与 Python 回退输出格式一致（同 pattern 同结果集）。"""
+    """rg 路径本身的行为——必须真正走 rg，不能回退 Python。
+
+    强制断言 _detect_rg() 拿到真 rg 路径并直调 _grep_rg：rg 不在时 _detect_rg
+    返 None，_grep_rg(None, ...) 会抛错 → 测试真失败 → 与 xfail(rg 不在) 匹配。
+    （旧写法调 grep_search 会在 rg 缺席时静默回退 Python 照样 pass，导致
+    XPASS-strict 反而 FAIL——回退层让"rg 测试"永远成功，门控失效。）
+    """
+    from agent_lg.tools.grep import _grep_rg
+
     monkeypatch.chdir(tmp_path)
     (tmp_path / "a.txt").write_text("hello\nworld\n", encoding="utf-8")
-    out = _run(grep_search, pattern="hello")  # 不 force python → 走 rg
-    assert "a.txt:1:hello" in out
+    rg_path = _detect_rg()
+    # rg 不在 → rg_path is None → _grep_rg 拿 None 当二进制路径调用会抛 → 真失败
+    results, _ = _grep_rg(rg_path, "hello", tmp_path.resolve(), None, 100)
+    assert any(r.startswith("a.txt:1:") and "hello" in r for r in results)
