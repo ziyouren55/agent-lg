@@ -16,8 +16,10 @@ from agent_lg.memory.models import (
 # ---------------------------------------------------------------------------
 
 def test_memory_type_values():
-    # MemoryType is a Literal alias; just verify the annotation exists
-    assert MemoryType is not None
+    # MemoryType is a Literal alias — assert its exact value set, not just existence.
+    from typing import get_args
+
+    assert get_args(MemoryType) == ("user", "feedback", "project", "reference")
 
 
 # ---------------------------------------------------------------------------
