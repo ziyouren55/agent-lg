@@ -34,3 +34,11 @@ def test_readonly_tool_never_sensitive():
 def test_relative_ssh_path_sensitive():
     # 回归防护：相对路径 .ssh/config 必须命中（修复 /.ssh/ 漏检后生效）。
     assert is_sensitive("write_file", {"path": ".ssh/config"}) is not None
+
+
+def test_is_sensitive_covers_edit_tools():
+    from agent_lg.permissions.defaults import is_sensitive
+
+    assert is_sensitive("edit_file", {"path": ".git/config"}) is not None
+    assert is_sensitive("multi_edit", {"path": "src/.ssh/key"}) is not None
+    assert is_sensitive("edit_file", {"path": "normal.py"}) is None

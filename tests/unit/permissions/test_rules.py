@@ -1,4 +1,3 @@
-from agent_lg.permissions.models import Decision
 from agent_lg.permissions.rules import Rule, Ruleset, evaluate
 
 def _no_safety(tool_name, args): return None
@@ -46,3 +45,19 @@ def test_matcher_ask():
                          safety_fn=_no_safety, matcher_fn=matcher)
     assert d == "ask"
     assert "git push" in reason
+
+
+def test_new_tool_default_decisions():
+    from agent_lg.permissions.rules import evaluate, Ruleset
+
+    rs = Ruleset()
+    allow_none = lambda tn, a: None  # noqa: E731
+    match_none = lambda tn, a: None  # noqa: E731
+    # 只读放行
+    for tn in ("grep_search", "ls"):
+        d, _ = evaluate(tn, {}, rs, safety_fn=allow_none, matcher_fn=match_none)
+        assert d == "allow", tn
+    # 写要问
+    for tn in ("edit_file", "multi_edit"):
+        d, _ = evaluate(tn, {"path": "x.txt"}, rs, safety_fn=allow_none, matcher_fn=match_none)
+        assert d == "ask", tn

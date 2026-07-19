@@ -70,3 +70,10 @@ class TestRegistryLen:
         assert len(reg) == 0
         reg.register(BuiltinSource())
         assert len(reg) == 1
+
+
+def test_builtin_tools_includes_new_tools() -> None:
+    from agent_lg.tools import BUILTIN_TOOLS
+
+    names = {t.name for t in BUILTIN_TOOLS}
+    assert {"edit_file", "multi_edit", "grep_search", "ls"} <= names
