@@ -26,6 +26,20 @@ def test_resolve_unknown_id_returns_false():
     assert p.resolve("nope", ApprovalReply(decision="allow")) is False
 
 @pytest.mark.asyncio
+async def test_discard_is_idempotent():
+    p = PendingApprovals()
+    fut = p.create("r1")
+    # discard 存在的 id → 从 _pending 移除
+    p.discard("r1")
+    assert "r1" not in p._pending
+    # 再次 discard 同一 id → 不抛异常
+    p.discard("r1")
+    # discard 从未存在的 id → 也不抛异常
+    p.discard("nonexistent")
+    # 保持 future 不 done（discard 不 cancel/set_exception）
+    assert not fut.done()
+
+@pytest.mark.asyncio
 async def test_reject_all_fails_pending():
     p = PendingApprovals()
     fut = p.create("r1")
