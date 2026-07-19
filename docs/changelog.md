@@ -1,5 +1,9 @@
 # 变更记录
 
+## 2026-07-20 — 修记忆提炼/召回 list 字段兼容 JSON 字符串(bedrock 序列化)
+
+手测代码工具时发现记忆后台提炼路2 报 `memory extract: parse failure`——bedrock claude 把 `memories` 数组序列化成 JSON 字符串 `'[{...}]'` 传进 tool_use,pydantic 校验 `list[ExtractedMemory]` 字段收到 `str` → `parsed=None` → 这轮提炼静默作废(不崩主流但记忆功能实际残废)。同源风险:召回选择器 `RecallSelection.selected_files: list[str]` 走同样的 `call_structured`,bedrock 也可能序列化成字符串 → 召回静默失败。根治:两处 list 字段加 `field_validator(mode="before")` 共用 `_coerce_json_list`(str→json.loads,解析失败或非 list→降级空列表,非 str 原样透传)。验证:`model_validate` 是 langchain `with_structured_output(function_calling)` 内部校验入口,validator 在此路径确认触发。补 7 个单测(memories/selected_files 各覆盖 JSON 字符串救回/垃圾降级/正常 list 不受影响)。全量 1739 passed。涉及文件:`src/agent_lg/memory/models.py`、`tests/unit/memory/test_models.py`。
+
 ## 2026-07-20 — 修 media 集成测长期隔离缺陷(全量首次 0 failed)
 
 `test_media_read_integration.py::test_wrapped_read_media_through_toolnode_preserves_attachment` 是一个长期存在的 flaky test(自 commit `0a62b41` 该文件诞生即坏)。根因:测试 `monkeypatch.chdir(tmp_path)` 后,`wrap_tool` 审批关口内部 `get_settings()` 读不到项目根的 `.env` → `LLM_API_KEY` 缺失 → `ConfigError` → 工具返 error ToolMessage(artifact=None) → 断言 `artifact is not None` 挂。全量跑时靠 `get_settings` 的 `lru_cache` 偶然残留带 key 的 Settings 有时通过,单独跑必失败——典型环境依赖导致的伪稳定测试(撞 CLAUDE.md 测试红线精神)。同文件第二个测试 `test_assemble_tools` 作者已踩坑并规避(chdir 前构造 Settings)。修:失败测试在 chdir 前 `setenv LLM_API_KEY + LLM_API_PROVIDER=openai`(直连场景最小配置,避 litellm 网关多字段校验)+ `cache_clear`,finally 再 clear 防污染后续依赖真 .env 的测试。全量回归首次 **1733 passed / 0 failed**(此前一直 1 failed)。涉及文件:`tests/integration/tools/test_media_read_integration.py`。
