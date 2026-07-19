@@ -682,6 +682,9 @@ async def run_repl(args: argparse.Namespace) -> None:
             skill_registry=skill_registry,  # /skill slash 命令复用，避免二次 discover
         )
         repl_holder["repl"] = repl
+        # 权限上下文：REPL 模式 interactive=True，审批挂起等人
+        from agent_lg.permissions.context import set_permission_context
+        set_permission_context(interactive=True)
         await repl.run()
     finally:
         if mcp_manager is not None:

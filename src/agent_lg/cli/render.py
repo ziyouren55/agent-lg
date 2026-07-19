@@ -215,6 +215,23 @@ class PanelRenderer:
             async for event in events:
                 for renderable in self._dispatch(event):
                     self._emit(event, renderable)
+                # permission_asked 事件：渲染面板后异步读键盘等应答。
+                # _dispatch 已产出 Panel（同步），这里在同一事件的迭代位置 await
+                # prompt_and_resolve，此时工具执行挂起在 Future 上，render 循环空闲可读键盘。
+                if (
+                    event.get("event") == "on_custom_event"
+                    and event.get("name") == "permission_asked"
+                ):
+                    from agent_lg.cli.permission_prompt import prompt_and_resolve
+                    from agent_lg.permissions.models import ApprovalRequest
+                    data = event.get("data") or {}
+                    try:
+                        req = ApprovalRequest(**data)
+                        await prompt_and_resolve(req)
+                    except Exception:  # noqa: BLE001
+                        # 构造/读键盘失败 → fail-safe: deny 已在 prompt_and_resolve 里做
+                        # 若连构造都失败（字段缺失），这里不让整个 render 崩
+                        pass
         except BaseException:
             # 异常路径兜底：reflection 节点崩等情况会让 finalize() 不被调用，
             # Live 泄漏会让下一轮终端状态错乱。正常路径不动 _task_live，
@@ -318,6 +335,8 @@ class PanelRenderer:
                 panels.extend(self._render_prune_if_any(event))
                 return panels
         if kind == "on_custom_event":
+            if event.get("name") == "permission_asked":
+                return self._render_permission_panel(event)
             return self._render_subagent_event(event)
         return []
 
@@ -339,6 +358,29 @@ class PanelRenderer:
             Markdown(content),
             title=f"step {self.step} · ⚠️ {reason_label}",
             border_style="red",
+        )]
+
+    def _render_permission_panel(self, event: dict) -> list[ConsoleRenderable]:
+        """permission_asked custom event → 审批请求 Rich Panel。
+
+        显示：工具名 / args_summary / reason / 操作提示（1/2/3）。
+        渲染 Panel 是同步的；读键盘的 prompt_and_resolve 由 render() 在拿到
+        这个 event 后 await（Panel 先显示，再等用户输入）。
+        """
+        data = event.get("data") or {}
+        tool_name = str(data.get("tool_name", "?"))
+        args_summary = str(data.get("args_summary", ""))
+        reason = str(data.get("reason", ""))
+        body = (
+            f"工具：{markup_escape(tool_name)}\n"
+            f"参数：{markup_escape(args_summary)}\n"
+            f"原因：{markup_escape(reason)}\n"
+            f"\n  [bold]1[/bold] 允许一次  [bold]2[/bold] 本会话允许  [bold]3[/bold] 拒绝"
+        )
+        return [Panel(
+            body,
+            title="🔑 审批请求",
+            border_style="magenta",
         )]
 
     def _render_subagent_event(self, event: dict) -> list[ConsoleRenderable]:
