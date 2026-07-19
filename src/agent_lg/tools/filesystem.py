@@ -229,11 +229,12 @@ def _human_size(n: int) -> str:
     """字节数转人类可读（512B / 1.5K / 2.0M / 1.0G）。"""
     if n < 1024:
         return f"{n}B"
+    val: float = n
     for unit in ("K", "M", "G"):
-        n /= 1024
-        if n < 1024:
-            return f"{n:.1f}{unit}"
-    return f"{n:.1f}T"
+        val /= 1024
+        if val < 1024:
+            return f"{val:.1f}{unit}"
+    return f"{val:.1f}T"
 
 
 @tool

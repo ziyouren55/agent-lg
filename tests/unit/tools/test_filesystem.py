@@ -461,3 +461,7 @@ def test_ls_truncates(tmp_path, monkeypatch):
         (tmp_path / f"f{i:02d}.txt").write_text("x", encoding="utf-8")
     out = _run_ls(path=".", max_entries=5)
     assert "truncated" in out
+    # 强断言：正好 5 个条目行 + 1 行截断提示 = 6 行（off-by-one 才能抓住）
+    lines = out.splitlines()
+    entry_lines = [ln for ln in lines if ".txt" in ln and "truncated" not in ln]
+    assert len(entry_lines) == 5
