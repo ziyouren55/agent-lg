@@ -32,7 +32,19 @@ class TestExtractJudgePrompt:
     def test_contains_type_reference(self) -> None:
         assert "reference" in EXTRACT_JUDGE_PROMPT.lower(), "应包含 type=reference"
 
-    # --- WHAT_NOT_TO_SAVE 最关键段 ---
+    # --- WHAT_NOT_TO_SAVE 最关键段 (CC精髓防线) ---
+
+    def test_what_not_to_save_even_if_user_asks(self) -> None:
+        """最关键防线: 即使用户明确要求也不记这些。"""
+        assert "即使用户" in EXTRACT_JUDGE_PROMPT, (
+            "应明确提及「即使用户明确要求也不记」的防线"
+        )
+
+    def test_counter_question_for_nonobvious(self) -> None:
+        """对 PR 列表/变更摘要须反问「什么是非显然的」。"""
+        assert "非显然" in EXTRACT_JUDGE_PROMPT, (
+            "应提及对非显然确认的反问机制"
+        )
 
     def test_contains_claude_md_exclusion(self) -> None:
         """不记 CLAUDE.md 里已有的内容——这是最重要的防重复收集规则。"""
@@ -54,7 +66,7 @@ class TestExtractJudgePrompt:
 
     def test_contains_two_step_save_instruction(self) -> None:
         """应包含两步保存流程：topic 文件 + MEMORY.md 索引。"""
-        assert "MEMORY.md" in EXTRACT_JUDGE_PROMPT or "索引" in EXTRACT_JUDGE_PROMPT, (
+        assert "MEMORY.md" in EXTRACT_JUDGE_PROMPT and "索引" in EXTRACT_JUDGE_PROMPT, (
             "应包含更新 MEMORY.md 索引的两步保存说明"
         )
 
@@ -99,6 +111,6 @@ class TestRememberToolGuidance:
         low = REMEMBER_TOOL_GUIDANCE.lower()
         has_code_exclusion = "代码" in low or "文件路径" in low
         has_claude_md_exclusion = "claude.md" in low
-        assert has_code_exclusion or has_claude_md_exclusion, (
-            "REMEMBER_TOOL_GUIDANCE 应提及不记代码/路径 或 不记 CLAUDE.md 已有内容"
+        assert has_code_exclusion and has_claude_md_exclusion, (
+            "REMEMBER_TOOL_GUIDANCE 应同时提及不记代码/路径 AND 不记 CLAUDE.md 已有内容"
         )
