@@ -2,7 +2,8 @@
 
 设计原则（见 mydocs/specs/2026-07-19-code-editing-search-tools-design.md）：
 - rg 检测跑 --version 确认是真 ripgrep 二进制（防 shell alias/函数劫持）
-- 检测失败回退 os.walk + re，两层都锁 cwd、跳 dotfile 目录、结果上限截断
+- 检测失败回退 os.walk + re，两层都锁 cwd、跳 dot 目录 + _NOISE_DIRS 噪声目录、
+  按全局 max_results 截断（两路径截断语义一致）
 - 只读工具，结构化输出 "相对路径:行号:内容"
 - 失败抛 ToolError
 """
@@ -22,6 +23,13 @@ from agent_lg.errors import ToolError
 _MAX_RESULTS_DEFAULT = 100
 _MAX_RESULTS_HARD = 1000
 _LINE_MAX_CHARS = 200
+
+# Python 回退跳过的噪声目录名（非 dot 的常见依赖/构建产物）。dot 开头的目录
+# 另由 name.startswith(".") 统一跳过。rg 路径靠 .gitignore + 内置 --hidden 关
+# 天然跳这些，Python 回退无 gitignore 感知，用此名单近似对齐两路径行为。
+_NOISE_DIRS = frozenset(
+    {"node_modules", "__pycache__", "dist", "build", ".venv", "venv", "target"}
+)
 
 
 def _detect_rg() -> str | None:
@@ -59,14 +67,17 @@ def _grep_python(
 ) -> tuple[list[str], bool]:
     """os.walk + re 回退。返回 (匹配行列表, 是否截断)。行格式 rel:lineno:content。
 
-    跳过 . 开头的目录段（.git/.venv 等噪声）；只读 utf-8 文本，解码失败/二进制跳过。
+    跳过 . 开头的目录段与 _NOISE_DIRS 名单（node_modules/__pycache__/dist 等）；
+    只读 utf-8 文本，解码失败/二进制跳过。截断按全局 max_results（与 rg 路径一致）。
     """
     cwd = Path.cwd().resolve()
     results: list[str] = []
     walk_root = root if root.is_dir() else root.parent
     for dirpath, dirnames, filenames in os.walk(walk_root):
-        # 原地过滤 dot 目录（阻止 os.walk 下降）
-        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        # 原地过滤 dot 目录 + 噪声目录（阻止 os.walk 下降）
+        dirnames[:] = [
+            d for d in dirnames if not d.startswith(".") and d not in _NOISE_DIRS
+        ]
         for fn in filenames:
             if fn.startswith("."):
                 continue
@@ -90,20 +101,24 @@ def _grep_python(
 def _grep_rg(
     rg_path: str, pattern: str, root: Path, glob: str | None, max_results: int
 ) -> tuple[list[str], bool]:
-    """调 rg 二进制。返回 (匹配行列表, 是否截断)。行格式 rel:lineno:content。"""
+    """调 rg 二进制。返回 (匹配行列表, 是否截断)。行格式 rel:lineno:content。
+
+    不传 --max-count（那是每文件上限，与 Python 回退的全局上限语义不符）；
+    改在下方按全局 max_results 截断，两路径一致。显式 --glob '!<noise>' 排除
+    _NOISE_DIRS，让非 git 仓库下也与 Python 回退跳同样的噪声目录。
+    """
     cwd = Path.cwd().resolve()
     cmd = [
         rg_path,
         "--line-number",
         "--no-heading",
         "--color=never",
-        "--max-count",
-        str(max_results + 1),
-        pattern,
-        str(root),
     ]
+    for noise in _NOISE_DIRS:
+        cmd += ["--glob", f"!{noise}"]
     if glob is not None:
-        cmd[-2:-2] = ["--glob", glob]  # 插在 pattern 前
+        cmd += ["--glob", glob]
+    cmd += [pattern, str(root)]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     # rg exit 1 = 无匹配（正常）；exit >1 = 错误
     if r.returncode > 1:

@@ -40,6 +40,33 @@ def test_grep_python_skips_dot_dirs(tmp_path, monkeypatch):
     assert ".git" not in out
 
 
+def test_grep_python_skips_noise_dirs(tmp_path, monkeypatch):
+    # 非 dot 的噪声目录（node_modules/__pycache__）也应跳过
+    monkeypatch.chdir(tmp_path)
+    _force_python(monkeypatch)
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "dep.js").write_text("hello dep\n", encoding="utf-8")
+    (tmp_path / "__pycache__").mkdir()
+    (tmp_path / "__pycache__" / "x.pyc").write_text("hello cache\n", encoding="utf-8")
+    (tmp_path / "src.py").write_text("hello src\n", encoding="utf-8")
+    out = _run(grep_search, pattern="hello")
+    assert "src.py" in out
+    assert "node_modules" not in out
+    assert "__pycache__" not in out
+
+
+def test_grep_python_truncates_across_files(tmp_path, monkeypatch):
+    # 全局截断（非每文件）：3 文件各 5 命中，max_results=7 → 只返 7 行
+    monkeypatch.chdir(tmp_path)
+    _force_python(monkeypatch)
+    for name in ("a.txt", "b.txt", "c.txt"):
+        (tmp_path / name).write_text("m\n" * 5, encoding="utf-8")
+    out = _run(grep_search, pattern="m", max_results=7)
+    assert "truncated" in out
+    hit_lines = [ln for ln in out.splitlines() if ":" in ln and "truncated" not in ln]
+    assert len(hit_lines) == 7
+
+
 def test_grep_python_glob_filter(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _force_python(monkeypatch)
