@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import os
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 _HAS_E2E = os.environ.get("E2E", "").lower() in ("1", "true", "yes")
 _HAS_KEY = bool(os.environ.get("LLM_API_KEY"))
+_TODAY = date.today().isoformat()
 
 
 @pytest.mark.e2e
@@ -72,7 +74,7 @@ async def test_memory_distill_then_recall_e2e(tmp_path: Path) -> None:
     memory_graph = build_memory_graph(
         client=client,
         store=store,
-        today="2026-07-19",
+        today=_TODAY,
     )
 
     result = await memory_graph.ainvoke(
@@ -123,7 +125,7 @@ async def test_memory_distill_then_recall_e2e(tmp_path: Path) -> None:
         query="帮我写一个单元测试",
         top_k=5,
         freshness_warn_days=7,
-        today="2026-07-19",
+        today=_TODAY,
     )
 
     assert recall_str, (
