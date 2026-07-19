@@ -1,5 +1,9 @@
 # 变更记录
 
+## 2026-07-20 — 修 media 集成测长期隔离缺陷(全量首次 0 failed)
+
+`test_media_read_integration.py::test_wrapped_read_media_through_toolnode_preserves_attachment` 是一个长期存在的 flaky test(自 commit `0a62b41` 该文件诞生即坏)。根因:测试 `monkeypatch.chdir(tmp_path)` 后,`wrap_tool` 审批关口内部 `get_settings()` 读不到项目根的 `.env` → `LLM_API_KEY` 缺失 → `ConfigError` → 工具返 error ToolMessage(artifact=None) → 断言 `artifact is not None` 挂。全量跑时靠 `get_settings` 的 `lru_cache` 偶然残留带 key 的 Settings 有时通过,单独跑必失败——典型环境依赖导致的伪稳定测试(撞 CLAUDE.md 测试红线精神)。同文件第二个测试 `test_assemble_tools` 作者已踩坑并规避(chdir 前构造 Settings)。修:失败测试在 chdir 前 `setenv LLM_API_KEY + LLM_API_PROVIDER=openai`(直连场景最小配置,避 litellm 网关多字段校验)+ `cache_clear`,finally 再 clear 防污染后续依赖真 .env 的测试。全量回归首次 **1733 passed / 0 failed**(此前一直 1 failed)。涉及文件:`tests/integration/tools/test_media_read_integration.py`。
+
 ## 2026-07-19 — 代码编辑与检索工具(edit_file/multi_edit/grep_search/ls)
 
 `feat/code-edit-search-tools` 分支(从 main `691aac3` 起,6 task 全流程 SDD,每 task spec+质量双 review)。给工具层补齐代码 agent 核心缺口:局部编辑 + 内容检索 + 目录列举。对标 CC 的 Edit/MultiEdit/Grep/LS、opencode 的 edit/grep。设计文档在 `mydocs/`(本地不追踪)。
