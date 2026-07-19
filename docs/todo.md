@@ -35,7 +35,20 @@
 - [ ] **reflect 节点输入隔离(trace_events 通道)**:若保留 reflect——当前把整个主 history 喂 reflect LLM 走 structured output,LLM 偶尔模仿 history 里的真实 tool_call 输出非 ReflectionVerdict 的 tool_call 触发解析兜底(A1/A2 治标已落,见 `mydocs/problems/2026-05-31-reflection-node-fragility.md`)。根治:reflect 输入从主 history 切成专用 trace_events 结构化摘要。触发:fallback 频率上升 / 做 critic·judge 特性 / subagent 跨 agent 共享 trace。前置:Logger 落地给 fallback 加 warning。
 - [ ] **agent 轨迹评测选型(deepeval + LangSmith 分层)**:LangSmith 管"看得见"(LangGraph 原生 trace,零成本接,但上云需先定本地优先调性)+ deepeval 管"评得准"(G-Eval/tool-correctness/task-completion,pytest 集成)。RAG 五指标已用 ragas 建好,别回头换;两者协作不竞争。
 - [ ] **Logger 选型**(stdlib logging / structlog / rich.console):同时给 reflect fallback 路径加 warning 让频率可观测。
-- [ ] **记忆分层**:ContextBuilder / NoteTool / working·episodic·semantic memory(roadmap"未来方向"详述)。触发:长程任务真需要跨轮/跨 thread 记忆。
+- [x] **记忆分层(跨会话 MVP)**:跨会话偏好/事实沉淀已落地(2026-07-19,详见 changelog)。ContextBuilder / NoteTool / working·episodic 分层仍未动——触发:长程任务真需要跨轮/跨 thread 记忆时再做。
+
+## 长期记忆 backlog(MVP 后遗留,均非阻塞)
+
+- [ ] **web 记忆接线延期**:web/driver.py + web/app.py 需给 WebState 加 memory_components 引用才能接通;当前 CLI 路径完整,web flags-off 等价不崩。
+- [ ] **assemble_tools_with_memory 死代码**:memory/assembly.py 有此 wrapper 但 CLI 用 inline append,函数从未被生产调用。删或采纳为单一路径。
+- [ ] **oneshot 双 LLM client**:oneshot 在 build_memory_components 和 _build_oneshot_app 内各创建一个 client(repl 是单 client 传入)。功能无碍但不一致;client 若加副作用(auth/tracing)会 repl/oneshot 行为分叉。对齐 repl 传入模式。
+- [ ] **test_scheduler_schedule_does_not_block 弱非阻塞测**:用同步 no-op fake 替 schedule,测不出真非阻塞(no-op 无可阻塞物)。需 slow fake/event 真验 fire-and-forget 不阻塞。
+- [ ] **graph.py dict[str, Any] 收紧**:私有节点返回类型用 dict[str, Any],可收紧成 dict[str, ExtractResult|None] 等具体类型,对齐项目避 Any 规范。
+- [ ] **test_memory_type_values 近同义反复**:仅验导入成功,未验 Literal 值集。改成 get_args(MemoryType)==(...) 或删。
+- [ ] **scheduler drain() 语义边界**:drain() 不覆盖 drain 开始后新建的 task(schedule 在 drain awaiting 期间起新 task 则不被 drain)。MVP 退出不调 drain(靠 cursor 落盘补),真需要"退出前 drain 干净"时补。
+- [ ] **CursorStore body-`---` 限制**:_parse_frontmatter 用 find("\\n---") 匹配首个 fence,body 含 `---` 行会截断。docstring 已标注,MVP 范围外;真需求出现再改按前两个 fence 精确切。
+- [ ] **B6 隔离测未穿生产路径**:重写的隔离测通过直调 _capturing_assemble 验不变式,未穿 repl/oneshot 生产调用点。可加端到端穿线测。
+- [ ] **recall Part 进 archive 的多轮重放问题**:recall Part 当前进 entry_archive_parts(写 archive)。多轮 web 场景 history_parts 会含上轮召回 Part → 下轮作为历史重放。CLI 路径目前无影响;接通 web 记忆时须决定召回 Part 该不该进 archive/history_parts。
 
 ## 体验 / 工具契约 backlog
 

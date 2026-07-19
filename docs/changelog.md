@@ -1,5 +1,25 @@
 # 变更记录
 
+## 2026-07-19 — 长期记忆子系统 MVP(跨会话偏好/事实沉淀)
+
+`feat/long-term-memory` 分支(22 commit,从 main `d561edc` 起,13 task A1-A6 + B1-B7,全流程 SDD,每 task spec+质量双 review)。给 agent 加**跨会话长期记忆**:agent 可在对话中主动记录用户偏好与事实,也可在每轮末自动提炼,下次会话启动时召回注入 system。对标 CC 的 CLAUDE.md + MEMORY.md 机制,设计上做了 single-flight 调度 + cursor 水位 + 两级 system 注入。设计文档在 `mydocs/`(本地不追踪)。
+
+**子包结构**(`src/agent_lg/memory/`)：`paths.py` 路径解析(`.agent-lg/memory/`、CLAUDE.md、MEMORY.md 索引)；`models.py` pydantic 数据模型(MemoryEntry / MemoryType)；`store.py` MemoryStore(frontmatter YAML + flock 读写 + 索引 replace-append)；`recall.py` recall_memories 召回选择器(小模型 Top-K + freshness 告警,今日可注入)；`system_prompt.py` build_memory_system_suffix 两级注入(CLAUDE.md 全量 + MEMORY.md 索引进 system;Top-K 正文进 messages 尾)；`prompts.py` 四段式提炼判据 prompt + REMEMBER_TOOL_GUIDANCE(含 CC 精髓:"即使用户要求也不记"/"反问什么是非显然的")；`graph.py` memory graph(extract 判断 + write 落盘,独立编译,不 import graphs/)；`cursor.py` CursorStore per-thread 提炼水位(set 原子写 temp+os.replace,消除 partial-read 竞态)；`scheduler.py` MemoryExtractionScheduler single-flight(inProgress+单槽 pending stash-latest,trailing 迭代不递归)；`assembly.py` 中央装配层(build_memory_components / MemoryComponents / run_turn_with_memory,recall 预取+system suffix+remember 工具+turn 后 fire-and-forget schedule)。
+
+**两条写路径**。路1:remember 工具(主 agent 主动记,subagent 工具表不含 remember——subagent 装配在后,有守护测);路2:memory graph(turn 末后台提炼兜底,fire-and-forget,scheduler 单槽合并多轮)。记忆库存 `.agent-lg/memory/`(gitignored),每条含 topic frontmatter(origin_session_id/created_at/type/tags)。
+
+**读链路**。每轮 start 前召回 Top-K,两级注入:CLAUDE.md+MEMORY.md 索引进 system(cache 友好);记忆正文按 Top-K 进 messages 尾 system-reminder,带 freshness 告警。仅主 agent 生效,subagent 不召回不提炼(对齐 CC !agentId 设计)。
+
+**调度与水位**。scheduler single-flight 保证同一 thread 同时只跑一次提炼;cursor 落盘水位确保进程秒退后下次补提炼不重复;turn 末 fire-and-forget 不阻塞主流。
+
+**CLI 接线**。repl + oneshot 已接 run_turn_with_memory;web/driver 接线延期(需给 WebState 加 memory_components 引用,当前 flags-off 等价不崩)。
+
+**图拓扑零改动**。memory graph 独立编译;call_llm 用 Callable provider 注入绕开 graphs/ import memory/ 的分层红线;react.py 零 memory import。
+
+**测试红线均守**。FakeClient 只替 LLM 边界,MemoryStore/scheduler/graph 真跑;缺 key 用 xfail(strict=True) 不静默 skip(B7 E2E);失败一律 warn 不崩主流。全量 1693 passed / 11 skip / 4 xfailed(B7 E2E 无真 key)。
+
+涉及文件:`src/agent_lg/memory/`(新子包,11 文件)、`src/agent_lg/graphs/react.py`(call_llm Callable provider)、`src/agent_lg/cli/repl.py` + `cli/oneshot.py`(接线)、`src/agent_lg/config/settings.py`(memory 配置字段)、`tests/unit/memory/`(全覆盖)、`tests/integration/memory/test_memory_isolation.py`、`tests/e2e/memory/test_memory_e2e.py`。
+
 ## 2026-07-19 — 工具执行人工审批系统(MVP)+ 审批 SIGINT 修复 + reflect 连线暂切
 
 `feat/tool-permission` 分支(12 commit,`--no-ff` 合入 main `baf53b3`→`ed4cc9a`)。给 agent 的工具执行加人工审查关口——写/执行类工具执行前暂停问人(allow/deny),只读类放行。对标 cc(`bridgePermissionCallbacks`)/oc(`permission/index.ts`)的"工具白名单 + 危险操作弹确认",两者核心一致:三档决策 + Promise 挂起 + 核心不认识 UI。全流程 brainstorm→spec→plan→SDD(6 task 各 spec+质量双 review)→opus 整分支终审。spec/plan/problems/手测均在 `mydocs/`(本地不追踪)。

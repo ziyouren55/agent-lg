@@ -6,14 +6,14 @@
 ## 当前状态(2026-07-19)
 
 Agent 核心主线(ReAct 循环 / reflection / subagent 委派 / 上下文压缩 / 消息流分层)已完成;
-三种壳(CLI / Web)+ 工具生态(内置 / RAG / MCP / Skill)+ 工具执行人工审批已落地。
+三种壳(CLI / Web)+ 工具生态(内置 / RAG / MCP / Skill)+ 工具执行人工审批 + 长期记忆(跨会话 MVP)已落地。
 项目从"脚手架"进入"能力完备、按需深化"阶段——没有强制的下一 phase,按真实需求挑方向做。
 
 **下一步候选(按当前判断的优先级,施工前先 brainstorm 出 spec)**:
 1. **RAG hybrid 检索**(BM25 + 向量 RRF 融合)——真实问法 baseline 召回天花板低(纯 md OFF recall@5 仅 0.50、rerank 后 0.68),BM25 补术语鸿沟预期比问题重写更有效,`rrf_fuse` 纯函数已就位。路线待定(rank_bm25 vs qdrant 原生 sparse)。
 2. **reflect 节点去留决策**——当前"暂时切断"(连线断、代码留)。`_repeated_tool_args`/`_consecutive_tool_failures` 两规则在交互式使用下会误触发(复现坐实)。三条路:彻底移除 / 保持切断 / 改按调用结果过滤 repeated 统计。
-3. **记忆分层**(Phase 3 唯一未动的大块,见下)——working / episodic / semantic memory。触发:长程任务真需要跨轮/跨 thread 记忆时。
-4. **excel 文件类型支持**——复用"parser 收路径"入口,加 excel parser。核心取舍见 `mydocs/notes/2026-07-18-rag-xlsx-parser.md`(保结构 vs 压平、多 sheet 切法、库选型),MVP 应大幅裁剪。
+3. **excel 文件类型支持**——复用"parser 收路径"入口,加 excel parser。核心取舍见 `mydocs/notes/2026-07-18-rag-xlsx-parser.md`(保结构 vs 压平、多 sheet 切法、库选型),MVP 应大幅裁剪。
+4. **记忆分层深化**(ContextBuilder / NoteTool / working·episodic,见下"未来方向")——跨会话 semantic-ish MVP 已落地;working/episodic 上下文预算分层仍未动。触发:长程任务真需要跨轮/跨 thread 记忆时。
 
 ## 已完成的能力(细节见 changelog,此处只留地图)
 
@@ -41,12 +41,15 @@ Agent 核心主线(ReAct 循环 / reflection / subagent 委派 / 上下文压缩
 - Skill 系统:`SKILL.md` 渐进披露 + 元工具 + `/skill` slash,兼容 `.claude/skills/`
 - RAG:内核(embedding/store 双后端 Chroma+Qdrant/pipeline/service)+ parse/split 分层(md/txt/docx/pdf)+ 元数据过滤 + rerank + 查询重写(默认关)+ 评测子系统(A 层确定性 + B 层 ragas)+ 独立检索 web 视窗
 
+**长期记忆(跨会话 MVP,2026-07-19)**
+- 跨会话偏好/事实沉淀:remember 工具(路1 主动记)+ memory graph 后台提炼(路2 fire-and-forget)+ recall 召回选择器 Top-K + 两级 system 注入(CLAUDE.md+MEMORY.md 索引进 system;正文进 messages 尾)+ single-flight scheduler + cursor 水位。CLI repl+oneshot 已接通;web 接线延期。详见 changelog 2026-07-19。ContextBuilder / NoteTool / working·episodic 上下文预算分层仍**未动**
+
 ## 未来方向(触发式,非排期)
 
-**记忆分层(Phase 3 未动部分)**。参考 hello-agents 第 9 章。长程任务把上下文预算显式管起来:
+**记忆分层(Phase 3 未动部分)**。跨会话偏好/事实沉淀(semantic-ish MVP)已落地(见上方已完成能力)。仍未动的部分参考 hello-agents 第 9 章:
 - ContextBuilder:按预算挑选 + 压缩,不再全量 messages
 - NoteTool:agent 主动记结构化 note,回看 note 而非原始 messages
-- Memory 分层:working(本轮)/ episodic(跨轮同 thread)/ semantic(跨 thread,需 embedding + vector store)
+- Memory 分层:working(本轮)/ episodic(跨轮同 thread)——跨 thread semantic 已有基础但仍需 embedding + vector store 深化
 - Subagent 摘要规范:worker 返主 agent 的摘要怎么写(Phase 2B 与记忆的联动点)
 
 **Web 壳 Phase 2**(独立 spec→plan)。后台续跑(切走不中断):channel 多订阅 broadcaster + from_seq 回放、SessionRuntime(active/channels/tokens 三表)、routes 拆 fire-and-forget + 订阅回放 + abort、cancel 语义反转(断连不停只 abort 停)。不改帧协议/前端渲染/sse 翻译。触发:用户真需要"切走 tab 任务继续跑"。

@@ -30,7 +30,7 @@
 
 ## 源码布局（`src/agent_lg/`）
 
-当前 13 个子包，按"通用核心 → 工具/集成 → 入口/壳层"分层。**核心层（`graphs/` / `prompts/` / `tools/` / `transcript/`）禁止引入领域专用字段或硬编码**——见 `docs/todo.md` 末尾的"基础型 Agent 红线"章节。
+当前 14 个子包，按"通用核心 → 工具/集成 → 入口/壳层"分层。**核心层（`graphs/` / `prompts/` / `tools/` / `transcript/`）禁止引入领域专用字段或硬编码**——见 `docs/todo.md` 末尾的"基础型 Agent 红线"章节。
 
 | 子包                  | 职责                                                                                                          |
 |----------------------|---------------------------------------------------------------------------------------------------------------|
@@ -43,6 +43,7 @@
 | `evals/`             | RAG 评测基线子系统（消费 `agent_lg.rag`，不反向依赖）。`models.py` 数据集内存模型（`Dataset`/`Query`/`Qrel`/`MatchMode`，qrels 式命中判定）；`dataset.py` `identifier` 标识规约 + `load_dataset`；`metrics.py` 四指标纯函数（`recall_at_k` / `precision_at_k` / `mrr` / `ndcg_at_k`）；`retrieval.py` A 层编排（`run_retrieval`，`search_fn` 注入，宏均聚合）；`report.py` history append-only 读写 + `write_detail` + `render_diff` 涨跌箭头；`ragas_eval.py` B 层（`build_samples` + `run_ragas`，`evaluate_fn` 注入）；`cli.py` `retrieval` / `ragas` 子命令（`python -m agent_lg.evals`）；`__init__.py` 公开 A 层 API（17 个名字），ragas 相关不在顶层导出 |
 | `graphs/`            | LangGraph 图工厂 + 状态。`state.py::ReactState`（`transcript: list[Part]` + reflection / prune events）；`react.py::build_react_graph` ReAct 拓扑；`reflection/` 子包（`node.py` / `policy.py` / `schema.py`） |
 | `llm/`               | LLM 客户端层。`providers.py` 注册表（每 key 对应 `{chat_class_path, needs_base_url, client_protocol}`）；`factory.py::create_chat_model` 按注册表分发；`client.py::LLMClient` 协议层抽象；`transport.py` HTTPX/AsyncOpenAI 共享 transport；`compat/anthropic.py` Anthropic-specific 协议适配 |
+| `memory/`            | 长期记忆子系统（跨会话偏好/事实沉淀）。`paths.py` 路径解析(`.agent-lg/memory/`、CLAUDE.md、MEMORY.md 索引)；`models.py` pydantic 数据模型(MemoryEntry/MemoryType)；`store.py` MemoryStore(frontmatter+flock 读写+索引)；`recall.py` recall_memories 召回选择器(Top-K+freshness 告警)；`system_prompt.py` build_memory_system_suffix 两级注入(system + messages 尾)；`prompts.py` 四段式提炼判据 prompt + REMEMBER_TOOL_GUIDANCE；`graph.py` memory graph(extract+write,独立编译,不 import graphs/)；`cursor.py` CursorStore per-thread 提炼水位(原子写)；`scheduler.py` MemoryExtractionScheduler single-flight fire-and-forget；`assembly.py` 中央装配层(build_memory_components / run_turn_with_memory,接 CLI repl+oneshot;web 接线延期)。**分层红线**:`graphs/` 不 import `memory/`；`memory/` 不反向依赖 `graphs/`，通过 Callable provider 注入 |
 | `prompts/`           | 系统 prompt 模板。`react.py` ReAct 主 prompt（当前偏 code agent，但文件可替换） |
 | `rag/`               | RAG 内核（**不耦合工具层**）。分层：`models.py::RetrievedChunk`（结构化检索结果，`score` 字段统一为相似度方向——越大越近）；`embedding.py::Embedder`/`OpenAIEmbedder`（embedding 适配层）；`store.py::VectorStore`/`ChromaStore`/`QdrantStore`（纯向量库双后端，`RAG_STORE_BACKEND=chroma|qdrant` 切换；embedding 在外算好传入，只走 by-vector 方法；score 方向契约：Qdrant cosine 原样返、Chroma distance 转相似度；`MetadataFilter{source_prefix,section_prefix}` 过滤契约 + query 支持 `where` 下推（source/section 前缀，两后端各译 `$contains` / `MatchValue`，配 payload keyword index）；`pipeline.py::Retriever`（单阶段真管线，留重写/重排插点）；`service.py::build_store`/`build_retriever`（集中装配工厂，`store_backend` 字段分发 ChromaStore/QdrantStore，切 DB/embedding 唯一开关点）；`search.py::search` + `python -m agent_lg.rag.search`（检索入口 + 独立 CLI）；`settings.py::RagSettings`（embedding 凭证独立于 LLMSettings，新增 `store_backend`/`qdrant_path`/`qdrant_url`/`qdrant_collection` 字段）；`tokenizer.py::count_tokens`（rag 自包含 cl100k_base token 计量）；`metadata.py::path_prefixes/section_prefixes`（层级路径拆 tag，元数据过滤下推用）；`parse/`（解析层：Parser Protocol + Block/ParsedDocument 中间形态 + MarkdownParser/TextParser）；`split/`（切分层：Splitter Protocol + BlockAwareSplitter 结构感知按 token 切分）；`splitter.py::Chunk`（可索引片段契约 dataclass）；`indexer.py::build_index`（chunk_id 哈希 + `store.existing_ids()` 做增量 diff，复用 service 装配显式 embed）；`build.py` argparse 入口 `python -m agent_lg.rag.build`。**web 检索视窗**（消费 `search()`）另见 `web/rag_app.py::create_rag_app`（独立 FastAPI，不装 agent）+ `web/rag_routes.py`（`POST /api/rag/search`）+ 前端 `frontend/rag.html`（vite 多页面 entry，`agent-lg rag-web` 起） |
 | `runtime/`           | 前端无关的运行时。`turn.py::run_turn` 单轮调度（CLI oneshot + REPL 共用）；`cancellation.py::CancellationToken` ContextVar 注入 + sentinel 兜底；`checkpoint.py` checkpoint 序列化 helper |
@@ -59,6 +60,7 @@ cli/ → runtime/ → graphs/ → {transcript/, llm/, tools/, compaction/, conte
                       ↓
                   archive/ （旁路，只 listen，不影响主流）
                   rag/ （独立内核，tools/ 通过 RagSource 按需挂载）
+                  memory/ （长期记忆，通过 Callable provider 注入 graphs/；assembly 层接 cli/）
                   evals/ （消费 rag/，不被核心层依赖）
 ```
 
