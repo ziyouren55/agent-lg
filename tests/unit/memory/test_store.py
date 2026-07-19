@@ -60,7 +60,9 @@ def test_write_updates_existing_index_line(tmp_path):
     idx = store.read_index()
     matching = [e for e in idx if e.file == "dedup-test.md"]
     assert len(matching) == 1, "index must not duplicate the same file"
-    assert matching[0].title == "updated"
+    # title is the slug (name), hook is the human description
+    assert matching[0].title == "dedup-test"
+    assert matching[0].hook == "updated"
 
 
 def test_list_memories_returns_all_topics(tmp_path):

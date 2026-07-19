@@ -107,7 +107,7 @@ class MemoryStore:
             dest.write_text(self._dump_frontmatter(mem), encoding="utf-8")
 
             # 2. 更新 MEMORY.md 索引
-            new_line = f"- [{mem.description}]({mem.name}.md) — {mem.description}"
+            new_line = f"- [{mem.name}]({mem.name}.md) — {mem.description}"
             if index_path.exists():
                 lines = index_path.read_text(encoding="utf-8").splitlines(keepends=True)
                 # 替换已存在的同 file 行
@@ -148,7 +148,7 @@ class MemoryStore:
         """将 frontmatter + body 的 Markdown 文本解析为 Memory。
 
         格式：---\\n<key: value 行>\\n---\\n<body>。
-        仅按前两个 '---' fence 分割，body 中的 '---' 行不影响解析。
+        仅按前两个 '---' fence 分割（find 取第一个 \\n---）；body 中含 '---' 行会截断解析（MVP 范围外，不支持）。
         """
         if not text.startswith("---"):
             raise ValueError("missing frontmatter opening fence")
