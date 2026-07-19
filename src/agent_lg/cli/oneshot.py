@@ -92,6 +92,10 @@ async def run_oneshot(args: argparse.Namespace) -> None:
             from agent_lg.cli.banner import print_mcp_banner
             await print_mcp_banner(console, mcp_manager, debug=settings.mcp_debug)
 
+        # 权限上下文：oneshot 模式 interactive=False，审批降级为直接 allow（不挂起）
+        from agent_lg.permissions.context import set_permission_context
+        set_permission_context(interactive=False)
+
         # 工具装配集中在顶层做一次(含 MCP tools)
         blob_store = FileBlobStore(resolve_archive_dir(settings))
         tools, registry, _skill_registry = await assemble_tools(settings, blob_store, mcp_manager=mcp_manager)

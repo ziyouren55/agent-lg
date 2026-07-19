@@ -319,6 +319,7 @@ async def test_route_after_agent_no_tool_calls_clean_state_routes_to_end() -> No
     assert result["reflection_events"] == []
 
 
+@pytest.mark.xfail(strict=True, reason="reflect 连线暂时切断(2026-07-19)——route_after_agent 不再路由到 reflect,恢复后应重新通过")
 async def test_route_after_agent_no_tool_calls_with_failures_routes_to_reflect() -> None:
     """末尾是 final AssistantText 且历史里有连续失败 → router_after_agent 走 reflect。
 
@@ -352,6 +353,7 @@ async def test_route_after_agent_no_tool_calls_with_failures_routes_to_reflect()
     assert final.content == "放弃，给文字答案"
 
 
+@pytest.mark.xfail(strict=True, reason="reflect 连线暂时切断(2026-07-19)——route_after_agent 不再路由到 reflect,恢复后应重新通过")
 async def test_full_loop_force_finish_terminates() -> None:
     """force_finish 路径：reflect 给 force_finish → 写 AssistantText + TurnEnd 到
     transcript → router_after_reflect 走 END。
@@ -380,6 +382,7 @@ async def test_full_loop_force_finish_terminates() -> None:
     assert final.content == "放弃使用工具，直接回答原问题"
 
 
+@pytest.mark.xfail(strict=True, reason="reflect 连线暂时切断(2026-07-19)——route_after_agent 不再路由到 reflect,恢复后应重新通过")
 async def test_force_finish_without_hint_still_terminates() -> None:
     """边界：reflect 给 force_finish 但 hint_message=None → 节点写占位 AssistantText
     + TurnEnd，router_after_reflect 走 END。
@@ -707,6 +710,7 @@ def test_route_after_agent_routes_to_end_when_tail_is_assistant_text_clean() -> 
     assert route_after_agent(state) == END
 
 
+@pytest.mark.xfail(strict=True, reason="reflect 连线暂时切断(2026-07-19)——route_after_agent 不再路由到 reflect,恢复后应重新通过")
 def test_route_after_agent_routes_to_reflect_on_consecutive_failures() -> None:
     """末尾 AssistantText + 历史 ToolResult 全 error → reflect。"""
     from agent_lg.graphs.react import route_after_agent

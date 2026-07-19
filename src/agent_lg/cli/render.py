@@ -9,7 +9,11 @@ answer panel 用 rich.markdown.Markdown 渲染，自动出代码块语法高亮�
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import AsyncIterator, Callable, Protocol
+
+_logger = logging.getLogger(__name__)
 
 from langchain_core.messages import AIMessage, ToolMessage
 from rich.console import Console, ConsoleRenderable
@@ -203,10 +207,11 @@ class PanelRenderer:
     # 避免用户在非 debug 模式下完全看不到内容。
     THINKING_FOLD_MAX_CHARS = 300
 
-    def __init__(self, console: Console, debug: bool = False) -> None:
+    def __init__(self, console: Console, debug: bool = False, cancel_event: asyncio.Event | None = None) -> None:
         self.console = console
         self.debug = debug
         self.step = 0
+        self._cancel_event = cancel_event
         # 本轮持有的 task_write Live 句柄；finalize 后清成 None
         self._task_live: Live | None = None
 
@@ -215,6 +220,27 @@ class PanelRenderer:
             async for event in events:
                 for renderable in self._dispatch(event):
                     self._emit(event, renderable)
+                # permission_asked 事件：渲染面板后异步读键盘等应答。
+                # _dispatch 已产出 Panel（同步），这里在同一事件的迭代位置 await
+                # prompt_and_resolve，此时工具执行挂起在 Future 上，render 循环空闲可读键盘。
+                if (
+                    event.get("event") == "on_custom_event"
+                    and event.get("name") == "permission_asked"
+                ):
+                    from agent_lg.cli.permission_prompt import prompt_and_resolve
+                    from agent_lg.permissions.models import ApprovalReply, ApprovalRequest
+                    from agent_lg.permissions.pending import get_pending
+                    data = event.get("data") or {}
+                    try:
+                        req = ApprovalRequest(**data)
+                    except Exception:  # noqa: BLE001
+                        # 字段缺失 → fail-safe deny，防止 future 永久悬挂
+                        rid = data.get("request_id")
+                        if rid:
+                            get_pending().resolve(rid, ApprovalReply(decision="deny"))
+                        _logger.warning("permission_asked 事件字段缺失,fail-safe deny: %s", data)
+                    else:
+                        await prompt_and_resolve(req, cancel_event=self._cancel_event)
         except BaseException:
             # 异常路径兜底：reflection 节点崩等情况会让 finalize() 不被调用，
             # Live 泄漏会让下一轮终端状态错乱。正常路径不动 _task_live，
@@ -318,6 +344,8 @@ class PanelRenderer:
                 panels.extend(self._render_prune_if_any(event))
                 return panels
         if kind == "on_custom_event":
+            if event.get("name") == "permission_asked":
+                return self._render_permission_panel(event)
             return self._render_subagent_event(event)
         return []
 
@@ -339,6 +367,29 @@ class PanelRenderer:
             Markdown(content),
             title=f"step {self.step} · ⚠️ {reason_label}",
             border_style="red",
+        )]
+
+    def _render_permission_panel(self, event: dict) -> list[ConsoleRenderable]:
+        """permission_asked custom event → 审批请求 Rich Panel。
+
+        显示：工具名 / args_summary / reason / 操作提示（1/2/3）。
+        渲染 Panel 是同步的；读键盘的 prompt_and_resolve 由 render() 在拿到
+        这个 event 后 await（Panel 先显示，再等用户输入）。
+        """
+        data = event.get("data") or {}
+        tool_name = str(data.get("tool_name", "?"))
+        args_summary = str(data.get("args_summary", ""))
+        reason = str(data.get("reason", ""))
+        body = (
+            f"工具：{markup_escape(tool_name)}\n"
+            f"参数：{markup_escape(args_summary)}\n"
+            f"原因：{markup_escape(reason)}\n"
+            f"\n  [bold]1[/bold] 允许一次  [bold]2[/bold] 本会话允许  [bold]3[/bold] 拒绝"
+        )
+        return [Panel(
+            body,
+            title="🔑 审批请求",
+            border_style="magenta",
         )]
 
     def _render_subagent_event(self, event: dict) -> list[ConsoleRenderable]:
@@ -610,6 +661,14 @@ class PanelRenderer:
         return "\n".join(kept)
 
 
-def default_renderer_factory(console: Console, debug: bool = False) -> RendererFactory:
-    """返回一个零参工厂，每次调都产出新 PanelRenderer 实例（step 自然归零）。"""
-    return lambda: PanelRenderer(console, debug=debug)
+def default_renderer_factory(
+    console: Console,
+    debug: bool = False,
+    cancel_event: asyncio.Event | None = None,
+) -> RendererFactory:
+    """返回一个零参工厂，每次调都产出新 PanelRenderer 实例（step 自然归零）。
+
+    cancel_event：CLI 主路径传 source.cancel_event，审批 Ctrl+C 走软路径而非抛 KI。
+    None（Web renderer / 测试未传）时退化为裸 PromptSession 语义（原有行为）。
+    """
+    return lambda: PanelRenderer(console, debug=debug, cancel_event=cancel_event)

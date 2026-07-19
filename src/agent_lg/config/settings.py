@@ -72,6 +72,7 @@ class Settings(BaseSettings):
     log_max_files: int = Field(default=20, alias="LOG_MAX_FILES")
 
     compact_enabled: bool = Field(default=True, alias="COMPACT_ENABLED")
+    permission_enabled: bool = Field(default=True, alias="PERMISSION_ENABLED")
     compact_buffer_tokens: int = Field(
         default=20_000, alias="COMPACT_BUFFER_TOKENS", ge=0,
         description=(

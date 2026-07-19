@@ -52,6 +52,20 @@ def wrap_tool(t: BaseTool, *, timeout: float) -> BaseTool:
     async def _runner(**kwargs: Any) -> Any:
         current_token().raise_if_cancelled()
         tool_call_id = kwargs.pop("tool_call_id", None)
+        # 审批关口：tool_call_id 已 pop，kwargs 是干净的工具参数。
+        # 延迟 import 避免模块级 tools→permissions 循环（permissions 不 import tools）。
+        from agent_lg.config.settings import get_settings  # noqa: PLC0415
+        from agent_lg.permissions import check_permission  # noqa: PLC0415
+        from agent_lg.permissions.context import current_ruleset, is_interactive  # noqa: PLC0415
+        _decision = await check_permission(
+            tool_name=t.name,
+            tool_args=kwargs,
+            session_ruleset=current_ruleset(),
+            enabled=get_settings().permission_enabled,
+            interactive=is_interactive(),
+        )
+        if _decision == "deny":
+            raise ToolError(f"Tool {t.name!r} denied by user")
         try:
             if response_format == "content_and_artifact":
                 # 直调底层原函数拿 (content, artifact),不经 t.ainvoke → 不冒泡内层事件。
