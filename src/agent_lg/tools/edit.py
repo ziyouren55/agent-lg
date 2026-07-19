@@ -92,3 +92,48 @@ def edit_file(
         raise ToolError(f"result too large: {nbytes} bytes, max {_MAX_BYTES}")
     p.write_text(new_text, encoding="utf-8")
     return f"edited {path}: replaced {n} occurrence(s)"
+
+
+@tool
+def multi_edit(path: str, edits: list[dict]) -> str:
+    """对同一文件顺序应用多处字符串替换，原子性（全成或全不写盘）。
+
+    Args:
+        path: 文件路径，相对 cwd 解析，不能用 ../ 跳出。
+        edits: 编辑列表，每项 {"old_string": str, "new_string": str,
+              "replace_all": bool（可选，默认 False）}。按顺序应用——第 i 处
+              在前 i-1 处已应用后的文本上匹配。任一处匹配失败则整个文件不写盘。
+
+    Returns:
+        "multi-edited <path>: applied M edits, replaced N total occurrence(s)"
+
+    失败情形（均抛错，文件保持不变）：edits 为空 / 某项缺 old_string 或
+    new_string / 某项 old==new / 某项未找到或多处命中未 replace_all /
+    最终结果超 200KB / 路径逃逸 cwd / 文件非 utf-8。
+    """
+    if not edits:
+        raise ToolError("edits must not be empty")
+    p = _resolve_in_cwd(path)
+    text = _read_text_file(p, path)
+
+    total = 0
+    for i, e in enumerate(edits, start=1):
+        try:
+            old = e["old_string"]
+            new = e["new_string"]
+        except (KeyError, TypeError) as exc:
+            raise ToolError(
+                f"edit #{i} malformed: each edit needs old_string and new_string"
+            ) from exc
+        replace_all = bool(e.get("replace_all", False))
+        try:
+            text, n = _apply_edit(text, old, new, replace_all)
+        except ValueError as exc:
+            raise ToolError(f"edit #{i} failed: {exc}") from exc
+        total += n
+
+    nbytes = len(text.encode("utf-8"))
+    if nbytes > _MAX_BYTES:
+        raise ToolError(f"result too large: {nbytes} bytes, max {_MAX_BYTES}")
+    p.write_text(text, encoding="utf-8")  # 仅在全部 edits 成功后写一次盘（原子）
+    return f"multi-edited {path}: applied {len(edits)} edits, replaced {total} total occurrence(s)"

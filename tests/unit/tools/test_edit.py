@@ -1,7 +1,7 @@
 # tests/unit/tools/test_edit.py
 import pytest
 from agent_lg.errors import ToolError
-from agent_lg.tools.edit import edit_file, _apply_edit
+from agent_lg.tools.edit import _apply_edit, edit_file, multi_edit
 
 
 def _run(tool, **kwargs):
@@ -95,3 +95,70 @@ def test_edit_file_exceeds_size_raises(tmp_path, monkeypatch):
     big = "Z" * 200_001
     with pytest.raises(ToolError, match="too large"):
         _run(edit_file, path="a.txt", old_string="SMALL", new_string=big)
+
+
+# --- multi_edit 工具（原子批量编辑）---
+
+
+def test_multi_edit_sequential(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    f = tmp_path / "a.txt"
+    f.write_text("alpha beta\n", encoding="utf-8")
+    out = _run(
+        multi_edit,
+        path="a.txt",
+        edits=[
+            {"old_string": "alpha", "new_string": "A"},
+            {"old_string": "beta", "new_string": "B"},
+        ],
+    )
+    assert "applied 2 edits" in out
+    assert f.read_text(encoding="utf-8") == "A B\n"
+
+
+def test_multi_edit_order_dependency(tmp_path, monkeypatch):
+    # #2 匹配 #1 的产物
+    monkeypatch.chdir(tmp_path)
+    f = tmp_path / "a.txt"
+    f.write_text("foo\n", encoding="utf-8")
+    _run(
+        multi_edit,
+        path="a.txt",
+        edits=[
+            {"old_string": "foo", "new_string": "bar"},
+            {"old_string": "bar", "new_string": "baz"},
+        ],
+    )
+    assert f.read_text(encoding="utf-8") == "baz\n"
+
+
+def test_multi_edit_atomic_on_failure(tmp_path, monkeypatch):
+    # 第 2 处失败 → 第 1 处也不写盘
+    monkeypatch.chdir(tmp_path)
+    f = tmp_path / "a.txt"
+    original = "keep\n"
+    f.write_text(original, encoding="utf-8")
+    with pytest.raises(ToolError, match="edit #2"):
+        _run(
+            multi_edit,
+            path="a.txt",
+            edits=[
+                {"old_string": "keep", "new_string": "CHANGED"},
+                {"old_string": "nonexistent", "new_string": "q"},
+            ],
+        )
+    assert f.read_text(encoding="utf-8") == original  # 未变
+
+
+def test_multi_edit_empty_raises(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.txt").write_text("x\n", encoding="utf-8")
+    with pytest.raises(ToolError, match="must not be empty"):
+        _run(multi_edit, path="a.txt", edits=[])
+
+
+def test_multi_edit_missing_key_raises(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.txt").write_text("x\n", encoding="utf-8")
+    with pytest.raises(ToolError, match="edit #1"):
+        _run(multi_edit, path="a.txt", edits=[{"old_string": "x"}])
