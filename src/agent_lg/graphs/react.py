@@ -249,6 +249,7 @@ def _make_call_llm(
     protected_tools: frozenset[str] = frozenset({"task_write"}),
     protocol: str | None = None,
     blob_store: BlobStore | None = None,
+    system_prompt_provider: Callable[[], str] | None = None,
 ) -> CallLLMNode:
     """call_llm 节点工厂。
 
@@ -292,8 +293,9 @@ def _make_call_llm(
         pruned = Transcript.from_parts(pruned_parts).derive_for_llm(protocol, blob_store)
         # StepStart 在调 LLM 前一刻写入——即便 LLM 抛异常也算"开始过这一步"。
         new_parts: list[Part] = [StepStart()]
+        full_system = prompt_text + (system_prompt_provider() if system_prompt_provider else "")
         reply = await client.call(
-            system=prompt_text,
+            system=full_system,
             messages=pruned,
             tools=tools,
         )
@@ -368,6 +370,7 @@ def build_react_graph(
     on_call_snapshot: "Callable[[list[BaseMessage]], None] | None" = None,
     on_reply_snapshot: "Callable[[Any], None] | None" = None,
     blob_store: BlobStore | None = None,
+    system_prompt_provider: Callable[[], str] | None = None,
 ) -> CompiledStateGraph:
     """构建并编译 ReAct + reflection 图。
 
@@ -420,6 +423,7 @@ def build_react_graph(
             protected_tools=protected,
             protocol=resolve_client_protocol(settings),
             blob_store=blob_store,
+            system_prompt_provider=system_prompt_provider,
         ),
     )
     # handle_tool_errors=True：工具抛任意异常都包成 ToolMessage 喂回 LLM，
