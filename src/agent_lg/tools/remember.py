@@ -78,9 +78,9 @@ def make_remember_tool(
 
         try:
             store.write(mem)
-        except OSError:
+        except Exception:
             logger.warning("remember: store.write failed for %r", name, exc_info=True)
-            return f"记忆写入失败（磁盘错误），请稍后重试：{name}"
+            return f"记忆写入失败，请稍后重试：{name}"
 
         return f"已记住: {name}"
 

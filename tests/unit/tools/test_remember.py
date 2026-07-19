@@ -196,3 +196,43 @@ async def test_remember_thread_id_getter_called_at_invoke_time(store, today):
     mem_b = store.read_memory("mem-b.md")
     assert mem_a is not None and mem_a.origin_session_id == "first-session"
     assert mem_b is not None and mem_b.origin_session_id == "second-session"
+
+
+# ---------------------------------------------------------------------------
+# Write-failure injection: store.write raises → tool returns error string, no crash
+# ---------------------------------------------------------------------------
+
+class _FailingStore(MemoryStore):
+    """Stub that overrides write to always raise RuntimeError (non-OSError)."""
+
+    def __init__(self) -> None:
+        # Do not call super().__init__ — we never touch the filesystem
+        pass
+
+    def write(self, mem: Memory) -> None:  # type: ignore[override]
+        raise RuntimeError("boom: simulated write failure")
+
+
+@pytest.mark.asyncio
+async def test_remember_write_failure_returns_error_string_no_crash(today):
+    """store.write raising RuntimeError (non-OSError) must NOT propagate; tool returns failure string."""
+    tool = make_remember_tool(
+        store=_FailingStore(),
+        thread_id_getter=lambda: "session-fail",
+        today=today,
+    )
+    result = await tool.ainvoke(
+        {
+            "name": "remember",
+            "args": {"name": "will-fail", "type": "user", "content": "some content"},
+            "type": "tool_call",
+            "id": "tc-fail",
+        }
+    )
+    from langchain_core.messages import ToolMessage
+    assert isinstance(result, ToolMessage)
+    # (a) did NOT raise — we reached here
+    # (b) returned string signals failure (not the success "已记住:" prefix)
+    assert "will-fail" in result.content
+    assert "写入失败" in result.content
+    assert "已记住" not in result.content
