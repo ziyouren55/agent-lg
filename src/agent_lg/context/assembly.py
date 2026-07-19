@@ -41,6 +41,8 @@ def build_turn_inputs(
     user_input: str,
     attachments: list[FilePart] | None,
     history_parts: list[Part] | None,
+    *,
+    recall_reminder: str | None = None,
 ) -> tuple[dict[str, object], list[Part]]:
     """造本轮 run_turn 的 inputs + 定 archive 入口该预写哪些 Part。
 
@@ -54,6 +56,12 @@ def build_turn_inputs(
     - history_parts 非 None (web): inputs.transcript = [*history, UserText, *attachments],
       无状态每 turn 重建; archive 入口只写本轮新 Part(不重写 history,防 archive 二次增长)。
 
+    recall_reminder: 可选。memory 召回结果(已含 <system-reminder> 标签)。
+    非空时追加一条 UserText(content=recall_reminder) 在 new_parts 末尾,
+    让 LLM 在当前用户消息之后立即看到召回上下文(messages 尾注入,区别于
+    system 注入的 A5 路径)。空串 / None 时行为逐字等价原实现。
+    调用方负责仅在 memory_enabled=True 且 recall_memories() 返回非空串时传入。
+
     两分支都用 base_state_fields() 填 non-transcript 字段(单一权威,与
     initial_react_state 同源,字段不 drift)。web 分支不经 initial_react_state
     组装,避免造一个立即被 transcript 键覆盖的废弃对象。
@@ -65,6 +73,8 @@ def build_turn_inputs(
     mydocs/specs/2026-07-16-execution-orchestration-cohesion-design.md §2.1。
     """
     new_parts: list[Part] = [UserText(content=user_input), *(attachments or [])]
+    if recall_reminder:
+        new_parts.append(UserText(content=recall_reminder))
     if history_parts is not None:
         inputs: dict[str, object] = {
             "transcript": [*history_parts, *new_parts],

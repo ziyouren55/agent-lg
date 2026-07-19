@@ -452,6 +452,7 @@ async def run_turn(
     archive_thread_id: str | None = None,
     session_store: SessionStore | None = None,
     attachments: list[FilePart] | None = None,
+    recall_reminder: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """跑一轮 agent，吐 LangGraph astream_events v2 的事件流。支持续杯。
 
@@ -478,6 +479,11 @@ async def run_turn(
             时才真写归档；None 时等价不归档（NullWriter）。装配层（REPL/oneshot/web）
             按 settings.archive_enabled 决定传 JsonlSessionStore 还是不传。
         attachments: 可选媒体附件 FilePart 列表;None 时纯文字路径不变。
+        recall_reminder: 可选。memory 召回结果(已含 <system-reminder> 标签)。
+            非空且 settings.memory_enabled=True 时透传给 build_turn_inputs,
+            追加一条 UserText 在 initial transcript 尾部(messages 尾注入路径)。
+            空串 / None 时行为逐字等价。仅主 agent turn 传入此参数;
+            subagent 路径(executor.run_subagent)不经 run_turn,天然不注入。
 
     Yields:
         astream_events v2 的事件 dict（on_chat_model_end / on_tool_end /
@@ -498,9 +504,13 @@ async def run_turn(
     settings = get_settings()
     cfg = recursion_config or RuntimeRecursionConfig.from_settings(settings)
 
+    # memory_enabled 门控:仅主 agent turn 注入召回串;subagent 不经 run_turn 天然隔离。
+    # recall_reminder 由调用方(装配层 / B6 全链路)传入;A6 只负责接线。
+    _effective_recall = recall_reminder if settings.memory_enabled else None
+
     # 输入组装(cli/web 策略差异保留)收进 build_turn_inputs 单一权威。
     inputs, _entry_archive_parts = build_turn_inputs(
-        user_input, attachments, history_parts
+        user_input, attachments, history_parts, recall_reminder=_effective_recall
     )
 
     config: dict[str, Any] = {"recursion_limit": cfg.soft_limit}
