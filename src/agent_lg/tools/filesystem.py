@@ -15,11 +15,13 @@ from langchain_core.tools import tool
 
 from agent_lg.errors import ToolError
 
-_MAX_BYTES = 200_000                # write_file 仍用这个
-_MAX_READ_BYTES = 40_000            # read_file 单次返回字节硬上限
-_MAX_READ_LINES_DEFAULT = 1000      # read_file 默认 limit
-_MAX_GLOB_RESULTS_DEFAULT = 100     # glob_search 默认 max_results
-_MAX_GLOB_RESULTS_HARD = 1000       # glob_search 允许传入的硬上限
+_MAX_BYTES = 200_000  # write_file 仍用这个
+_MAX_READ_BYTES = 40_000  # read_file 单次返回字节硬上限
+_MAX_READ_LINES_DEFAULT = 1000  # read_file 默认 limit
+_MAX_GLOB_RESULTS_DEFAULT = 100  # glob_search 默认 max_results
+_MAX_GLOB_RESULTS_HARD = 1000  # glob_search 允许传入的硬上限
+_MAX_LS_ENTRIES_DEFAULT = 200
+_MAX_LS_ENTRIES_HARD = 1000
 
 
 @tool
@@ -221,3 +223,72 @@ def glob_search(
             )
         results.append(hint)
     return "\n".join(results)
+
+
+def _human_size(n: int) -> str:
+    """字节数转人类可读（512B / 1.5K / 2.0M / 1.0G）。"""
+    if n < 1024:
+        return f"{n}B"
+    for unit in ("K", "M", "G"):
+        n /= 1024
+        if n < 1024:
+            return f"{n:.1f}{unit}"
+    return f"{n:.1f}T"
+
+
+@tool
+def ls(path: str = ".", max_entries: int = _MAX_LS_ENTRIES_DEFAULT) -> str:
+    """列出单层目录内容（不递归），每项标注类型与大小。
+
+    目录排在文件前，各组内字母序。默认跳过 . 开头的隐藏条目。
+
+    Args:
+        path: 目录路径，相对 cwd 解析，不能用 ../ 跳出。默认当前目录。
+        max_entries: 返回条目上限，默认 200，硬上限 1000。
+
+    Returns:
+        换行连接的条目列表（目录带尾 "/"，文件带大小）；空目录返回
+        "(empty directory)"；超上限截断并附提示。
+    """
+    if not (1 <= max_entries <= _MAX_LS_ENTRIES_HARD):
+        raise ToolError(
+            f"max_entries must be in [1, {_MAX_LS_ENTRIES_HARD}], got {max_entries}"
+        )
+    p = Path(path).resolve()
+    cwd = Path.cwd().resolve()
+    if not p.is_relative_to(cwd):
+        raise ToolError(f"path {path!r} escapes working directory")
+    if not p.exists():
+        raise ToolError(f"path not found: {path}")
+    if not p.is_dir():
+        raise ToolError(f"not a directory: {path}")
+
+    dirs: list[str] = []
+    files: list[tuple[str, int]] = []
+    for entry in p.iterdir():
+        if entry.name.startswith("."):
+            continue
+        if entry.is_dir():
+            dirs.append(entry.name)
+        else:
+            try:
+                size = entry.stat().st_size
+            except OSError:
+                size = 0
+            files.append((entry.name, size))
+
+    dirs.sort()
+    files.sort(key=lambda x: x[0])
+    lines = [f"{d}/" for d in dirs] + [
+        f"{name}  {_human_size(sz)}" for name, sz in files
+    ]
+
+    if not lines:
+        return "(empty directory)"
+    truncated = len(lines) > max_entries
+    lines = lines[:max_entries]
+    if truncated:
+        lines.append(
+            f"... [truncated at {max_entries} entries, narrow with a subdirectory]"
+        )
+    return "\n".join(lines)

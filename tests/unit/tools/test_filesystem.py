@@ -14,8 +14,10 @@ from agent_lg.errors import ToolError
 from agent_lg.tools.filesystem import (
     _MAX_GLOB_RESULTS_DEFAULT,
     glob_search,
+    ls,
     read_file,
     write_file,
+    _human_size,
 )
 
 
@@ -331,9 +333,7 @@ def test_glob_search_explicit_max_results(tmp_path, monkeypatch) -> None:
     assert "truncated" in out
 
 
-def test_glob_search_max_results_above_hard_limit_raises(
-    tmp_path, monkeypatch
-) -> None:
+def test_glob_search_max_results_above_hard_limit_raises(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ToolError, match="max_results"):
         glob_search.invoke({"pattern": "*.txt", "max_results": 5000})
@@ -384,6 +384,7 @@ def test_glob_search_at_hard_limit_no_reraise_hint(tmp_path, monkeypatch) -> Non
     monkeypatch.chdir(tmp_path)
     # 制造截断: 1001 个文件, max_results=1000 (硬上限)
     from agent_lg.tools.filesystem import _MAX_GLOB_RESULTS_HARD
+
     for i in range(_MAX_GLOB_RESULTS_HARD + 1):
         (tmp_path / f"f{i:05d}.txt").write_text("x", encoding="utf-8")
     out = glob_search.invoke(
@@ -393,3 +394,70 @@ def test_glob_search_at_hard_limit_no_reraise_hint(tmp_path, monkeypatch) -> Non
     # 不该再叫用户 "re-run with max_results=..."
     assert "re-run with max_results" not in out
     assert "already at hard limit" in out
+
+
+# --- ls 与 _human_size 测试 ---
+
+
+def _run_ls(**kwargs):
+    return ls.func(**kwargs) if hasattr(ls, "func") else ls.invoke(kwargs)
+
+
+def test_human_size():
+    assert _human_size(0) == "0B"
+    assert _human_size(512) == "512B"
+    assert _human_size(1536) == "1.5K"
+    assert _human_size(2 * 1024 * 1024) == "2.0M"
+
+
+def test_ls_lists_entries(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
+    out = _run_ls(path=".")
+    assert "sub/" in out
+    assert "a.txt" in out
+
+
+def test_ls_dirs_before_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "zdir").mkdir()
+    (tmp_path / "afile.txt").write_text("x", encoding="utf-8")
+    out = _run_ls(path=".")
+    assert out.index("zdir/") < out.index("afile.txt")
+
+
+def test_ls_skips_dotfiles(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".hidden").write_text("x", encoding="utf-8")
+    (tmp_path / "visible.txt").write_text("x", encoding="utf-8")
+    out = _run_ls(path=".")
+    assert "visible.txt" in out
+    assert ".hidden" not in out
+
+
+def test_ls_empty_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "empty").mkdir()
+    assert _run_ls(path="empty") == "(empty directory)"
+
+
+def test_ls_not_a_dir_raises(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "f.txt").write_text("x", encoding="utf-8")
+    with pytest.raises(ToolError, match="not a directory"):
+        _run_ls(path="f.txt")
+
+
+def test_ls_escape_cwd_raises(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ToolError, match="escapes"):
+        _run_ls(path="..")
+
+
+def test_ls_truncates(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for i in range(20):
+        (tmp_path / f"f{i:02d}.txt").write_text("x", encoding="utf-8")
+    out = _run_ls(path=".", max_entries=5)
+    assert "truncated" in out
