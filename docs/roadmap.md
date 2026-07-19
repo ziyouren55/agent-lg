@@ -36,6 +36,7 @@ Agent 核心主线(ReAct 循环 / reflection / subagent 委派 / 上下文压缩
 
 **工具生态**
 - ToolRegistry + ToolSource + wrap_tool 运行时纪律(token 检查 + timeout + 审批关口)
+- 内置工具(代码 agent 核心):read_file/write_file/glob_search + edit_file/multi_edit(局部字面替换 + 原子批量) + grep_search(rg 优先 + Python 回退内容检索) + ls(单层列目录) + run_shell/web_search/task_write(2026-07-19 补齐编辑/检索/列举三缺口)
 - 工具执行人工审批系统(2026-07-19):三档 allow/ask/deny + safety_check + CLI stdin 审批(MVP)
 - MCP 集成:`McpManager` + stdio server,CLI/Web 双支持(anyio lifecycle task 根治同-task 契约)
 - Skill 系统:`SKILL.md` 渐进披露 + 元工具 + `/skill` slash,兼容 `.claude/skills/`

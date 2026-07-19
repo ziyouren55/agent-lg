@@ -1,5 +1,23 @@
 # 变更记录
 
+## 2026-07-19 — 代码编辑与检索工具(edit_file/multi_edit/grep_search/ls)
+
+`feat/code-edit-search-tools` 分支(从 main `691aac3` 起,6 task 全流程 SDD,每 task spec+质量双 review)。给工具层补齐代码 agent 核心缺口:局部编辑 + 内容检索 + 目录列举。对标 CC 的 Edit/MultiEdit/Grep/LS、opencode 的 edit/grep。设计文档在 `mydocs/`(本地不追踪)。
+
+**动机**。原 `BUILTIN_TOOLS` 只有 6 个,改代码只能 read_file 全文→LLM 重生成→write_file 整文件覆盖(token 爆炸 + 易篡改无关行 + 空 content 自陷循环);搜内容只能 run_shell 套 grep(慢 + scope 易爆 + 非结构化)。本轮补 4 工具后 BUILTIN_TOOLS 扩到 10 个。
+
+**edit_file / multi_edit**(`src/agent_lg/tools/edit.py`,新文件)。old/new 字符串替换,**严格字面匹配**(含空白/缩进不归一化):命中 0 次报 not found、命中 >1 且非 replace_all 报 matches N(让 LLM 加上下文使唯一)、replace_all=True 全替换。共享内部引擎 `_apply_edit`(纯函数抛 ValueError)/`_resolve_in_cwd`/`_read_text_file`。multi_edit 复用同引擎做同一文件顺序批量编辑,**原子性**:内存里顺序应用完全部 edits 最后才 write_text 一次,任一处失败则整个文件不写盘(报 edit #i failed)。写回字节上限 200KB。均为写操作,接审批 ask 档。
+
+**grep_search**(`src/agent_lg/tools/grep.py`,新文件)。rg 优先 + 纯 Python 回退:`_detect_rg` 跑 `rg --version` 验证输出含 "ripgrep" 才认(防 shell alias/函数劫持——用户 shell 里 rg 常是 wrapper);检测失败回退 `os.walk + re`,原地过滤 dot 目录(dirnames[:]=)阻止下降进 .git,二进制/非 utf-8 read 抛异常跳过。两层都锁 cwd、结构化输出 `相对路径:行号:内容`(单行截断 200 字符)、结果上限截断带提示。只读,默认放行。
+
+**ls**(`src/agent_lg/tools/filesystem.py` 追加)。单层列目录,目录排文件前各组字母序,目录带尾 `/`、文件带 `_human_size`(0B/1.5K/2.0M);跳 dotfile、空目录返 "(empty directory)"、超上限截断。只读,默认放行。
+
+**接线 4 处**。`tools/__init__.py`(BUILTIN_TOOLS + __all__ 补 4 工具);`permissions/rules.py`(_DEFAULT_ALLOW 加 grep_search/ls、_DEFAULT_ASK 加 edit_file/multi_edit,evaluate 七步逻辑零改);`permissions/defaults.py`(is_sensitive 写路径检查从 write_file 扩到 _WRITE_TOOLS={write_file,edit_file,multi_edit},写 .git//.ssh/ 等强制 ask);`prompts/react.py`(工具段补 4 行 + 顺手修既有矛盾:第 23 行"文件路径总是写绝对路径"与所有文件工具 cwd-relative 锁定契约冲突,改成引导相对 cwd 路径)。
+
+**测试红线均守**。全单元测,真实临时文件系统不 mock 被测层;grep rg 路径专属测试直调 `_grep_rg`——rg 不在时 `_detect_rg` 返 None 使测试真失败匹配 `xfail(strict=True)`(旧写法调 grep_search 会静默回退 Python 照样 pass → XPASS-strict 反 FAIL,已修);monkeypatch `_detect_rg` 只换环境探测非被测检索逻辑。全量 1730 passed / 12 skip / 5 xfailed(唯一失败是 pre-existing 的 test_media_read_integration,分支起点即坏,与本改动无关)。
+
+涉及文件:`src/agent_lg/tools/edit.py`(新)、`src/agent_lg/tools/grep.py`(新)、`src/agent_lg/tools/filesystem.py`(加 ls/_human_size)、`src/agent_lg/tools/__init__.py`、`src/agent_lg/permissions/{rules,defaults}.py`、`src/agent_lg/prompts/react.py`、`tests/unit/tools/{test_edit,test_grep,test_filesystem,test_registry}.py`、`tests/unit/permissions/{test_rules,test_safety}.py`。
+
 ## 2026-07-19 — 长期记忆子系统 MVP(跨会话偏好/事实沉淀)
 
 `feat/long-term-memory` 分支(22 commit,从 main `d561edc` 起,13 task A1-A6 + B1-B7,全流程 SDD,每 task spec+质量双 review)。给 agent 加**跨会话长期记忆**:agent 可在对话中主动记录用户偏好与事实,也可在每轮末自动提炼,下次会话启动时召回注入 system。对标 CC 的 CLAUDE.md + MEMORY.md 机制,设计上做了 single-flight 调度 + cursor 水位 + 两级 system 注入。设计文档在 `mydocs/`(本地不追踪)。

@@ -51,11 +51,12 @@
 
 ## 体验 / 工具契约 backlog
 
+- [ ] **代码编辑/检索工具遗留 minor**(2026-07-19 新增 edit_file/multi_edit/grep_search/ls 后):① `edit.py` write_text 抛 OSError(磁盘满/只读)未包 ToolError 直接穿透;② `grep.py::_grep_rg` 无独立 cwd 自锁(靠调用方 _resolve_root 保证,若绕过 grep_search 直调防线失效);③ grep context 行(-A/-B/-C)、multi_edit 跨文件、ls 递归树——真需求再加。均非阻塞。
 - [ ] **UX 无"收到"提示**:回车到 LLM 第一个 panel 之间体感卡死。候选:进 LLM 前 `console.print("[dim]思考中…[/dim]")` 或 rich Live spinner 至第一事件。取消后再发问的"消化 [CANCELLED]"延迟同类。
-- [ ] **write_file 空 content 语义**:LLM 写大字符串时一次输出不下,反复发空 content 自陷循环(schema validation 宽松没拦)。候选:拒空 content 抛 ToolError,或 docstring 强 hint 分段拼接。需决定允不允许写 0 字节。
-- [ ] **run_shell 增强**(phase 1 故意不做,真需求再上):持久化 shell session(跨调用 cd/env,需 master shell + PTY)、后台模式(run_in_background + BashOutput)、流式输出、stdin 输入、shell 选择(bash/zsh)、Windows 适配。**危险命令拦截已由审批系统覆盖**。
+- [ ] **write_file 空 content 语义**:LLM 写大字符串时一次输出不下,反复发空 content 自陷循环(schema validation 宽松没拦)。候选:拒空 content 抛 ToolError,或 docstring 强 hint 分段拼接。需决定允不允许写 0 字节。**注**:2026-07-19 起有 edit_file 局部替换可大幅缓解此场景(改小段不必重写整文件)。
+- [ ] **run_shell 增强**(phase 1 故意不做,真需求再上):持久化 shell session(跨调用 cd/env,需 master shell + PTY)、后台模式(run_in_background + BashOutput)、流式输出、stdin 输入、shell 选择(bash/zsh)、Windows 适配。**危险命令拦截已由审批系统覆盖**。**注**:内容检索慢已由 2026-07-19 的 grep_search(rg 优先)解决,不必再靠 run_shell 套 grep。
 - [ ] **web_search 增强**(phase 1 故意不做):多搜索源 fallback、全文模式、语言/地区参数、结果缓存。
-- [ ] **动态 system prompt**:cwd / git status / CLAUDE.md 拼到 prompt 头部。**顺带清轻度绑定**:`prompts/react.py` 硬编码 5 工具名 → 按 tools 参数生成工具段。
+- [ ] **动态 system prompt**:cwd / git status / CLAUDE.md 拼到 prompt 头部。**顺带清轻度绑定**:`prompts/react.py` 硬编码工具名列表(2026-07-19 已扩到 9 个,手动加长非动态化) → 按 tools 参数生成工具段。
 - [ ] **REPL 配置交互化**:当前 LLM_API_KEY 缺失时启动阶段 ConfigError 退、进不了 REPL;CC 是先进 REPL 再 `/login`。需 `Repl.__init__` 可空 app + `/login`·`/model` slash + Settings.llm_api_key 可选 + lazy create_chat_model。oneshot 仍启动即退(脚本化契约)。触发:反复忘配 key 或期望热切模型。
 
 ## MCP 演进 backlog
@@ -87,7 +88,7 @@
 
 **已知轻度绑定(不必现在还,做对应特性时顺手清):**
 
-- `prompts/react.py` 硬编码 5 工具名——做"动态 system prompt"时按 tools 生成工具段自动解决
+- `prompts/react.py` 硬编码工具名列表(2026-07-19 扩到 9 个)——做"动态 system prompt"时按 tools 生成工具段自动解决
 - `cli/oneshot.py` 硬编码 BUILTIN_TOOLS——真有第二 profile 需求时加 `--profile`
 
 **触发"领域插件化"的真实信号(出现任一即启动 profile 系统设计):**
