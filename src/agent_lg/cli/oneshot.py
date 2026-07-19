@@ -54,8 +54,13 @@ async def _build_oneshot_app(
     # subagent 装配先于 remember：保证 child_tools 来源不含 remember
     tools_with_spawn = assemble_subagent_tool(settings, tools, llm, timeout=settings.subagent_timeout_default_sec)
     # remember 只给主 agent，追加在 subagent 装配之后
+    # memory_remember_tool_enabled=False → 主 agent 不拿 remember(路1 消失)，路2 独立照跑。
     main_agent_tools = tools_with_spawn
-    if memory_components is not None and getattr(settings, "memory_enabled", False):
+    if (
+        memory_components is not None
+        and getattr(settings, "memory_enabled", False)
+        and getattr(settings, "memory_remember_tool_enabled", True)
+    ):
         main_agent_tools = tools_with_spawn + [_wrap_tool(
             memory_components.remember_tool,
             timeout=getattr(settings, "tool_timeout_default_sec", 30.0),

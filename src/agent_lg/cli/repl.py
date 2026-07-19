@@ -666,8 +666,14 @@ async def run_repl(args: argparse.Namespace) -> None:
         tools_with_spawn = assemble_subagent_tool(settings, tools, llm, timeout=settings.subagent_timeout_default_sec)
 
         # remember 追加在 subagent 装配之后：只注入到主 agent，subagent 看不到。
+        # memory_remember_tool_enabled=False → 主 agent 不拿 remember(路1 消失)，
+        # 但路2 后台提炼独立于工具表照跑(用于隔离测路2 / 只想后台自动记的生产姿态)。
         tools_for_main_agent = tools_with_spawn
-        if memory_components is not None and settings.memory_enabled:
+        if (
+            memory_components is not None
+            and settings.memory_enabled
+            and settings.memory_remember_tool_enabled
+        ):
             tools_for_main_agent = tools_with_spawn + [_wrap_tool(
                 memory_components.remember_tool,
                 timeout=settings.tool_timeout_default_sec,

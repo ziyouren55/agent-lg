@@ -356,3 +356,96 @@ async def test_remember_tool_in_main_not_in_subagent(
         assert "remember" not in child_names, (
             f"subagent '{spec.name}' child_tools 含 'remember': {child_names}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Test 6: memory_remember_tool_enabled 隔离开关（路1 关、路2 独立可跑）
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_remember_tool_gate_disables_path1_via_oneshot(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """memory_remember_tool_enabled=False → _build_oneshot_app 构图不含 remember。
+
+    走真实生产路径(_build_oneshot_app 内的门控分支),拦截其 build_react_graph
+    调用捕获 tools 入参。两种 flag 值对比:
+      - True(默认) → main_agent_tools 含 remember(路1 在)
+      - False       → main_agent_tools 不含 remember(路1 消失)
+
+    路2(scheduler)独立于工具表,不受此开关影响 —— 由 build_memory_components
+    始终构造 scheduler 保证(此测只验路1 工具表,路2 存活由其他测覆盖)。
+    """
+    from agent_lg.config.settings import Settings
+    from agent_lg.memory.assembly import build_memory_components
+    import agent_lg.cli.oneshot as _oneshot_mod
+    from agent_lg.graphs.react import build_react_graph as _real_build
+    from agent_lg.media.blob import FileBlobStore
+    from langchain_core.tools import BaseTool, tool as _tool_deco
+
+    def _make_settings(remember_enabled: bool) -> Settings:
+        return Settings(
+            _env_file=None,
+            LLM_API_KEY="sk-test",
+            LLM_BASE_URL="http://test",
+            LLM_MODEL_ID="test-model",
+            LLM_API_PROVIDER="litellm",
+            LLM_MODEL_PROVIDER="openai",
+            AGENT_LG_MEMORY_ENABLED="true",
+            AGENT_LG_MEMORY_REMEMBER_TOOL_ENABLED=("true" if remember_enabled else "false"),
+        )
+
+    def _fake_tool(name: str) -> BaseTool:
+        @_tool_deco
+        def read_file(path: str) -> str:
+            """read a file (test stub)."""
+            return f"content:{path}"
+        read_file.name = name
+        return read_file
+
+    async def _run_and_capture(remember_enabled: bool) -> list[str]:
+        settings = _make_settings(remember_enabled)
+        components = build_memory_components(settings, memory_dir=tmp_path / "mem")
+        assert components is not None
+        # 路2 scheduler 无论开关都存在
+        assert components.scheduler is not None, "路2 scheduler 应始终构造(不受路1 开关影响)"
+
+        captured: list[list[str]] = []
+
+        def _capture_build(*args, **kwargs):  # type: ignore[no-untyped-def]
+            tools = kwargs.get("tools", args[1] if len(args) > 1 else [])
+            captured.append([t.name for t in tools])
+            return _real_build(*args, **kwargs)
+
+        monkeypatch.setattr(_oneshot_mod, "build_react_graph", _capture_build)
+        # create_chat_model 走真实工厂会连 LLM；用 fake 替 llm 边界
+        from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+        from langchain_core.messages import AIMessage
+
+        class _FLLM(FakeMessagesListChatModel):
+            def bind_tools(self, *a, **k):  # type: ignore[override]
+                return self
+
+        monkeypatch.setattr(
+            _oneshot_mod, "create_chat_model",
+            lambda *a, **k: _FLLM(responses=[AIMessage(content="ok")]),
+        )
+
+        base_tools = [_fake_tool("read_file")]
+        await _oneshot_mod._build_oneshot_app(
+            settings, base_tools, FileBlobStore(tmp_path / "blob"),
+            memory_components=components,
+        )
+        assert captured, "build_react_graph 应被调用"
+        return captured[0]
+
+    # flag=True → 含 remember
+    names_on = await _run_and_capture(True)
+    assert "remember" in names_on, f"开关 True 时主 agent 应含 remember: {names_on}"
+
+    # flag=False → 不含 remember(路1 消失)
+    names_off = await _run_and_capture(False)
+    assert "remember" not in names_off, (
+        f"开关 False 时主 agent 不应含 remember(路1 消失): {names_off}"
+    )

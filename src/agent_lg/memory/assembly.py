@@ -317,7 +317,11 @@ async def assemble_tools_with_memory(
         settings, blob_store, mcp_manager=mcp_manager
     )
 
-    if memory_components is not None and getattr(settings, "memory_enabled", False):
+    if (
+        memory_components is not None
+        and getattr(settings, "memory_enabled", False)
+        and getattr(settings, "memory_remember_tool_enabled", True)
+    ):
         # Wrap with same default timeout as builtin tools
         wrapped_remember = wrap_tool(
             memory_components.remember_tool,

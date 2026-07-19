@@ -138,6 +138,9 @@ class Settings(BaseSettings):
     memory_dir: str = Field(default="", alias="AGENT_LG_MEMORY_DIR")
     memory_recall_top_k: int = Field(default=5, alias="AGENT_LG_MEMORY_RECALL_TOP_K")
     memory_extract_enabled: bool = Field(default=True, alias="AGENT_LG_MEMORY_EXTRACT_ENABLED")
+    memory_remember_tool_enabled: bool = Field(
+        default=True, alias="AGENT_LG_MEMORY_REMEMBER_TOOL_ENABLED"
+    )
     memory_freshness_warn_days: int = Field(default=7, alias="AGENT_LG_MEMORY_FRESHNESS_WARN_DAYS")
 
     tool_timeout_default_sec: float = Field(
