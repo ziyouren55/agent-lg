@@ -33,6 +33,7 @@ async def _build_oneshot_app(
     *,
     memory_components=None,  # type: ignore[assignment]  # MemoryComponents | None
     system_prompt_provider=None,  # type: ignore[assignment]  # Callable[[], str] | None
+    recall_provider=None,  # type: ignore[assignment]  # Callable[[], str] | None
 ) -> CompiledStateGraph:
     """组装单次模式的 graph。不传 checkpointer：无状态一次性。
 
@@ -64,6 +65,7 @@ async def _build_oneshot_app(
         tools=main_agent_tools,
         blob_store=blob_store,
         system_prompt_provider=system_prompt_provider,
+        recall_provider=recall_provider,
     )
 
 
@@ -138,6 +140,10 @@ async def run_oneshot(args: argparse.Namespace) -> None:
                 memory_components.system_prompt_provider
                 if memory_components is not None else None
             ),
+            recall_provider=(
+                memory_components.recall_provider
+                if memory_components is not None else None
+            ),
         )
         cfg = RuntimeRecursionConfig.from_settings(settings)
         # 懒 import _build_session_store: 与 main.py 对齐,避免在 oneshot import 时
@@ -146,9 +152,10 @@ async def run_oneshot(args: argparse.Namespace) -> None:
         from agent_lg.cli.repl import _build_session_store
 
         # B6: recall prefetch（A6）— memory_components 非 None 且 memory_enabled 时
-        # 在 turn 前预取 recall 串注入 recall_reminder。
-        # run_turn 保持模块级名字（单元测试 monkeypatch 依赖它）。
-        recall_reminder: str | None = None
+        # 在 turn 前预取 recall 串,写进 recall_provider 背后的 per-turn holder。
+        # 投影层(build_react_graph 已接 recall_provider)每 call_llm 读它,临时
+        # 追加 HumanMessage,不进 transcript/archive。run_turn 保持模块级名字
+        # （单元测试 monkeypatch 依赖它）。oneshot 单次无状态,进程退出即清,无需 finally。
         if memory_components is not None and getattr(settings, "memory_enabled", False):
             try:
                 from agent_lg.memory.recall import recall_memories
@@ -159,6 +166,8 @@ async def run_oneshot(args: argparse.Namespace) -> None:
                     top_k=getattr(settings, "memory_recall_top_k", 5),
                     freshness_warn_days=getattr(settings, "memory_freshness_warn_days", 7),
                 )
+                if recall_reminder:
+                    memory_components._recall_holder["recall"] = recall_reminder
             except Exception:
                 _logger.warning("oneshot recall_memories failed, continuing without recall", exc_info=True)
 
@@ -167,7 +176,6 @@ async def run_oneshot(args: argparse.Namespace) -> None:
                 app, args.prompt,
                 recursion_config=cfg,
                 session_store=_build_session_store(settings),
-                **({"recall_reminder": recall_reminder} if recall_reminder else {}),
                 # oneshot 无 thread_id → extraction 自然跳过
             )
         )

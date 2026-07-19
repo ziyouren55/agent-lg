@@ -700,6 +700,12 @@ async def run_repl(args: argparse.Namespace) -> None:
                 memory_components.system_prompt_provider
                 if memory_components is not None else None
             ),
+            # A6 修复:召回正文走投影层动态注入(不进 transcript/archive)。
+            # run_turn_with_memory turn 前写 holder,recall_provider 每 call_llm 读它。
+            recall_provider=(
+                memory_components.recall_provider
+                if memory_components is not None else None
+            ),
         )
         loop = asyncio.get_running_loop()
 

@@ -1,22 +1,22 @@
-"""A6: runtime 召回预取接线集成测试。
+"""A6 修复:召回投影层动态注入接线集成测试。
 
-合约:
-1. recall_reminder 非空 → 主 LLM 收到的 messages 尾含召回 system-reminder 串。
-2. recall_reminder=None → transcript 逐字等价(无额外 Part,无注入)。
-3. memory_enabled=False → 即使传了非空串也不注入(run_turn 内门控)。
-4. subagent 路径(executor.run_subagent)不经过 run_turn → 不注入。
+合约(修复后 —— 召回不再进 transcript,改投影层 recall_provider 动态注入):
+1. recall_provider 返非空 → 主 LLM 收到的 messages 尾含召回 system-reminder 串。
+2. 召回**绝不进 transcript** → checkpoint state 的 transcript 不含召回串
+   (故不跨轮累积、不写 archive)。这是本次修复的核心不变式。
+3. recall_provider 返空串 / 未接 → messages 逐字等价(无注入)。
+4. subagent 路径(executor.run_subagent)不接 recall_provider → 子 LLM 不含召回。
 
-设计说明(A6 报告):
-- 召回串作为 UserText(content=recall_reminder) 追加在真实 UserText 之后。
-  UserText 投影成 HumanMessage ——— LLM 看到的 messages 尾是用户问题后紧跟
-  一条含 <system-reminder> 的 HumanMessage。
-- 这是"messages 尾注入"路径(A6),而非 system 注入(A5 system_prompt_provider)。
-- build_turn_inputs 保持纯同步;recall_memories 调用在 run_turn 内(memory_enabled 门控)。
-- subagent 不注入由架构保证:executor.run_subagent 调 run_agent_stream,不经 run_turn。
+设计说明(A6 修复报告):
+- 召回正文经 build_react_graph 的 recall_provider 注入:每次 call_llm 调 provider,
+  返非空则临时追加一条 HumanMessage 到喂 LLM 的 messages 末——仅本次调用可见,
+  不写 transcript/new_parts,故不进 checkpoint 累积 / archive。
+- 这修复了旧实现"召回作 UserText 进 transcript"导致的跨轮重放 + archive 污染缺陷。
+- 与 A5 system_prompt_provider(CLAUDE.md+索引进 system)是两条独立注入通道。
+- subagent 不注入由架构保证:executor.run_subagent 构图不传 recall_provider。
 """
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -40,8 +40,12 @@ class _FakeLLM(FakeMessagesListChatModel):
         return self
 
 
-def _make_app(captured_calls: list[list[BaseMessage]]) -> Any:
-    """构建一个能 capture messages 的 fake graph。"""
+def _make_app(
+    captured_calls: list[list[BaseMessage]],
+    *,
+    recall_provider: Any = None,
+) -> Any:
+    """构建一个能 capture messages 的 fake graph,可选注入 recall_provider。"""
     def _snap(msgs: list[BaseMessage]) -> None:
         captured_calls.append(list(msgs))
 
@@ -50,6 +54,7 @@ def _make_app(captured_calls: list[list[BaseMessage]]) -> Any:
         tools=[],
         checkpointer=InMemorySaver(serde=make_repl_serde()),
         on_call_snapshot=_snap,
+        recall_provider=recall_provider,
     )
 
 
@@ -63,34 +68,26 @@ RECALL_REMINDER = (
 
 
 # ---------------------------------------------------------------------------
-# Test 1: recall_reminder 非空 → 主 LLM 收到 messages 尾含召回串
+# Test 1: recall_provider 返非空 → 主 LLM 收到 messages 尾含召回串
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_recall_reminder_injected_into_llm_messages(
+async def test_recall_provider_injects_into_llm_messages_tail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """recall_reminder 非空时,主 LLM 收到的 messages 中至少一条含召回串。"""
+    """recall_provider 返非空时,主 LLM 收到的 messages 最后一条含召回串。"""
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     from agent_lg.config.settings import get_settings
     get_settings.cache_clear()
 
     captured: list[list[BaseMessage]] = []
-    app = _make_app(captured)
+    app = _make_app(captured, recall_provider=lambda: RECALL_REMINDER)
 
-    await _drain(
-        run_turn(
-            app,
-            "帮我做任务",
-            thread_id="recall-test-1",
-            recall_reminder=RECALL_REMINDER,
-        )
-    )
+    await _drain(run_turn(app, "帮我做任务", thread_id="recall-test-1"))
 
     assert captured, "on_call_snapshot 应被触发至少一次"
     first_call = captured[0]
-    # M1: 断言 recall 在 messages 尾(最后一条),而非仅断言存在于任意位置。
-    # 这能抓住"注入在用户 query 之前"的 bug(存在但不在尾)。
+    # 断言 recall 在 messages 尾(最后一条),而非仅存在于任意位置。
     last_msg = first_call[-1]
     last_content = last_msg.content if isinstance(last_msg.content, str) else str(last_msg.content)
     assert "<system-reminder>" in last_content, (
@@ -102,116 +99,145 @@ async def test_recall_reminder_injected_into_llm_messages(
 
 
 # ---------------------------------------------------------------------------
-# Test 2: recall_reminder=None → transcript 不注入额外 Part
-# ---------------------------------------------------------------------------
-
-def test_build_turn_inputs_no_recall_reminder_no_injection() -> None:
-    """recall_reminder=None(默认) → 和不传完全等价,transcript 只含 UserText。"""
-    inputs_without, entry_without = build_turn_inputs("hello", None, None)
-    inputs_with_none, entry_with_none = build_turn_inputs("hello", None, None, recall_reminder=None)
-
-    # transcript 长度相同
-    t_without = inputs_without["transcript"]
-    t_with_none = inputs_with_none["transcript"]
-    assert len(t_without) == len(t_with_none) == 1
-    assert t_without[0].type == "user_text"
-    assert t_with_none[0].type == "user_text"
-    # entry_archive_parts 也相同
-    assert len(entry_without) == len(entry_with_none) == 1
-
-
-def test_build_turn_inputs_empty_recall_reminder_no_injection() -> None:
-    """recall_reminder="" → 等价 None,不注入空 UserText。"""
-    inputs, entry = build_turn_inputs("hello", None, None, recall_reminder="")
-    transcript = inputs["transcript"]
-    assert len(transcript) == 1
-    assert transcript[0].type == "user_text"
-
-
-# ---------------------------------------------------------------------------
-# Test 3: recall_reminder 非空 → transcript 追加了一条 UserText
-# ---------------------------------------------------------------------------
-
-def test_build_turn_inputs_recall_reminder_appended() -> None:
-    """recall_reminder 非空时 build_turn_inputs 把它追加为第二条 UserText。"""
-    inputs, entry = build_turn_inputs("hello", None, None, recall_reminder=RECALL_REMINDER)
-    transcript = inputs["transcript"]
-    assert len(transcript) == 2
-    assert transcript[0].type == "user_text"
-    assert transcript[0].content == "hello"
-    assert transcript[1].type == "user_text"
-    assert transcript[1].content == RECALL_REMINDER
-    # entry_archive_parts 包含两条(recall Part 也随本轮写入)
-    assert len(entry) == 2
-
-
-def test_build_turn_inputs_recall_reminder_web_branch() -> None:
-    """web 分支(history_parts 非 None):recall_reminder 追加在 new_parts 末尾。"""
-    from agent_lg.transcript import AssistantText
-    history = [UserText(content="旧问题"), AssistantText(content="旧回答")]
-    inputs, entry = build_turn_inputs(
-        "新问题", None, history, recall_reminder=RECALL_REMINDER
-    )
-    transcript = inputs["transcript"]
-    # [h0, h1, UserText("新问题"), UserText(recall)]
-    assert len(transcript) == 4
-    assert transcript[2].type == "user_text" and transcript[2].content == "新问题"
-    assert transcript[3].type == "user_text" and transcript[3].content == RECALL_REMINDER
-    # entry 只含本轮新 Part(不含 history)
-    assert len(entry) == 2
-    assert entry[0].content == "新问题"
-    assert entry[1].content == RECALL_REMINDER
-
-
-# ---------------------------------------------------------------------------
-# Test 4: memory_enabled=False → run_turn 不注入(即使 recall_memories 能返回内容)
+# Test 2: 核心不变式 —— 召回绝不进 transcript(不累积/不进 archive)
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_memory_disabled_no_injection(
+async def test_recall_never_enters_transcript(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """memory_enabled=False 时 run_turn 不注入 recall_reminder。"""
+    """召回经 recall_provider 注入,但 checkpoint 的 transcript 不含召回串。
+
+    这是本次修复的核心不变式:召回是每轮临时上下文,进 transcript 会被
+    operator.add 累积 + 写 archive → 下轮作伪历史重放并随天数变陈旧。
+    投影层注入(recall_provider)保证召回只在喂 LLM 的 messages 里出现,
+    transcript 保持干净。
+    """
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
-    monkeypatch.setenv("AGENT_LG_MEMORY_ENABLED", "false")
     from agent_lg.config.settings import get_settings
     get_settings.cache_clear()
 
     captured: list[list[BaseMessage]] = []
-    app = _make_app(captured)
+    app = _make_app(captured, recall_provider=lambda: RECALL_REMINDER)
 
-    await _drain(
-        run_turn(
-            app,
-            "帮我做任务",
-            thread_id="recall-disabled-1",
-            recall_reminder=RECALL_REMINDER,
-        )
-    )
+    thread_id = "recall-no-transcript-1"
+    await _drain(run_turn(app, "帮我做任务", thread_id=thread_id))
 
-    assert captured, "on_call_snapshot 应被触发"
-    first_call = captured[0]
-    all_content = " ".join(
+    # LLM 确实看到了召回(投影层注入生效)
+    all_seen = " ".join(
         m.content if isinstance(m.content, str) else str(m.content)
-        for m in first_call
+        for m in captured[0]
     )
-    assert "<system-reminder>" not in all_content, (
-        "memory_enabled=False 时 recall system-reminder 不应出现在 LLM messages 中。\n"
-        "实际 messages:\n"
-        + "\n".join(f"  [{m.__class__.__name__}] {m.content!r}" for m in first_call)
+    assert "<system-reminder>" in all_seen, "投影层应把召回注入 LLM messages"
+
+    # 但 checkpoint state 的 transcript 绝不含召回串
+    snapshot = await app.aget_state({"configurable": {"thread_id": thread_id}})
+    transcript = snapshot.values.get("transcript", []) or []
+    transcript_text = " ".join(
+        getattr(p, "content", "") if isinstance(getattr(p, "content", ""), str) else str(getattr(p, "content", ""))
+        for p in transcript
     )
+    assert "<system-reminder>" not in transcript_text, (
+        "召回串绝不应进 transcript(会跨轮累积 + 写 archive)。\n"
+        f"transcript Part 类型: {[getattr(p, 'type', type(p).__name__) for p in transcript]}"
+    )
+    # transcript 里应恰好只有用户输入这一条 UserText(+ LLM 回复),无额外召回 UserText
+    user_texts = [p for p in transcript if getattr(p, "type", None) == "user_text"]
+    assert len(user_texts) == 1, (
+        f"transcript 应只含 1 条 UserText(用户输入),实际 {len(user_texts)} 条"
+    )
+    assert user_texts[0].content == "帮我做任务"
 
 
 # ---------------------------------------------------------------------------
-# Test 5: subagent 路径不经 run_turn → 不注入 recall
+# Test 3: build_turn_inputs 不再接收召回 → transcript 永远只含用户 Part
+# ---------------------------------------------------------------------------
+
+def test_build_turn_inputs_never_injects_recall() -> None:
+    """build_turn_inputs 已移除 recall_reminder 参数:transcript 只含用户输入。"""
+    inputs, entry = build_turn_inputs("hello", None, None)
+    transcript = inputs["transcript"]
+    assert len(transcript) == 1
+    assert transcript[0].type == "user_text"
+    assert transcript[0].content == "hello"
+    # archive 入口也只含本轮用户 Part,无召回
+    assert len(entry) == 1
+    assert entry[0].content == "hello"
+
+
+def test_build_turn_inputs_web_branch_no_recall() -> None:
+    """web 分支(history_parts 非 None):仍无召回注入,entry 只含本轮新 Part。"""
+    from agent_lg.transcript import AssistantText
+    history = [UserText(content="旧问题"), AssistantText(content="旧回答")]
+    inputs, entry = build_turn_inputs("新问题", None, history)
+    transcript = inputs["transcript"]
+    # [h0, h1, UserText("新问题")] —— 无召回 Part
+    assert len(transcript) == 3
+    assert transcript[2].type == "user_text" and transcript[2].content == "新问题"
+    # entry 只含本轮新 Part(不含 history、不含召回)
+    assert len(entry) == 1
+    assert entry[0].content == "新问题"
+
+
+# ---------------------------------------------------------------------------
+# Test 4: recall_provider 返空串 / 未接 → 无注入(逐字等价)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_empty_recall_provider_no_injection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """recall_provider 返空串 → messages 不含召回 system-reminder。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    from agent_lg.config.settings import get_settings
+    get_settings.cache_clear()
+
+    captured: list[list[BaseMessage]] = []
+    app = _make_app(captured, recall_provider=lambda: "")
+
+    await _drain(run_turn(app, "帮我做任务", thread_id="recall-empty-1"))
+
+    assert captured, "on_call_snapshot 应被触发"
+    all_content = " ".join(
+        m.content if isinstance(m.content, str) else str(m.content)
+        for m in captured[0]
+    )
+    assert "<system-reminder>" not in all_content, (
+        "recall_provider 返空串时不应注入。"
+    )
+
+
+@pytest.mark.asyncio
+async def test_no_recall_provider_no_injection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """recall_provider=None(未接) → messages 逐字等价,无召回。"""
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    from agent_lg.config.settings import get_settings
+    get_settings.cache_clear()
+
+    captured: list[list[BaseMessage]] = []
+    app = _make_app(captured, recall_provider=None)
+
+    await _drain(run_turn(app, "帮我做任务", thread_id="recall-none-1"))
+
+    assert captured, "on_call_snapshot 应被触发"
+    all_content = " ".join(
+        m.content if isinstance(m.content, str) else str(m.content)
+        for m in captured[0]
+    )
+    assert "<system-reminder>" not in all_content
+
+
+# ---------------------------------------------------------------------------
+# Test 5: subagent 路径不接 recall_provider → 不注入 recall
 # ---------------------------------------------------------------------------
 
 def test_subagent_does_not_route_through_run_turn() -> None:
     """架构契约: executor.run_subagent 不 import / 调用 run_turn。
 
-    这是一个静态 import 检查 —— 足够证明 subagent 路径不经过注入点。
+    这是一个静态 import 检查 —— 足够证明 subagent 路径不经过主 turn 编排。
     """
-    import importlib
     import ast
     from pathlib import Path
 
@@ -238,19 +264,15 @@ def test_subagent_does_not_route_through_run_turn() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 6: subagent 路径行为测——LLM 收到的 messages 无 recall system-reminder
+# Test 6: subagent 路径行为测——子图不接 recall_provider,子 LLM 无召回
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_subagent_receives_no_recall_injection() -> None:
-    """行为契约: run_subagent 路径中,子 LLM 收到的 messages 不含召回串。
+    """行为契约: run_subagent 构图不传 recall_provider,子 LLM 不含召回串。
 
-    即使外部传了 recall_reminder,subagent 也不走 run_turn,所以
-    子 LLM 收到的 messages 中不应含 <system-reminder> 召回内容,
-    也不应出现超出子任务 prompt 本身的额外 UserText 注入。
-
-    通过 monkeypatch 拦截 executor 内部的 build_react_graph 调用,
-    注入 on_call_snapshot 来捕获子 LLM 收到的消息列表。
+    通过 monkeypatch 拦截 executor 内部的 build_react_graph 调用,断言它
+    没有收到 recall_provider(架构隔离),并捕获子 LLM 消息确认无召回注入。
     """
     from agent_lg.agents.executor import run_subagent
     from agent_lg.agents.registry import SubAgentRegistry
@@ -262,7 +284,6 @@ async def test_subagent_receives_no_recall_injection() -> None:
     from agent_lg.graphs.react import build_react_graph as _real_build_react_graph
     from langchain_core.tools import tool as _tool_deco
 
-    # --- helpers ---
     class _SubFakeLLM(_FakeLLM):
         pass
 
@@ -290,17 +311,18 @@ async def test_subagent_receives_no_recall_injection() -> None:
 
     child_llm = _SubFakeLLM(responses=[AIMessage(content="任务完成")])
 
-    # 捕获子 LLM 实际收到的 messages
     subagent_captured: list[list[BaseMessage]] = []
+    recall_provider_seen: list[Any] = []
 
     def _patched_build_react_graph(*args: Any, **kwargs: Any) -> Any:
-        """拦截 executor 内的 build_react_graph,注入 on_call_snapshot 探针。"""
+        """拦截 executor 内的 build_react_graph,记录 recall_provider + 注入探针。"""
+        recall_provider_seen.append(kwargs.get("recall_provider", "ABSENT"))
+
         def _snap(msgs: list[BaseMessage]) -> None:
             subagent_captured.append(list(msgs))
         kwargs["on_call_snapshot"] = _snap
         return _real_build_react_graph(*args, **kwargs)
 
-    # 设置 CancellationToken(executor 内 current_token() 依赖)
     token = CancellationToken()
     _set_current_token(token)
 
@@ -319,10 +341,15 @@ async def test_subagent_receives_no_recall_injection() -> None:
     finally:
         _executor_mod.build_react_graph = original_build
 
-    # subagent 应正常完成
     assert "<task_result" in result, f"期望 XML task_result，实际: {result!r}"
 
-    # 核心断言: 子 LLM 收到的所有 messages 中不含 <system-reminder> 召回内容
+    # 架构断言: subagent 构图未收到 recall_provider(None 或 ABSENT 都算干净)
+    assert recall_provider_seen, "拦截探针应捕获到 build_react_graph 调用"
+    assert all(v in (None, "ABSENT") for v in recall_provider_seen), (
+        f"subagent 构图不应收到 recall_provider,实际: {recall_provider_seen}"
+    )
+
+    # 行为断言: 子 LLM 收到的 messages 不含召回串
     assert subagent_captured, "on_call_snapshot 探针应被触发"
     first_sub_call = subagent_captured[0]
     all_sub_content = " ".join(
@@ -330,7 +357,5 @@ async def test_subagent_receives_no_recall_injection() -> None:
         for m in first_sub_call
     )
     assert "<system-reminder>" not in all_sub_content, (
-        "subagent 子 LLM 不应收到 recall system-reminder 注入。\n"
-        "实际 messages:\n"
-        + "\n".join(f"  [{m.__class__.__name__}] {m.content!r}" for m in first_sub_call)
+        "subagent 子 LLM 不应收到 recall system-reminder 注入。"
     )

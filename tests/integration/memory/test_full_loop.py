@@ -80,7 +80,8 @@ async def test_full_memory_loop(
     1. Turn 1: 用户说"我喜欢用 ruff 格式化代码"
     2. 直接 ainvoke memory graph（模拟 scheduler._run_once 的提炼逻辑）
     3. 验证 memory_dir 里有新文件 user-prefers-ruff.md（或类似名）
-    4. Turn 2: 召回 recall_memories → 注入 recall_reminder → LLM messages 含 <system-reminder>
+    4. Turn 2: 召回 recall_memories → 经 recall_provider 投影层注入 → LLM messages
+       尾含 <system-reminder>,且召回不进 transcript(不跨轮累积/不写 archive)
     """
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     from agent_lg.config.settings import get_settings
@@ -189,13 +190,13 @@ async def test_full_memory_loop(
         tools=[],
         checkpointer=InMemorySaver(serde=make_repl_serde()),
         on_call_snapshot=_snap2,
+        recall_provider=lambda: recall_str,
     )
     await _drain(
         run_turn(
             app2,
             "接下来帮我做代码格式化",
             thread_id="full-loop-turn2",
-            recall_reminder=recall_str,
         )
     )
     assert captured_2, "Turn 2 on_call_snapshot 应触发"
@@ -205,6 +206,14 @@ async def test_full_memory_loop(
         "Turn 2 LLM messages 应含 recall system-reminder\n"
         f"最后一条: {last_msg.content!r}"
     )
+    # 修复不变式:召回经投影层注入,不进 transcript(不跨轮累积/不写 archive)
+    snap2 = await app2.aget_state({"configurable": {"thread_id": "full-loop-turn2"}})
+    t2 = snap2.values.get("transcript", []) or []
+    t2_text = " ".join(
+        getattr(p, "content", "") if isinstance(getattr(p, "content", ""), str) else ""
+        for p in t2
+    )
+    assert "<system-reminder>" not in t2_text, "召回串不应进 transcript"
 
 
 # ---------------------------------------------------------------------------

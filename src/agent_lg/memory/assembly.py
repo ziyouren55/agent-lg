@@ -61,6 +61,12 @@ class MemoryComponents:
     remember_tool: BaseTool
     system_prompt_provider: Callable[[], str]
 
+    # recall_provider (A6 修复):投影层动态注入用。build_react_graph 收它,
+    # 每次 call_llm 调一次取当前 turn 的召回正文。run_turn_with_memory 在
+    # turn 前把召回串写进背后的 holder,turn 后清空(见 _recall_holder)。
+    recall_provider: Callable[[], str]
+    _recall_holder: dict[str, str]
+
     # For recall calls at turn-start
     llm_client: Any  # LLMClient — 避免 memory/ 层 import graphs/; caller 注入
     settings: Settings
@@ -146,6 +152,15 @@ def build_memory_components(
             )
             return ""
 
+    # --- Recall provider (A6 修复) —
+    # per-turn 可变 holder(仿 _thread_id_holder):build_react_graph 收
+    # recall_provider,每次 call_llm 调它取当前 turn 召回正文。run_turn_with_memory
+    # turn 前写、turn 后清。空串 → 投影层不追加(逐字等价无召回)。
+    _recall_holder: dict[str, str] = {"recall": ""}
+
+    def _recall_provider() -> str:
+        return _recall_holder["recall"]
+
     # --- Remember tool (B5) —
     # thread_id_getter is set to a placeholder here; the caller can replace it
     # if the thread_id is not yet known at assembly time (e.g. REPL creates
@@ -170,6 +185,8 @@ def build_memory_components(
         scheduler=scheduler,
         remember_tool=remember_tool,
         system_prompt_provider=_system_prompt_provider,
+        recall_provider=_recall_provider,
+        _recall_holder=_recall_holder,
         llm_client=client,
         settings=settings,
     )
@@ -227,20 +244,28 @@ async def run_turn_with_memory(
                 recall_reminder = None
 
     # --- Delegate to run_turn ---
-    async for ev in run_turn(
-        app,
-        user_input,
-        thread_id=thread_id,
-        token=token,
-        sink=sink,
-        recursion_config=recursion_config,
-        history_parts=history_parts,
-        archive_thread_id=archive_thread_id,
-        session_store=session_store,
-        attachments=attachments,
-        recall_reminder=recall_reminder,
-    ):
-        yield ev
+    # 召回正文写进 per-turn holder(而非透传 run_turn):投影层 recall_provider
+    # (已在 build_react_graph 时接入)每次 call_llm 读它,临时追加 HumanMessage,
+    # 不写 transcript/archive。turn 后 finally 清空,防止下轮读到上轮召回。
+    if memory_components is not None and recall_reminder:
+        memory_components._recall_holder["recall"] = recall_reminder
+    try:
+        async for ev in run_turn(
+            app,
+            user_input,
+            thread_id=thread_id,
+            token=token,
+            sink=sink,
+            recursion_config=recursion_config,
+            history_parts=history_parts,
+            archive_thread_id=archive_thread_id,
+            session_store=session_store,
+            attachments=attachments,
+        ):
+            yield ev
+    finally:
+        if memory_components is not None:
+            memory_components._recall_holder["recall"] = ""
 
     # --- Post-turn extraction (B6) — fire-and-forget, AFTER yield ---
     if (

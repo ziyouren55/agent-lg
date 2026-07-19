@@ -29,7 +29,7 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
@@ -250,6 +250,7 @@ def _make_call_llm(
     protocol: str | None = None,
     blob_store: BlobStore | None = None,
     system_prompt_provider: Callable[[], str] | None = None,
+    recall_provider: Callable[[], str] | None = None,
 ) -> CallLLMNode:
     """call_llm 节点工厂。
 
@@ -291,6 +292,17 @@ def _make_call_llm(
             protected_tools=protected_tools,
         )
         pruned = Transcript.from_parts(pruned_parts).derive_for_llm(protocol, blob_store)
+        # 召回正文动态注入(messages 尾):provider 返非空串时,追加一条 transient
+        # HumanMessage 到喂 LLM 的 messages 末——仅本次 call 可见,绝不写回
+        # transcript/new_parts(故不进 checkpoint 累积、不进 archive)。这是记忆
+        # 召回的"动态 prompt 注入"路径(spec §4.1:正文进 messages 尾而非 system):
+        # 每轮变的正文若进 transcript 会作为历史累积/重放,进 system 会击穿 cache。
+        # 与 system_prompt_provider(A5,CLAUDE.md+索引进 system)是两条独立注入通道。
+        # react.py 只认 Callable,零 memory import,守分层红线。
+        if recall_provider is not None:
+            recall_text = recall_provider()
+            if recall_text:
+                pruned = [*pruned, HumanMessage(content=recall_text)]
         # StepStart 在调 LLM 前一刻写入——即便 LLM 抛异常也算"开始过这一步"。
         new_parts: list[Part] = [StepStart()]
         full_system = prompt_text + (system_prompt_provider() if system_prompt_provider else "")
@@ -371,6 +383,7 @@ def build_react_graph(
     on_reply_snapshot: "Callable[[Any], None] | None" = None,
     blob_store: BlobStore | None = None,
     system_prompt_provider: Callable[[], str] | None = None,
+    recall_provider: Callable[[], str] | None = None,
 ) -> CompiledStateGraph:
     """构建并编译 ReAct + reflection 图。
 
@@ -386,6 +399,12 @@ def build_react_graph(
         system_prompt: 可选 system prompt 覆写。None 或空串 "" 时用
             DEFAULT_REACT_SYSTEM_PROMPT。空串也走默认是为了防脚枪：
             拼字符串时拼出空串而静默禁掉 prompt。
+        recall_provider: 可选。每次 call_llm 时调一次,返回记忆召回正文
+            (已含 <system-reminder> 标签)。返非空串则作为一条 transient
+            HumanMessage 追加到喂 LLM 的 messages 末——仅本次调用可见,不写
+            transcript(不进 checkpoint 累积/archive)。装配层用 per-turn 可变
+            holder 支撑(仿 system_prompt_provider,graphs/ 零 memory import)。
+            None 时投影逐字不变(memory 关或非主 turn)。
 
     Returns:
         编译好的 graph。调用方调
@@ -424,6 +443,7 @@ def build_react_graph(
             protocol=resolve_client_protocol(settings),
             blob_store=blob_store,
             system_prompt_provider=system_prompt_provider,
+            recall_provider=recall_provider,
         ),
     )
     # handle_tool_errors=True：工具抛任意异常都包成 ToolMessage 喂回 LLM，
