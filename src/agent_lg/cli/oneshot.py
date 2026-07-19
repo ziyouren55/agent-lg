@@ -31,25 +31,37 @@ async def _build_oneshot_app(
     tools: list[BaseTool],
     blob_store: BlobStore,
     *,
+    memory_components=None,  # type: ignore[assignment]  # MemoryComponents | None
     system_prompt_provider=None,  # type: ignore[assignment]  # Callable[[], str] | None
 ) -> CompiledStateGraph:
     """组装单次模式的 graph。不传 checkpointer：无状态一次性。
 
     负责:
     1. 构造 llm(一次性)
-    2. 装配 subagent(Phase 2B §2.9):spawn_subagent tool 追加到 tools_for_main_agent
-    3. build_react_graph(llm, tools_for_main_agent)
+    2. 装配 subagent(Phase 2B §2.9):assemble_subagent_tool 收到 pre-remember tools，
+       子 agent child_tools 来源不含 remember（CC 对齐:subagent 不蒸馏记忆）。
+    3. 追加 remember 工具到主 agent tools（仅 memory_enabled 时）
+    4. build_react_graph(llm, main_agent_tools)
 
-    装配契约:assemble_subagent_tool 收到的 main_tools = 入参 tools(装配前列表),
-    executor 闭包捕获的引用不含 spawn_subagent。
+    装配契约:assemble_subagent_tool 收到的 main_tools = 入参 tools(装配前列表, 不含 remember),
+    executor 闭包捕获的引用不含 remember。
 
     tools 由 run_oneshot 顶层传入,不在这里二次 assemble。
     """
+    from agent_lg.tools.wrap import wrap_tool as _wrap_tool
     llm = create_chat_model()
-    tools_for_main_agent = assemble_subagent_tool(settings, tools, llm, timeout=settings.subagent_timeout_default_sec)
+    # subagent 装配先于 remember：保证 child_tools 来源不含 remember
+    tools_with_spawn = assemble_subagent_tool(settings, tools, llm, timeout=settings.subagent_timeout_default_sec)
+    # remember 只给主 agent，追加在 subagent 装配之后
+    main_agent_tools = tools_with_spawn
+    if memory_components is not None and getattr(settings, "memory_enabled", False):
+        main_agent_tools = tools_with_spawn + [_wrap_tool(
+            memory_components.remember_tool,
+            timeout=getattr(settings, "tool_timeout_default_sec", 30.0),
+        )]
     return build_react_graph(
         llm=llm,
-        tools=tools_for_main_agent,
+        tools=main_agent_tools,
         blob_store=blob_store,
         system_prompt_provider=system_prompt_provider,
     )
@@ -101,25 +113,27 @@ async def run_oneshot(args: argparse.Namespace) -> None:
 
         # B6: 记忆子系统四件套 — 单一构造点（memory_enabled=False → None）
         from agent_lg.memory.assembly import build_memory_components
-        from agent_lg.tools.wrap import wrap_tool as _wrap_tool
         llm = create_chat_model()
         memory_components = build_memory_components(settings, llm=llm)
 
-        # 工具装配集中在顶层做一次(含 MCP tools + 可选 remember 工具)
-        # 走 assemble_tools（保持模块级名字可 monkeypatch），再按需追加 remember 工具。
+        # 工具装配集中在顶层做一次。
+        # 注意:remember 必须在 assemble_subagent_tool 之后追加——
+        # spec §2.9 + CC 对齐:subagent 不蒸馏记忆，不得收到 remember 工具。
+        # _build_oneshot_app 内部的 assemble_subagent_tool 收到的 tools 参数
+        # 必须不含 remember，否则 executor 的 child_tools 过滤会把 remember
+        # 漏给子 agent。remember 由 _build_oneshot_app 接收后追加到主 agent list。
+        # 走 assemble_tools（保持模块级名字可 monkeypatch）。
         blob_store = FileBlobStore(resolve_archive_dir(settings))
         tools, registry, _skill_registry = await assemble_tools(settings, blob_store, mcp_manager=mcp_manager)
-        if memory_components is not None and getattr(settings, "memory_enabled", False):
-            tools = tools + [_wrap_tool(
-                memory_components.remember_tool,
-                timeout=getattr(settings, "tool_timeout_default_sec", 30.0),
-            )]
         _logger.info("loaded %d tools from %d sources", len(tools), len(registry))
 
-        # _build_oneshot_app 内部负责 subagent 装配(Phase 2B §2.9)
+        # _build_oneshot_app 内部负责:
+        #   1. assemble_subagent_tool(tools) — pre-remember 列表作为 child_tools 来源
+        #   2. 追加 remember 到主 agent（仅 memory_enabled 时）
         # 见 _build_oneshot_app 注释 + assemble_subagent_tool
         app = await _build_oneshot_app(
             settings, tools, blob_store,
+            memory_components=memory_components,
             system_prompt_provider=(
                 memory_components.system_prompt_provider
                 if memory_components is not None else None

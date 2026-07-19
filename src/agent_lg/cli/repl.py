@@ -648,22 +648,30 @@ async def run_repl(args: argparse.Namespace) -> None:
         from agent_lg.tools.wrap import wrap_tool as _wrap_tool
         memory_components = build_memory_components(settings, llm=llm)
 
-        # 走 assemble_tools（保持模块级名字可 monkeypatch），再按需追加 remember 工具。
+        # 走 assemble_tools（保持模块级名字可 monkeypatch）。
+        # 注意:remember 必须在 assemble_subagent_tool 之后追加——
+        # spec §2.9 + CC 对齐:subagent 不蒸馏记忆，不得收到 remember 工具。
+        # assemble_subagent_tool 的 main_tools 参数是"装配前列表"，
+        # 必须不含 remember，否则 executor 的 child_tools 过滤会把 remember
+        # 漏给子 agent。
         tools, registry, skill_registry = await assemble_tools(settings, blob_store, mcp_manager=mcp_manager)
-        if memory_components is not None and settings.memory_enabled:
-            tools = tools + [_wrap_tool(
-                memory_components.remember_tool,
-                timeout=settings.tool_timeout_default_sec,
-            )]
         console.print(
             f"[dim]loaded {len(tools)} tools from {len(registry)} sources[/dim]"
         )
 
         # ===== 装配 subagent (Phase 2B, 与 oneshot.py 同款) =====
         # 装配契约(spec §2.9):assemble_subagent_tool 收到的 main_tools 是
-        # assemble_tools 的装配前列表(不含 spawn_subagent),共享实现见
-        # src/agent_lg/cli/subagent_assembly.py。
-        tools_for_main_agent = assemble_subagent_tool(settings, tools, llm, timeout=settings.subagent_timeout_default_sec)
+        # assemble_tools 的装配前列表(不含 spawn_subagent, 不含 remember),
+        # 共享实现见 src/agent_lg/cli/subagent_assembly.py。
+        tools_with_spawn = assemble_subagent_tool(settings, tools, llm, timeout=settings.subagent_timeout_default_sec)
+
+        # remember 追加在 subagent 装配之后：只注入到主 agent，subagent 看不到。
+        tools_for_main_agent = tools_with_spawn
+        if memory_components is not None and settings.memory_enabled:
+            tools_for_main_agent = tools_with_spawn + [_wrap_tool(
+                memory_components.remember_tool,
+                timeout=settings.tool_timeout_default_sec,
+            )]
 
         # forward reference: repl 在下面才构造,但 snapshot sink 需要在 build_react_graph
         # 时注入。用 dict 占位,sink lambda 闭包读 repl_holder,REPL 赋值后自然生效。

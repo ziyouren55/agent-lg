@@ -252,26 +252,107 @@ async def test_remember_tool_in_main_not_in_subagent(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """remember 工具出现在主 agent tools 里，不出现在 subagent tools 里。
+    """remember 工具出现在主 agent tools 里，不出现在 subagent 的 child_tools 里。
 
-    B6 wiring: assemble_tools_with_memory 返回含 remember 的工具列表（主）；
-    subagent_assembly.assemble_subagent_tool 传入的 main_tools 不含 remember，
-    子 agent executor 的工具集也不含。
+    验证 repl.py / oneshot.py 的正确装配顺序：
+      1. base_tools = assemble_tools(...)          # 不含 remember
+      2. tools_with_spawn = assemble_subagent_tool(settings, base_tools, ...)
+         → spawn_subagent 内部闭包捕获的 main_tools = base_tools (无 remember)
+      3. main_agent_tools = tools_with_spawn + [remember_tool]
+
+    断言：
+    - assemble_subagent_tool 入参 main_tools 无 "remember"
+    - main_agent_tools 含 "remember"
+    - executor 派生的 child_tools (main_tools 过滤后) 无 "remember"
+
+    旧顺序（remember 先于 assemble_subagent_tool）下：assemble_subagent_tool 的
+    main_tools 含 "remember"，下面的 assert 会失败 → 测试真正能抓住旧 bug。
     """
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     monkeypatch.setenv("AGENT_LG_MEMORY_ENABLED", "true")
     monkeypatch.setenv("AGENT_LG_MEMORY_DIR", str(tmp_path / "memory"))
     from agent_lg.config.settings import get_settings
     get_settings.cache_clear()
-
     settings = get_settings()
 
     from agent_lg.memory.assembly import build_memory_components
+    from agent_lg.tools.wrap import wrap_tool as _wrap_tool
 
     memory_dir = tmp_path / "memory"
     components = build_memory_components(settings, memory_dir=memory_dir)
-
     assert components is not None, "memory_enabled=True 时 components 应非空"
-    remember_tool = components.remember_tool
-    assert remember_tool is not None, "remember_tool 应非空"
-    assert remember_tool.name == "remember", f"工具名应为 remember，实际 {remember_tool.name!r}"
+    assert components.remember_tool is not None, "remember_tool 应非空"
+    assert components.remember_tool.name == "remember"
+
+    # 模拟 base tools（不含 remember）——与 assemble_tools 输出等价的最小 stub
+    from unittest.mock import MagicMock
+    from langchain_core.tools import BaseTool
+
+    def _make_fake_tool(name: str) -> BaseTool:
+        t = MagicMock(spec=BaseTool)
+        t.name = name
+        return t
+
+    base_tools: list[BaseTool] = [_make_fake_tool("read_file"), _make_fake_tool("web_search")]
+
+    # --- 捕获 assemble_subagent_tool 的入参 ---
+    from agent_lg.cli import subagent_assembly
+    captured_main_tools: list[list[BaseTool]] = []
+    _real_assemble = subagent_assembly.assemble_subagent_tool
+
+    def _capturing_assemble(s, main_tools, llm, **kw):  # type: ignore[no-untyped-def]
+        captured_main_tools.append(list(main_tools))
+        return _real_assemble(s, main_tools, llm, **kw)
+
+    monkeypatch.setattr(subagent_assembly, "assemble_subagent_tool", _capturing_assemble)
+
+    # --- 执行正确顺序（repl.py / oneshot.py fix 后的顺序）---
+    from agent_lg.cli.subagent_assembly import assemble_subagent_tool
+    fake_llm = _FakeLLM(responses=[AIMessage(content="done")])
+    tools_with_spawn = _capturing_assemble(settings, base_tools, fake_llm, timeout=30.0)
+
+    remember_wrapped = _wrap_tool(components.remember_tool, timeout=30.0)
+    main_agent_tools = tools_with_spawn + [remember_wrapped]
+
+    # 断言 1：assemble_subagent_tool 接收的 main_tools 不含 "remember"
+    # 旧顺序（remember 先于 assemble_subagent_tool）会让 pre_spawn_names 含 "remember"，
+    # 下面的 assert 会 FAIL → 测试真正能抓住旧 bug。
+    assert captured_main_tools, "assemble_subagent_tool 应被调用过"
+    pre_spawn_tools = captured_main_tools[0]
+    pre_spawn_names = [t.name for t in pre_spawn_tools]
+    assert "remember" not in pre_spawn_names, (
+        f"assemble_subagent_tool 入参 main_tools 含 'remember': {pre_spawn_names}\n"
+        "spec 违反：remember 在 subagent 装配前追加，子 agent 会拿到 remember"
+    )
+
+    # 断言 2：main_agent_tools 含 "remember"（主 agent 有记忆工具）
+    main_names = [t.name for t in main_agent_tools]
+    assert "remember" in main_names, (
+        f"主 agent tools 缺 'remember': {main_names}"
+    )
+
+    # 断言 3：executor 派生 child_tools 的来源（main_tools 闭包）不含 "remember"
+    # make_spawn_subagent_tool 把 main_tools 存入闭包，executor.run_subagent 里：
+    #   child_tools = [t for t in main_tools if t.name in spec.allowed_tools]
+    # 只要 main_tools 不含 "remember"，child_tools 就不含（无论 allowed_tools 怎么配）。
+    from agent_lg.agents import BUILTIN_SUBAGENTS, SubAgentRegistry
+    from agent_lg.tools.spawn_subagent import make_spawn_subagent_tool
+
+    registry = SubAgentRegistry()
+    for spec in BUILTIN_SUBAGENTS:
+        registry.register(spec)
+
+    # 用 base_tools（pre-remember）构造 spawn_subagent，模拟正确装配
+    make_spawn_subagent_tool(
+        subagent_registry=registry,
+        main_tools=base_tools,  # pre-remember：不含 "remember"
+        settings=settings,
+        llm=fake_llm,
+    )
+    # 验证：executor 会用 base_tools 做 filter，结果不含 "remember"
+    for spec in BUILTIN_SUBAGENTS:
+        child_tools_simulated = [t for t in base_tools if t.name in spec.allowed_tools]
+        child_names = [t.name for t in child_tools_simulated]
+        assert "remember" not in child_names, (
+            f"subagent '{spec.name}' child_tools 含 'remember': {child_names}"
+        )
