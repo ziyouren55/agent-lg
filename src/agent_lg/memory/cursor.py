@@ -7,12 +7,16 @@ CursorStore 维护 .cursor.json，记录每个 thread 最后一次提炼到的 p
     {"thread-abc": "part-uuid-1", "thread-def": "part-uuid-2"}
 
 并发安全：set() 使用阻塞 flock（LOCK_EX）序列化所有写入，与 A3 store.py 相同模式。
+写入通过 write-temp-then-atomic-rename（os.replace）完成，确保 get() 始终读到
+完整的旧文件或完整的新文件，消除 partial-write 竞态。
 """
 from __future__ import annotations
 
 import fcntl
 import json
 import logging
+import os
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -49,10 +53,19 @@ class CursorStore:
         with self._lock():
             data = self._read_safe()
             data[thread_id] = part_id
+            dir_ = path.parent
+            fd, tmp = tempfile.mkstemp(dir=dir_, prefix=".cursor.", suffix=".tmp")
             try:
-                path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-            except OSError:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(json.dumps(data, ensure_ascii=False))
+                os.replace(tmp, path)  # atomic on POSIX: reader sees old-complete or new-complete
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
                 logger.warning("CursorStore.set: failed to write %s", path, exc_info=True)
+                raise
 
     # ------------------------------------------------------------------
     # Internal helpers
