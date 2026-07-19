@@ -44,7 +44,7 @@ from agent_lg.compaction import (
 from agent_lg.compaction.estimate import build_tools_schema_text
 from agent_lg.config.settings import Settings, get_settings
 from agent_lg.context.prune import prune_parts_for_llm
-from agent_lg.graphs.reflection import make_reflect_node, should_reflect
+from agent_lg.graphs.reflection import make_reflect_node, should_reflect  # noqa: F401  # should_reflect 暂随 reflect 连线切断而闲置,保留待恢复(见 route_after_agent)
 from agent_lg.graphs.state import ReactState
 from agent_lg.llm.client import DefaultLLMClient, LLMClient
 from agent_lg.llm.factory import resolve_client_protocol
@@ -108,20 +108,33 @@ def _route_compact(
 
 
 def route_after_agent(state: ReactState) -> str:
-    """三选一路由：tools / reflect / END。
+    """二选一路由：tools / END。（reflect 连线已暂时切断，见下）
 
     判断顺序：
     1. transcript 末尾（跳过 StepStart/TurnEnd）是 ToolCall → tools
-    2. policy.should_reflect 命中规则 → reflect
-    3. 否则 → END
+    2. 否则 → END
 
-    router 严格只做分流，不做业务判断；规则全在 reflection.policy。
+    router 严格只做分流，不做业务判断。
 
     Step 8.1 起：从 transcript 派路由信号，不再读 state["messages"]——
     "末尾 AIMessage 有 tool_calls" 等价于 "transcript 末尾（跳过 step
     标记）是 ToolCall Part"。call_llm 写 transcript 时，AIMessage 拆成
     AssistantText? + ToolCall*，所以倒序扫到的第一个非 step 标记 Part
     若是 ToolCall，就是 LLM 想调工具。
+
+    2026-07-19 暂时切断 reflect 连线：
+    should_reflect 的 _repeated_tool_args 规则在真实交互下会误触发——
+    用户反复调同一命令 + 取消/拒绝时，cancel 补偿留下的重复 ToolCall
+    (status=cancelled/error) 会被误判为"agent 卡死重复调用"，导致正常
+    问答结束时冒出 reflect。根因坐实：与审批/取消机制无关，是规则本身
+    只比 ToolCall 签名、不看调用是否被取消/失败的语义缺陷
+    （证据见 mydocs/problems/2026-07-19-approval-prompt-bare-session-sigint.md
+    末尾的关联记录 / 复现脚本）。
+
+    切断方式：router 直接 END，不再调 should_reflect、永不返回 "reflect"。
+    reflect 节点、reflect 边、reflection state 字段全部保留（零删除），
+    随时可恢复或改成"按调用结果过滤 repeated 统计"的修法。恢复只需还原
+    本函数末尾的 should_reflect 分支。
     """
     transcript = state["transcript"]
     for part in reversed(transcript):
@@ -130,9 +143,12 @@ def route_after_agent(state: ReactState) -> str:
         if isinstance(part, ToolCall):
             return "tools"
         break
-    triggered, _rule = should_reflect(state)
-    if triggered:
-        return "reflect"
+    # reflect 连线暂时切断：final 时刻直接结束，不走 should_reflect。
+    # 恢复：还原为
+    #     triggered, _rule = should_reflect(state)
+    #     if triggered:
+    #         return "reflect"
+    #     return END
     return END
 
 
