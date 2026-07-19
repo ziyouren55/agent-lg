@@ -670,7 +670,7 @@ async def run_repl(args: argparse.Namespace) -> None:
         repl = Repl(
             app=app,
             console=console,
-            renderer_factory=default_renderer_factory(console, debug=args.debug),
+            renderer_factory=default_renderer_factory(console, debug=args.debug, cancel_event=source.cancel_event),
             source=source,
             llm=llm,
             settings=settings,

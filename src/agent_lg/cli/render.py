@@ -9,6 +9,7 @@ answer panel 用 rich.markdown.Markdown 渲染，自动出代码块语法高亮�
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import AsyncIterator, Callable, Protocol
 
@@ -206,10 +207,11 @@ class PanelRenderer:
     # 避免用户在非 debug 模式下完全看不到内容。
     THINKING_FOLD_MAX_CHARS = 300
 
-    def __init__(self, console: Console, debug: bool = False) -> None:
+    def __init__(self, console: Console, debug: bool = False, cancel_event: asyncio.Event | None = None) -> None:
         self.console = console
         self.debug = debug
         self.step = 0
+        self._cancel_event = cancel_event
         # 本轮持有的 task_write Live 句柄；finalize 后清成 None
         self._task_live: Live | None = None
 
@@ -238,7 +240,7 @@ class PanelRenderer:
                             get_pending().resolve(rid, ApprovalReply(decision="deny"))
                         _logger.warning("permission_asked 事件字段缺失,fail-safe deny: %s", data)
                     else:
-                        await prompt_and_resolve(req)
+                        await prompt_and_resolve(req, cancel_event=self._cancel_event)
         except BaseException:
             # 异常路径兜底：reflection 节点崩等情况会让 finalize() 不被调用，
             # Live 泄漏会让下一轮终端状态错乱。正常路径不动 _task_live，
@@ -659,6 +661,14 @@ class PanelRenderer:
         return "\n".join(kept)
 
 
-def default_renderer_factory(console: Console, debug: bool = False) -> RendererFactory:
-    """返回一个零参工厂，每次调都产出新 PanelRenderer 实例（step 自然归零）。"""
-    return lambda: PanelRenderer(console, debug=debug)
+def default_renderer_factory(
+    console: Console,
+    debug: bool = False,
+    cancel_event: asyncio.Event | None = None,
+) -> RendererFactory:
+    """返回一个零参工厂，每次调都产出新 PanelRenderer 实例（step 自然归零）。
+
+    cancel_event：CLI 主路径传 source.cancel_event，审批 Ctrl+C 走软路径而非抛 KI。
+    None（Web renderer / 测试未传）时退化为裸 PromptSession 语义（原有行为）。
+    """
+    return lambda: PanelRenderer(console, debug=debug, cancel_event=cancel_event)
