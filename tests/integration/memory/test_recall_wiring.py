@@ -89,12 +89,14 @@ async def test_recall_reminder_injected_into_llm_messages(
 
     assert captured, "on_call_snapshot 应被触发至少一次"
     first_call = captured[0]
-    all_content = " ".join(
-        m.content if isinstance(m.content, str) else str(m.content)
-        for m in first_call
-    )
-    assert "<system-reminder>" in all_content, (
-        f"recall system-reminder 应出现在 LLM messages 中。\n实际 messages:\n"
+    # M1: 断言 recall 在 messages 尾(最后一条),而非仅断言存在于任意位置。
+    # 这能抓住"注入在用户 query 之前"的 bug(存在但不在尾)。
+    last_msg = first_call[-1]
+    last_content = last_msg.content if isinstance(last_msg.content, str) else str(last_msg.content)
+    assert "<system-reminder>" in last_content, (
+        f"recall system-reminder 应出现在 LLM messages 的最后一条中。\n"
+        f"最后一条: [{last_msg.__class__.__name__}] {last_msg.content!r}\n"
+        f"全部 messages:\n"
         + "\n".join(f"  [{m.__class__.__name__}] {m.content!r}" for m in first_call)
     )
 
@@ -232,4 +234,103 @@ def test_subagent_does_not_route_through_run_turn() -> None:
 
     assert not run_turn_imports, (
         f"executor.py 不应 import run_turn，但发现: {run_turn_imports}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Test 6: subagent 路径行为测——LLM 收到的 messages 无 recall system-reminder
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_subagent_receives_no_recall_injection() -> None:
+    """行为契约: run_subagent 路径中,子 LLM 收到的 messages 不含召回串。
+
+    即使外部传了 recall_reminder,subagent 也不走 run_turn,所以
+    子 LLM 收到的 messages 中不应含 <system-reminder> 召回内容,
+    也不应出现超出子任务 prompt 本身的额外 UserText 注入。
+
+    通过 monkeypatch 拦截 executor 内部的 build_react_graph 调用,
+    注入 on_call_snapshot 来捕获子 LLM 收到的消息列表。
+    """
+    from agent_lg.agents.executor import run_subagent
+    from agent_lg.agents.registry import SubAgentRegistry
+    from agent_lg.agents.spec import SubAgentSpec
+    from agent_lg.config.settings import Settings
+    from agent_lg.runtime.cancellation import _set_current_token
+    from agent_lg.runtime import CancellationToken
+    import agent_lg.agents.executor as _executor_mod
+    from agent_lg.graphs.react import build_react_graph as _real_build_react_graph
+    from langchain_core.tools import tool as _tool_deco
+
+    # --- helpers ---
+    class _SubFakeLLM(_FakeLLM):
+        pass
+
+    @_tool_deco
+    def _noop(x: str) -> str:
+        """noop for subagent allowed_tools filter."""
+        return f"noop:{x}"
+
+    settings = Settings(
+        _env_file=None,
+        LLM_API_KEY="sk-test",
+        LLM_BASE_URL="http://test",
+        LLM_MODEL_ID="test-model",
+        LLM_API_PROVIDER="litellm",
+        LLM_MODEL_PROVIDER="openai",
+    )
+
+    registry = SubAgentRegistry()
+    registry.register(SubAgentSpec(
+        name="worker",
+        description="工作者",
+        allowed_tools=frozenset({"_noop"}),
+        system_prompt="你是工作者。",
+    ))
+
+    child_llm = _SubFakeLLM(responses=[AIMessage(content="任务完成")])
+
+    # 捕获子 LLM 实际收到的 messages
+    subagent_captured: list[list[BaseMessage]] = []
+
+    def _patched_build_react_graph(*args: Any, **kwargs: Any) -> Any:
+        """拦截 executor 内的 build_react_graph,注入 on_call_snapshot 探针。"""
+        def _snap(msgs: list[BaseMessage]) -> None:
+            subagent_captured.append(list(msgs))
+        kwargs["on_call_snapshot"] = _snap
+        return _real_build_react_graph(*args, **kwargs)
+
+    # 设置 CancellationToken(executor 内 current_token() 依赖)
+    token = CancellationToken()
+    _set_current_token(token)
+
+    original_build = _executor_mod.build_react_graph
+    _executor_mod.build_react_graph = _patched_build_react_graph
+    try:
+        result = await run_subagent(
+            agent_name="worker",
+            prompt="处理子任务",
+            tool_call_id="tc-subagent-test",
+            subagent_registry=registry,
+            main_tools=[_noop],
+            settings=settings,
+            llm=child_llm,
+        )
+    finally:
+        _executor_mod.build_react_graph = original_build
+
+    # subagent 应正常完成
+    assert "<task_result" in result, f"期望 XML task_result，实际: {result!r}"
+
+    # 核心断言: 子 LLM 收到的所有 messages 中不含 <system-reminder> 召回内容
+    assert subagent_captured, "on_call_snapshot 探针应被触发"
+    first_sub_call = subagent_captured[0]
+    all_sub_content = " ".join(
+        m.content if isinstance(m.content, str) else str(m.content)
+        for m in first_sub_call
+    )
+    assert "<system-reminder>" not in all_sub_content, (
+        "subagent 子 LLM 不应收到 recall system-reminder 注入。\n"
+        "实际 messages:\n"
+        + "\n".join(f"  [{m.__class__.__name__}] {m.content!r}" for m in first_sub_call)
     )
