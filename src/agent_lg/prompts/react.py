@@ -5,6 +5,8 @@
 - 静态字符串：phase 2/3 再加动态拼装（cwd / 工具列表）
 """
 
+from agent_lg.memory.prompts import REMEMBER_TOOL_GUIDANCE
+
 DEFAULT_REACT_SYSTEM_PROMPT = """\
 你是 agent-lg —— 一个以代码能力为主、也能完成通用任务的助手，运行在用户的本地终端里。
 
@@ -38,4 +40,6 @@ DEFAULT_REACT_SYSTEM_PROMPT = """\
   3. 做完一步立刻把它改成 completed，重发整张清单（同时把下一步设为 in_progress）。
   4. 所有步骤都 completed 之后，**必须再发一条不带 tool_calls 的最终回复**，把所有产物完整列出。任务清单全 completed ≠ 任务完成——产物没给到用户就是没完成。
 - 开始一个**全新的、与之前无关的任务**时，用 task_write 重写整张清单（不用清空旧的，覆盖即可）。
-"""
+
+## 长期记忆
+""" + REMEMBER_TOOL_GUIDANCE + "\n"
