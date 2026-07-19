@@ -319,3 +319,64 @@ async def test_drain_when_idle_returns_immediately(tmp_path: Path) -> None:
     # No schedule() called — drain should be a no-op
     await sched.drain()  # must not hang
     assert not sched._in_progress
+
+
+# ---------------------------------------------------------------------------
+# Iterative trailing loop — two consecutive stashes
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_two_consecutive_trailing_runs(tmp_path: Path) -> None:
+    """A stash added DURING the first trailing run triggers a second trailing run.
+
+    This verifies the iterative while-loop handles chained stashes without
+    unbounded recursion.  The stack contribution of trailing runs is O(1)
+    because each iteration reuses the same while-loop frame, not a new call
+    frame.
+
+    Timeline (FakeGraph.sleep=0.01 s per call):
+      schedule(parts1) → run #1 starts  (_in_progress=True)
+      -- run #1 in flight --
+      schedule(parts2) → stash parts2
+      schedule(parts3) → overwrite stash with parts3  (parts2 discarded)
+      run #1 finishes → trailing iteration picks up parts3 → run #2 starts
+      -- run #2 in flight --
+      schedule(parts4) → stash parts4  (during trailing run)
+      run #2 finishes → trailing iteration picks up parts4 → run #3 starts
+      run #3 finishes → pending=None → idle
+
+    Expected: 3 total ainvoke calls; last call carries parts4 content.
+    """
+    graph = FakeGraph(sleep=0.01)
+    cursor = CursorStore(tmp_path)
+    sched = MemoryExtractionScheduler(
+        graph=graph,
+        cursor_store=cursor,
+        make_token=_make_token,
+    )
+
+    parts1 = _make_parts(1)
+    parts2 = _make_parts(2)
+    parts3 = _make_parts(3)
+    parts4 = _make_parts(4)
+
+    sched.schedule("t", parts1)   # run #1 starts
+    sched.schedule("t", parts2)   # stash
+    sched.schedule("t", parts3)   # overwrite stash → parts3
+
+    # Let run #1 finish and the first trailing run (#2, parts3) begin,
+    # then stash parts4 during that trailing run.
+    await asyncio.sleep(0.02)     # run#1 (~0.01s) done, run#2 in-flight
+    sched.schedule("t", parts4)   # stash parts4 during run #2
+
+    # Wait for run#2 + run#3 to finish (two more ~0.01s sleeps + overhead)
+    await asyncio.sleep(0.10)
+
+    assert len(graph.calls) == 3, (
+        f"Expected 3 graph invocations (run#1 + trailing#3 + trailing#4), "
+        f"got {len(graph.calls)}"
+    )
+    assert len(graph.calls[2]["new_messages"]) == len(parts4), (
+        "Third invocation should carry parts4 content"
+    )
+    assert not sched._in_progress, "Scheduler should be idle after all trailing runs"

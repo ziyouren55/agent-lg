@@ -20,10 +20,10 @@ asyncio safety notes
   async graph node or pytest-asyncio test).
 - ``_in_progress`` and ``_pending`` are plain attributes mutated only in the
   event-loop coroutine ``_run``.  No threading; no lock needed.
-- The ``finally`` block in ``_run`` does the trailing-run dispatch recursively.
-  ``_pending`` is cleared **before** the trailing ``await _run(...)`` so a new
-  ``schedule()`` arriving during the trailing run sets a new stash slot — correct
-  behaviour with no special casing required.
+- ``_run`` drains pending requests in an iterative ``while`` loop (O(1) stack
+  depth regardless of trailing-run count).  ``_pending`` is cleared inside the
+  ``finally`` block with no ``await`` between the read and the clear, preserving
+  cooperative-scheduling atomicity.
 - ``make_token`` produces an independent cancellation token per run so background
   work is not cancelled by the main turn's Ctrl+C.
 """
@@ -31,14 +31,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Callable
+from typing import Callable
 
 from agent_lg.memory.cursor import CursorStore
 from agent_lg.transcript.parts import Part
 from agent_lg.transcript.transcript import Transcript
-
-if TYPE_CHECKING:
-    pass
 
 logger = logging.getLogger(__name__)
 
@@ -111,14 +108,40 @@ class MemoryExtractionScheduler:
     # ------------------------------------------------------------------
 
     async def _run(self, thread_id: str, transcript: list[Part]) -> None:
-        """Core extraction coroutine.
+        """Core extraction coroutine — drains pending requests iteratively.
 
-        1. Compute new_parts = parts AFTER the cursor watermark.
-        2. If empty → skip (nothing to extract, still advance not needed).
-        3. Invoke the memory graph with an independent token.
-        4. On success → advance cursor to transcript[-1].id.
-        5. On failure → warn, no cursor advance.
-        6. finally → reset _in_progress; if pending, dispatch trailing run.
+        Runs the first item, then keeps draining the single-slot stash in a
+        ``while`` loop so every trailing run reuses the same stack frame
+        (O(1) stack depth regardless of how many trailing cycles occur).
+
+        Invariants preserved:
+        1. ``_in_progress`` stays True for the entire duration (initial +
+           all trailing iterations); only flips to False when the stash is
+           empty — so a concurrent ``schedule()`` during any iteration still
+           stashes, never starts a second task.
+        2. The read-clear-decide block in ``finally`` has no ``await`` between
+           statements (cooperative-scheduling atomicity).
+        3. ``schedule()`` and ``drain()`` are unchanged.
+        """
+        current: tuple[str, list[Part]] | None = (thread_id, transcript)
+        while current is not None:
+            try:
+                await self._run_once(*current)
+            finally:
+                # No await between these lines — atomically decide next iteration.
+                if self._pending is not None:
+                    current = self._pending
+                    self._pending = None
+                    # _in_progress stays True: we're still the single active runner.
+                else:
+                    self._in_progress = False
+                    current = None
+
+    async def _run_once(self, thread_id: str, transcript: list[Part]) -> None:
+        """Execute one extraction: slice new parts → ainvoke → advance cursor.
+
+        On failure → warn, no cursor advance (scheduler stays live for next
+        iteration / next turn).
         """
         try:
             cursor = self._cursor_store.get(thread_id)
@@ -150,19 +173,6 @@ class MemoryExtractionScheduler:
                 thread_id,
                 exc_info=True,
             )
-
-        finally:
-            self._in_progress = False
-
-            if self._pending is not None:
-                pending = self._pending
-                self._pending = None
-                # Re-enter single-flight state for the trailing run.
-                self._in_progress = True
-                # Tail-recursion: await directly so _task still tracks this coroutine
-                # for drain().  A new schedule() that arrives during this trailing
-                # run will set _pending again → correct stash behaviour.
-                await self._run(*pending)
 
     # ------------------------------------------------------------------
     # Helpers
