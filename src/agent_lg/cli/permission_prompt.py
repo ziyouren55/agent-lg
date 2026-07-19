@@ -46,11 +46,7 @@ async def prompt_and_resolve(request: ApprovalRequest) -> None:
     try:
         session: PromptSession[str] = PromptSession()
         with patch_stdout():
-            raw = await session.prompt_async(
-                f"[审批] {request.tool_name}: {request.args_summary}\n"
-                f"  原因: {request.reason}\n"
-                f"  1 允许一次  2 本会话允许  3 拒绝 > "
-            )
+            raw = await session.prompt_async("选择 [1/2/3] > ")
         key = raw.strip()
     except BaseException:
         # EOF / KeyboardInterrupt / PromptSession 失败 → 安全默认 deny

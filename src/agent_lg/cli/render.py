@@ -9,7 +9,10 @@ answer panel 用 rich.markdown.Markdown 渲染，自动出代码块语法高亮�
 
 from __future__ import annotations
 
+import logging
 from typing import AsyncIterator, Callable, Protocol
+
+_logger = logging.getLogger(__name__)
 
 from langchain_core.messages import AIMessage, ToolMessage
 from rich.console import Console, ConsoleRenderable
@@ -223,15 +226,19 @@ class PanelRenderer:
                     and event.get("name") == "permission_asked"
                 ):
                     from agent_lg.cli.permission_prompt import prompt_and_resolve
-                    from agent_lg.permissions.models import ApprovalRequest
+                    from agent_lg.permissions.models import ApprovalReply, ApprovalRequest
+                    from agent_lg.permissions.pending import get_pending
                     data = event.get("data") or {}
                     try:
                         req = ApprovalRequest(**data)
-                        await prompt_and_resolve(req)
                     except Exception:  # noqa: BLE001
-                        # 构造/读键盘失败 → fail-safe: deny 已在 prompt_and_resolve 里做
-                        # 若连构造都失败（字段缺失），这里不让整个 render 崩
-                        pass
+                        # 字段缺失 → fail-safe deny，防止 future 永久悬挂
+                        rid = data.get("request_id")
+                        if rid:
+                            get_pending().resolve(rid, ApprovalReply(decision="deny"))
+                        _logger.warning("permission_asked 事件字段缺失,fail-safe deny: %s", data)
+                    else:
+                        await prompt_and_resolve(req)
         except BaseException:
             # 异常路径兜底：reflection 节点崩等情况会让 finalize() 不被调用，
             # Live 泄漏会让下一轮终端状态错乱。正常路径不动 _task_live，
