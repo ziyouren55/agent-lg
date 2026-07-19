@@ -11,7 +11,7 @@ _SHELL_SENSITIVE = (
 )
 # 写路径敏感前缀/片段
 _PATH_SENSITIVE = (
-    ".git/", ".claude/", "/.ssh/", ".bashrc", ".zshrc", ".profile",
+    ".git/", ".claude/", ".ssh/", ".bashrc", ".zshrc", ".profile",
 )
 
 
