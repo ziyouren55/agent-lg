@@ -30,6 +30,8 @@ async def _build_oneshot_app(
     settings: Settings,
     tools: list[BaseTool],
     blob_store: BlobStore,
+    *,
+    system_prompt_provider=None,  # type: ignore[assignment]  # Callable[[], str] | None
 ) -> CompiledStateGraph:
     """组装单次模式的 graph。不传 checkpointer：无状态一次性。
 
@@ -49,6 +51,7 @@ async def _build_oneshot_app(
         llm=llm,
         tools=tools_for_main_agent,
         blob_store=blob_store,
+        system_prompt_provider=system_prompt_provider,
     )
 
 
@@ -96,20 +99,64 @@ async def run_oneshot(args: argparse.Namespace) -> None:
         from agent_lg.permissions.context import set_permission_context
         set_permission_context(interactive=False)
 
-        # 工具装配集中在顶层做一次(含 MCP tools)
+        # B6: 记忆子系统四件套 — 单一构造点（memory_enabled=False → None）
+        from agent_lg.memory.assembly import build_memory_components
+        from agent_lg.tools.wrap import wrap_tool as _wrap_tool
+        llm = create_chat_model()
+        memory_components = build_memory_components(settings, llm=llm)
+
+        # 工具装配集中在顶层做一次(含 MCP tools + 可选 remember 工具)
+        # 走 assemble_tools（保持模块级名字可 monkeypatch），再按需追加 remember 工具。
         blob_store = FileBlobStore(resolve_archive_dir(settings))
         tools, registry, _skill_registry = await assemble_tools(settings, blob_store, mcp_manager=mcp_manager)
+        if memory_components is not None and getattr(settings, "memory_enabled", False):
+            tools = tools + [_wrap_tool(
+                memory_components.remember_tool,
+                timeout=getattr(settings, "tool_timeout_default_sec", 30.0),
+            )]
         _logger.info("loaded %d tools from %d sources", len(tools), len(registry))
 
         # _build_oneshot_app 内部负责 subagent 装配(Phase 2B §2.9)
         # 见 _build_oneshot_app 注释 + assemble_subagent_tool
-        app = await _build_oneshot_app(settings, tools, blob_store)
+        app = await _build_oneshot_app(
+            settings, tools, blob_store,
+            system_prompt_provider=(
+                memory_components.system_prompt_provider
+                if memory_components is not None else None
+            ),
+        )
         cfg = RuntimeRecursionConfig.from_settings(settings)
         # 懒 import _build_session_store: 与 main.py 对齐,避免在 oneshot import 时
         # 就拉起 repl.py 的重依赖链 (prompt_toolkit / McpManager / build_react_graph),
         # 同时规避 repl↔oneshot 潜在循环 import。
         from agent_lg.cli.repl import _build_session_store
-        await renderer.render(run_turn(app, args.prompt, recursion_config=cfg, session_store=_build_session_store(settings)))
+
+        # B6: recall prefetch（A6）— memory_components 非 None 且 memory_enabled 时
+        # 在 turn 前预取 recall 串注入 recall_reminder。
+        # run_turn 保持模块级名字（单元测试 monkeypatch 依赖它）。
+        recall_reminder: str | None = None
+        if memory_components is not None and getattr(settings, "memory_enabled", False):
+            try:
+                from agent_lg.memory.recall import recall_memories
+                recall_reminder = await recall_memories(
+                    store=memory_components.store,
+                    client=memory_components.llm_client,
+                    query=args.prompt,
+                    top_k=getattr(settings, "memory_recall_top_k", 5),
+                    freshness_warn_days=getattr(settings, "memory_freshness_warn_days", 7),
+                )
+            except Exception:
+                _logger.warning("oneshot recall_memories failed, continuing without recall", exc_info=True)
+
+        await renderer.render(
+            run_turn(
+                app, args.prompt,
+                recursion_config=cfg,
+                session_store=_build_session_store(settings),
+                **({"recall_reminder": recall_reminder} if recall_reminder else {}),
+                # oneshot 无 thread_id → extraction 自然跳过
+            )
+        )
     finally:
         await renderer.finalize()
         if mcp_manager is not None:

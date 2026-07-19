@@ -78,7 +78,7 @@ async def test_oneshot_runs_to_completion(monkeypatch: pytest.MonkeyPatch) -> No
         events=[{"event": "on_chat_model_end", "data": {"output": None}}]
     )
 
-    async def _build_app(settings, tools, blob_store=None) -> object:
+    async def _build_app(settings, tools, blob_store=None, **kwargs) -> object:
         return sentinel_app
 
     async def _fake_assemble_tools(settings, blob_store=None, mcp_manager=None):
@@ -134,7 +134,7 @@ async def test_run_oneshot_starts_manager_before_assemble(
 
     sentinel_app = object()
 
-    async def _fake_build_app(settings, tools, blob_store=None):
+    async def _fake_build_app(settings, tools, blob_store=None, **kwargs):
         return sentinel_app
 
     async def _fake_run_turn(app, prompt, *, recursion_config=None, session_store=None):
@@ -173,7 +173,7 @@ async def test_run_oneshot_starts_manager_before_assemble(
     )
     """决策 #12：app 组装阶段抛 ConfigError 必须冒泡（env 缺 key 等）。"""
 
-    async def _boom(settings, tools, blob_store=None) -> NoReturn:
+    async def _boom(settings, tools, blob_store=None, **kwargs) -> NoReturn:
         raise ConfigError("missing LLM_API_KEY")
 
     async def _fake_assemble_tools(settings, blob_store=None, mcp_manager=None):
@@ -197,7 +197,7 @@ async def test_oneshot_propagates_error_from_run_turn(monkeypatch: pytest.Monkey
     fake_renderer = _FakeRenderer()
     fake_run_turn, _ = _make_fake_run_turn(raise_exc=ConfigError("LLM rejected"))
 
-    async def _build_app(settings, tools, blob_store=None) -> object:
+    async def _build_app(settings, tools, blob_store=None, **kwargs) -> object:
         return sentinel_app
 
     async def _fake_assemble_tools(settings, blob_store=None, mcp_manager=None):

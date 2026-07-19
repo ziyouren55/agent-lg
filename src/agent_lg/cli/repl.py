@@ -58,6 +58,7 @@ from agent_lg.media.blob import BlobStore, FileBlobStore
 
 if TYPE_CHECKING:
     from agent_lg.skills import SkillRegistry  # 注解用，运行时不 import 避免循环
+    from agent_lg.memory.assembly import MemoryComponents
 
 _logger = logging.getLogger(__name__)
 
@@ -88,9 +89,11 @@ class Repl:
         session_store: SessionStore | None = None,      # /resume slash 命令需要在 REPL 内查 archive
         blob_store: BlobStore | None = None,            # 媒体 blob 存储, _run_turn parse_attachments 用
         skill_registry: SkillRegistry | None = None,   # /skill slash 命令复用，避免二次 discover
+        memory_components: MemoryComponents | None = None,  # B6: 记忆子系统四件套（可选）
     ) -> None:
         self._mcp_manager = mcp_manager
         self._skill_registry = skill_registry
+        self._memory_components = memory_components  # B6: None → no-op, flags-off
         self.app = app
         self.console = console
         self.renderer_factory = renderer_factory
@@ -365,8 +368,27 @@ class Repl:
                 await self.renderer.finalize()
                 return
         try:
-            await self.renderer.render(
-                run_turn(
+            # B6: 若有 memory_components，更新 remember 工具的 thread_id holder，
+            # 然后走 run_turn_with_memory（含 recall prefetch + post-turn extraction）。
+            # 无 memory_components 时回退 run_turn，行为逐字等价。
+            if self._memory_components is not None:
+                from agent_lg.memory.assembly import run_turn_with_memory
+                # Update thread_id in the remember tool so it stamps the right session
+                holder = getattr(self._memory_components.remember_tool, "_thread_id_holder", None)
+                if holder is not None:
+                    holder["thread_id"] = self.thread_id
+                turn_gen = run_turn_with_memory(
+                    self.app, prompt,
+                    thread_id=self.thread_id,
+                    token=token,
+                    sink=self._sink,
+                    recursion_config=self.recursion_config,
+                    attachments=attachments or None,
+                    session_store=self.session_store,
+                    memory_components=self._memory_components,
+                )
+            else:
+                turn_gen = run_turn(
                     self.app, prompt,
                     thread_id=self.thread_id,
                     token=token,
@@ -375,7 +397,7 @@ class Repl:
                     attachments=attachments or None,
                     session_store=self.session_store,
                 )
-            )
+            await self.renderer.render(turn_gen)
         except AgentError as exc:
             self.console.print(Panel(
                 f"{type(exc).__name__}: {exc}",
@@ -619,7 +641,20 @@ async def run_repl(args: argparse.Namespace) -> None:
         # blob_store 单一实例: 贯穿 assemble_tools / build_react_graph / Repl (parse_attachments)。
         # 媒体 blob 是多模态功能存储, 不受 archive_enabled 管, 始终 FileBlobStore。
         blob_store = FileBlobStore(resolve_archive_dir(settings))
+
+        # B6: 记忆子系统四件套 — 单一构造点。
+        # memory_enabled=False → None (全路径 no-op，逐字等价原行为)。
+        from agent_lg.memory.assembly import build_memory_components
+        from agent_lg.tools.wrap import wrap_tool as _wrap_tool
+        memory_components = build_memory_components(settings, llm=llm)
+
+        # 走 assemble_tools（保持模块级名字可 monkeypatch），再按需追加 remember 工具。
         tools, registry, skill_registry = await assemble_tools(settings, blob_store, mcp_manager=mcp_manager)
+        if memory_components is not None and settings.memory_enabled:
+            tools = tools + [_wrap_tool(
+                memory_components.remember_tool,
+                timeout=settings.tool_timeout_default_sec,
+            )]
         console.print(
             f"[dim]loaded {len(tools)} tools from {len(registry)} sources[/dim]"
         )
@@ -651,6 +686,12 @@ async def run_repl(args: argparse.Namespace) -> None:
             blob_store=blob_store,
             on_call_snapshot=_call_snapshot_sink,
             on_reply_snapshot=_reply_snapshot_sink,
+            # B6 (A5): memory_components 非 None 时注入 system_prompt_provider。
+            # graphs/ 不直接 import memory/；通过 Callable 解耦。
+            system_prompt_provider=(
+                memory_components.system_prompt_provider
+                if memory_components is not None else None
+            ),
         )
         loop = asyncio.get_running_loop()
 
@@ -680,6 +721,7 @@ async def run_repl(args: argparse.Namespace) -> None:
             session_store=session_store,    # /resume slash 命令查 archive 需要
             blob_store=blob_store,          # _run_turn parse_attachments 复用同一实例
             skill_registry=skill_registry,  # /skill slash 命令复用，避免二次 discover
+            memory_components=memory_components,  # B6: 记忆四件套（None=disabled）
         )
         repl_holder["repl"] = repl
         # 权限上下文：REPL 模式 interactive=True，审批挂起等人
