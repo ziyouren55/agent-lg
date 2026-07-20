@@ -267,6 +267,11 @@ class PanelRenderer:
         self._cancel_event = cancel_event
         # 本轮持有的 task_write Live 句柄；finalize 后清成 None
         self._task_live: Live | None = None
+        # answer 流式 Live：本轮正文逐 token 累加,end 落定后换 Markdown
+        self._answer_live: Live | None = None
+        self._answer_buf: str = ""
+        self._saw_answer_delta: bool = False
+        self._answer_step: int = 0
 
     async def render(self, events: AsyncIterator[dict]) -> None:
         try:
@@ -329,6 +334,36 @@ class PanelRenderer:
             return
         self.console.print(renderable)
 
+    def _ensure_no_other_live(self) -> None:
+        """同一时刻至多一个 Live：start answer Live 前先 stop task_write Live。"""
+        if self._task_live is not None:
+            self._task_live.stop()
+            self._task_live = None
+
+    def _feed_answer_delta(self, text: str) -> None:
+        """正文 token 到达：首块起 answer Live,每块累加并刷新。纯 Text,不 Markdown。"""
+        if not self._answer_buf:
+            # 首块：step 归属本条 answer,+1 一次；end 时不再 +1
+            self.step += 1
+            self._answer_step = self.step
+            self._ensure_no_other_live()
+        self._saw_answer_delta = True
+        self._answer_buf += text
+        renderable = Group(*_labeled_block(
+            f"step {self._answer_step} · answer", Text(self._answer_buf),
+        ))
+        if self._answer_live is None:
+            self._answer_live = Live(
+                renderable,
+                console=self.console,
+                transient=False,
+                auto_refresh=False,
+                vertical_overflow="visible",
+            )
+            self._answer_live.start()
+        else:
+            self._answer_live.update(renderable, refresh=True)
+
     @staticmethod
     def _is_task_write_panel(event: dict, renderable: ConsoleRenderable) -> bool:
         if event.get("event") != "on_tool_end":
@@ -363,6 +398,12 @@ class PanelRenderer:
             return [prefix, *sub_renderables]
 
         kind = event.get("event")
+        if kind == "on_chat_model_stream":
+            chunk = event.get("data", {}).get("chunk")
+            text = _extract_text(getattr(chunk, "content", "")) if chunk is not None else ""
+            if text:
+                self._feed_answer_delta(text)
+            return []
         if kind == "on_chat_model_end":
             self.step += 1
             return self._render_ai(event["data"]["output"])
