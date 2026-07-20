@@ -62,7 +62,9 @@
 ## MCP 演进 backlog
 
 - [ ] OAuth 完整支持(当前 static token via env 兜底)、Resources/Prompts capability、WebSocket transport、`tools/list_changed` 通知、交互式 `agent-lg mcp add`。
-- [ ] **Manager.stop() 并发化**:形态① lifecycle task 已落地(shield 补丁已拆),剩 stop() 的 gather 并发化。触发:"配 ≥5 server 感觉慢"。见 `mydocs/problems/2026-07-07-mcp-anyio-task-affinity.md`。
+- [x] **Manager.start() 并行化 + per-server 连接超时**(2026-07-20 `feat/mcp-parallel-connect` 完成):形态①之后 Manager 层 `asyncio.gather` 并行安全,start 从串行改并行 + `mcp_connect_timeout_sec`(15s,config.timeout 覆盖)。顺带根治 disconnect 卡 initialize 挂死的 client bug。见 changelog + `mydocs/problems/2026-07-07-mcp-anyio-task-affinity.md` §8。
+- [ ] **Manager.stop() 并发化**:start 已并行(见上),stop 仍串行。stop 是退出路径不影响启动体验,收益低。触发:"配 ≥5 server 退出感觉慢"。同 §8 的路径(形态① + gather),非 anyio TaskGroup CM 改造。
+- [ ] **MCP 懒加载**(明确暂缓):graph build 时工具表冻结,真懒加载要碰占位工具/子进程生命周期,改动大收益边际(并行+超时已解决启动慢)。若将来 agent 常不用 MCP 再评估。
 
 ## 各分支遗留 minor findings(触发式,某条引起实际 bug 或抽 runtime 时批量清)
 

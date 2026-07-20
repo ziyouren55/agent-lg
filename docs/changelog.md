@@ -1,5 +1,21 @@
 # 变更记录
 
+## 2026-07-20 — MCP 并行加载 + per-server 连接超时(启动不再被串行/hang server 拖慢)
+
+`feat/mcp-parallel-connect` 分支(从 main `ec32281` 起,4 task 全流程 SDD,每 task spec+质量双 review,核心改动 opus 审)。消除 MCP 启动两个短板:多 server **串行连接**(耗时相加)+ **无连接超时**(一个 hang 的 stdio server 无限拖住启动)。
+
+**根因:串行约束已过时**。`b474712`(07-07)当年因 anyio task-affinity 契约把 `McpManager.start()` 改成串行 for-await;但 `10714a9`(07-14)「形态①」把每个连接的 anyio CM enter/exit 搬进各 `McpClient` 自己的 `_lifecycle` task 后,anyio 同-task 契约由 client 内部满足,与 Manager 用哪个 task 调 connect 解耦——那条串行约束就失效了,只是注释没删成了残留。真 SDK 实测两个 filesystem server `asyncio.gather` 并行 connect 无 "cancel scope in a different task"。设计演进详见 `mydocs/problems/2026-07-07-mcp-anyio-task-affinity.md` §8。
+
+**并行 connect**(`src/agent_lg/mcp/manager.py`)。`start()` 串行 for-await → 先同步建好所有 client 并统一发 `start` 事件(用户一开始看到全部 N 个正在连),再 `asyncio.gather(*[_connect_one(c) ...], return_exceptions=True)` 并行。N 个 server 从"耗时相加"变"取最慢一个"。banner 按 name 建 key,天然支持乱序刷新,零改。**对外 start() 签名/start-before-assemble 流程不变**,调用点(repl/oneshot/web)零改。
+
+**per-server 连接超时**。新 setting `mcp_connect_timeout_sec`(默认 15s,`alias=MCP_CONNECT_TIMEOUT_SEC`,`gt=0`),语义区别于工具调用超时 `mcp_timeout_default_sec`(60s,"工具跑多久"):连接超时是"连不上多久放弃"。`_connect_one` 用 `asyncio.wait_for(client.connect(), timeout)` 包,`config.timeout` 每-server 覆盖。超时/失败标 failed 不影响其他,failed server 工具不进 LLM 表(现有隔离契约)。
+
+**顺带根治 client 层真 bug(e2e 暴露)**。超时收尾链暴露 `McpClient.disconnect()` 在 `_lifecycle` task 卡于 `session.initialize()`(子进程起了但握手 hang)时会**无限挂死**——`_stop` event 只解 park 阶段阻塞,对 SDK 内部 I/O 无效,`await _lifecycle_task` 永久等待,子进程成僵尸。根因修:`disconnect()` set stop 后 `await asyncio.sleep(0)` 给一个优雅退出机会,再 `_lifecycle_task.cancel()` 兜底强制中断(`_enter_connection` 的 `except BaseException: aclose()` 链保证子进程被关);联动修 `_lifecycle.finally` 的 `connecting→failed` 转换。这个 bug 独立于并行就存在(串行时握手 hang 同样挂),并行的"超时后调 disconnect"让它成常规路径才暴露。
+
+**测试红线均守**。单元测(fake client 是允许边界,不 mock 被测的 Manager 编排层):并行性靠计时 `<0.45s` 证明真并行、超时靠 `disconnect_called` 断言、失败隔离/progress 事件完整/per-server 覆盖各覆盖。改写了 `test_manager_start_stop_serial_task_affinity`——它断言"同一 client connect/disconnect 同 asyncio task",这是形态①前已不存在的约束(gather 必把协程包进子 task),改为断言真契约(并行都 connected + disconnect 干净);真 anyio 契约由 e2e(真 SDK)守。e2e 新增两个(真 npx 子进程,现有 skipif npx 门控):并行连两 server 无 cancel-scope warning、超时 `sleep 600` 子进程无僵尸(os.kill 存活探测,pids 非空断言防假绿)。全量 **1748 passed / 12 skipped / 5 xfailed / 0 failed**。
+
+涉及文件:`src/agent_lg/config/settings.py`(新 setting)、`src/agent_lg/mcp/manager.py`(并行+超时)、`src/agent_lg/mcp/client.py`(disconnect cancel 收尾)、`tests/unit/config/test_settings.py`、`tests/unit/mcp/{test_manager,test_lifecycle}.py`、`tests/integration/mcp/test_filesystem_e2e.py`。
+
 ## 2026-07-20 — 修记忆提炼/召回 list 字段兼容 JSON 字符串(bedrock 序列化)
 
 手测代码工具时发现记忆后台提炼路2 报 `memory extract: parse failure`——bedrock claude 把 `memories` 数组序列化成 JSON 字符串 `'[{...}]'` 传进 tool_use,pydantic 校验 `list[ExtractedMemory]` 字段收到 `str` → `parsed=None` → 这轮提炼静默作废(不崩主流但记忆功能实际残废)。同源风险:召回选择器 `RecallSelection.selected_files: list[str]` 走同样的 `call_structured`,bedrock 也可能序列化成字符串 → 召回静默失败。根治:两处 list 字段加 `field_validator(mode="before")` 共用 `_coerce_json_list`(str→json.loads,解析失败或非 list→降级空列表,非 str 原样透传)。验证:`model_validate` 是 langchain `with_structured_output(function_calling)` 内部校验入口,validator 在此路径确认触发。补 7 个单测(memories/selected_files 各覆盖 JSON 字符串救回/垃圾降级/正常 list 不受影响)。全量 1739 passed。涉及文件:`src/agent_lg/memory/models.py`、`tests/unit/memory/test_models.py`。
