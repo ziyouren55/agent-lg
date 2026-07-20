@@ -193,10 +193,10 @@ class McpManager:
     async def stop(self) -> None:
         """串行 disconnect 所有 client,清空 _clients 字典。
 
-        串行(而非 asyncio.gather 并行)是因为 MCP SDK 的 stdio_client 用 anyio,
-        要求同一 async context manager 在同一 asyncio task 内 enter/exit。
-        单元测试用 FakeTransportCM 逃过这个契约,但真 SDK 会抛
-        "cancel scope in a different task"。
+        这里保持串行是**主动选择**,不是 anyio 契约要求:形态①(每 client 连接自持
+        _lifecycle task,anyio CM enter/exit 锁在该 task)之后,start() 已可安全用
+        asyncio.gather 并行(见 start 文档)。stop 是退出路径,不影响启动体验,并行
+        收益低,故暂留串行;并发化列在 docs/todo.md 的 MCP backlog。
 
         清 _clients 让下次 start() / reload() 从干净状态开始
         (避免累积重复实例)。graceful=True(不强杀,依赖 SDK 关子进程)。
