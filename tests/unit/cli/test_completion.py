@@ -36,3 +36,44 @@ def test_iter_limit(tmp_path: Path):
     for i in range(10):
         (tmp_path / f"f{i}.png").write_bytes(b"x")
     assert len(iter_attachment_files(tmp_path, limit=3)) == 3
+
+
+# ---------------------------------------------------------------------------
+# Task 8: ReplCompleter
+# ---------------------------------------------------------------------------
+from prompt_toolkit.document import Document
+from agent_lg.cli.completion import ReplCompleter
+
+
+def _complete(comp, text):
+    doc = Document(text, cursor_position=len(text))
+    return list(comp.get_completions(doc, None))
+
+
+def test_slash_completion(tmp_path):
+    comp = ReplCompleter(tmp_path)
+    cs = _complete(comp, "/co")
+    texts = {c.text for c in cs}
+    assert "context" in texts and "compact" in texts
+    # 带说明
+    ctx = next(c for c in cs if c.text == "context")
+    assert ctx.display_meta_text  # 非空
+
+
+def test_slash_only_at_line_head(tmp_path):
+    comp = ReplCompleter(tmp_path)
+    # 句中的 / (如路径) 不触发命令补全
+    assert _complete(comp, "看 a/b") == []
+
+
+def test_at_file_completion(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "shot.png").write_bytes(b"x")
+    comp = ReplCompleter(tmp_path)
+    cs = _complete(comp, "看看 @sub/sh")
+    assert any("sub/shot.png" in c.text for c in cs)
+
+
+def test_plain_text_no_completion(tmp_path):
+    comp = ReplCompleter(tmp_path)
+    assert _complete(comp, "普通一句话") == []

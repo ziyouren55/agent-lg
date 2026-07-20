@@ -9,8 +9,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Iterator
+
+from prompt_toolkit.completion import Completer, Completion
+from prompt_toolkit.document import Document
 
 from agent_lg.cli.attachments import SUPPORTED_MIMES
+from agent_lg.cli import slash
 from agent_lg.tools.grep import _NOISE_DIRS
 
 # 从 SUPPORTED_MIMES 反推允许扩展名(与 attachments 对齐;新增支持类型时同步)。
@@ -46,3 +51,45 @@ def iter_attachment_files(root: Path, limit: int = 500) -> list[str]:
             if len(out) >= limit:
                 return out
     return out
+
+
+class ReplCompleter(Completer):
+    """/ 命令 + @ 文件路径补全。root 注入以便测试。"""
+
+    def __init__(self, root: Path, file_limit: int = 500) -> None:
+        self._root = root
+        self._file_limit = file_limit
+
+    def get_completions(
+        self, document: Document, complete_event: object
+    ) -> Iterator[Completion]:
+        try:
+            text = document.text_before_cursor
+            stripped = text.lstrip()
+            # slash: 整行(去左空白)以 / 开头,且仍在首 token 内(无空格)
+            if stripped.startswith("/") and " " not in stripped:
+                prefix = stripped[1:]  # / 之后
+                for name in slash.command_names():
+                    if name.startswith(prefix):
+                        yield Completion(
+                            name,
+                            start_position=-len(prefix),
+                            display=name,
+                            display_meta=slash.help_for(name),
+                        )
+                return
+            # @: 光标前最近的 @token(到空格中断)
+            at = text.rfind("@")
+            if at != -1:
+                token = text[at + 1:]
+                if " " not in token:  # token 未被空格中断
+                    q = token.lower()
+                    for rel in iter_attachment_files(self._root, self._file_limit):
+                        if q in rel.lower():
+                            yield Completion(
+                                rel,
+                                start_position=-len(token),
+                                display=rel,
+                            )
+        except Exception:  # noqa: BLE001 补全失败不应影响输入
+            return
