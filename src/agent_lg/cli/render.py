@@ -340,6 +340,22 @@ class PanelRenderer:
             self._task_live.stop()
             self._task_live = None
 
+    def _finalize_answer_stream(self, full_text: str) -> None:
+        """answer 流落定：stop Live,清状态,console 打 Markdown 高亮最终版。"""
+        if self._answer_live is not None:
+            # 先将 Live 渲染内容清空再 stop，防止 stop() 内部 refresh() 重绘
+            # 旧正文帧，导致 console.capture 里出现两次正文（一次来自 Live
+            # stop 的 final-refresh，一次来自下方 Markdown console.print）。
+            self._answer_live.update(Text(""), refresh=False)
+            self._answer_live.stop()
+            self._answer_live = None
+        self._answer_buf = ""
+        self._saw_answer_delta = False
+        for renderable in _labeled_block(
+            f"step {self._answer_step} · answer", Markdown(full_text),
+        ):
+            self.console.print(renderable)
+
     def _feed_answer_delta(self, text: str) -> None:
         """正文 token 到达：首块起 answer Live,每块累加并刷新。纯 Text,不 Markdown。"""
         if not self._answer_buf:
@@ -405,6 +421,11 @@ class PanelRenderer:
                 self._feed_answer_delta(text)
             return []
         if kind == "on_chat_model_end":
+            if self._saw_answer_delta:
+                # 本条 answer 已流式呈现：换 Markdown 落定,step 不再 +1（首块已加）
+                output = event["data"]["output"]
+                self._finalize_answer_stream(_extract_text(getattr(output, "content", "")))
+                return []
             self.step += 1
             return self._render_ai(event["data"]["output"])
         if kind == "on_tool_end":

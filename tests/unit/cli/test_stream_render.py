@@ -57,3 +57,47 @@ def test_answer_live_vertical_overflow_visible():
         r._emit(ev, renderable)
     assert r._answer_live is not None
     assert r._answer_live.vertical_overflow == "visible"
+
+
+from langchain_core.messages import AIMessage
+
+
+def _end_event(content) -> dict:
+    return {"event": "on_chat_model_end", "data": {"output": AIMessage(content=content)}}
+
+
+def _drive(r: PanelRenderer, ev: dict) -> str:
+    """喂一个事件,捕获 console 输出。"""
+    out_console = r.console
+    with out_console.capture() as cap:
+        for renderable in r._dispatch(ev):
+            r._emit(ev, renderable)
+    return cap.get()
+
+
+def test_streamed_answer_end_swaps_to_markdown_no_dup():
+    r = PanelRenderer(Console(force_terminal=True, width=60))
+    # 流两块正文
+    for ev in (_text_chunk("使用 "), _text_chunk("`uv`")):
+        for renderable in r._dispatch(ev):
+            r._emit(ev, renderable)
+    step_after_stream = r.step
+    # end 落定
+    out = _drive(r, _end_event("使用 `uv`"))
+    # Live 已停,状态清空
+    assert r._answer_live is None
+    assert r._answer_buf == ""
+    assert r._saw_answer_delta is False
+    # end 未重复递增 step（首块已 +1）
+    assert r.step == step_after_stream
+    # 落定输出含正文,且只出现一次
+    assert out.count("使用") == 1
+
+
+def test_non_streamed_end_falls_back_to_render_ai():
+    # 没流过（fake LLM 不发 stream）→ 走原 _render_ai 分支,step 在 end +1
+    r = PanelRenderer(Console(force_terminal=True, width=60))
+    before = r.step
+    out = _drive(r, _end_event("直接回答"))
+    assert r.step == before + 1
+    assert "直接回答" in out
