@@ -1,5 +1,17 @@
 # 变更记录
 
+## 2026-07-20 — CLI 外观升级(去框渲染 + `/` `@` 补全下拉)
+
+`feat/cli-appearance` 分支(从 main `eb81b96` 起,11 task 全流程 SDD,每 task spec+质量双 review)。解决两个体验短板:消息框在窗口 resize 后排版稀碎、输入无补全。设计见 `mydocs/specs/2026-07-20-cli-appearance-design.md`(本地不追踪)。
+
+**去框渲染**(Tasks 1-5)。`src/agent_lg/cli/render.py` 全部 `Panel(...)`(共 11 处:answer/thinking/tool_call/tool_result/task_write/recursion/permission/prune/compact/reflection/extension_granted)改为无框呈现:新增 `_labeled_block(label, body=None, *, label_style, indent)` 辅助——dim `step N ·` 前缀标签 + 缩进内容(`rich.padding.Padding`),原 `border_style` 颜色移到标签。彻底删除 `from rich.panel import Panel`。**根因**:Panel 是闭合矩形,打进 scrollback 后字符焊死,终端拉窄时框线折行错位→稀碎;去框后只剩自然折行文本,resize 免疫。保留项:`step` 计数、`task_write` 的 `Live` 原地刷新、`finalize()` 分隔线、`render()` 异常兜底(Task 5 回归护栏坐实未破坏)。
+
+**`/` `@` 补全下拉**(Tasks 6-10)。新增 `cli/completion.py`:`ReplCompleter(Completer)` —— `/` 行首触发列 slash 命令(读 `slash.py` 新增公开薄封装 `command_names()`/`help_for()`,含说明 meta);`@` 触发对文件做大小写不敏感子串匹配。`iter_attachment_files(root, limit=500)` 枚举 cwd 下**图/PDF**文件(对齐 `attachments.SUPPORTED_MIMES`,复用 `tools.grep._NOISE_DIRS` 跳噪声+dot 目录,limit 截断)。接进 `stdin_source.py` 的 `PromptSession`(`ThreadedCompleter` 包裹不阻塞输入,`completer=None` 时行为同现状),`repl.py` 注入 `ReplCompleter(Path.cwd())`。现有 SIGINT/Ctrl+C/read_line 逻辑零改动。
+
+**已知缺口**:`@` 补全仅图/PDF,文本文件(.py/.md)引用未实现(需扩展 attachments 解析+消息链路,已入 todo backlog)。
+
+**涉及文件**:`cli/render.py` `cli/completion.py`(新) `cli/stdin_source.py` `cli/slash.py` `cli/repl.py`;测试 `tests/unit/cli/test_render_boxless.py`(新) `test_completion.py`(新) `test_slash_public.py`(新) + 现有 `test_render.py` 断言适配(Panel 类型断言→渲染文本+无框字符断言)。
+
 ## 2026-07-20 — MCP 并行加载 + per-server 连接超时(启动不再被串行/hang server 拖慢)
 
 `feat/mcp-parallel-connect` 分支(从 main `ec32281` 起,4 task 全流程 SDD,每 task spec+质量双 review,核心改动 opus 审)。消除 MCP 启动两个短板:多 server **串行连接**(耗时相加)+ **无连接超时**(一个 hang 的 stdio server 无限拖住启动)。
