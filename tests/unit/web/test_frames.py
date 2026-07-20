@@ -101,3 +101,21 @@ def test_user_frame_roundtrip() -> None:
     """UserFrame 历史回放帧 JSON round-trip。"""
     f = UserFrame(session_id="s1", seq=0, text="hi")
     assert UserFrame.model_validate_json(f.model_dump_json()).text == "hi"
+
+
+def test_permission_asked_frame_roundtrip() -> None:
+    from pydantic import TypeAdapter
+
+    from agent_lg.web.frames import PermissionAskedFrame
+
+    f = PermissionAskedFrame(
+        session_id="s1", seq=3, request_id="ab12cd34",
+        tool_name="run_shell", args_summary="rm -rf /tmp/x",
+        reason="敏感命令", options=["once", "session", "deny"],
+    )
+    dumped = f.model_dump_json()
+    back = TypeAdapter(Frame).validate_json(dumped)
+    assert isinstance(back, PermissionAskedFrame)
+    assert back.type == "permission_asked"
+    assert back.request_id == "ab12cd34"
+    assert back.options == ["once", "session", "deny"]

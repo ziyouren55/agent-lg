@@ -13,5 +13,6 @@ export type Frame =
   | (FrameBase & { type: 'extension_granted'; grant_no: number; grants_total: number; new_limit: number; step: number; hard_ceiling: number })
   | (FrameBase & { type: 'recursion_limit'; content: string; reason: string; step: number })
   | (FrameBase & { type: 'cancelled'; reason: string })
+  | (FrameBase & { type: 'permission_asked'; request_id: string; tool_name: string; args_summary: string; reason: string; options: string[] })
   | (FrameBase & { type: 'done' })
   | (FrameBase & { type: 'error'; error_type: string; message: string })
