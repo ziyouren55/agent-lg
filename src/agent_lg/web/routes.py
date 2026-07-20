@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -35,6 +36,11 @@ class ChatRequest(BaseModel):
     session_id: str | None = None
     text: str
     attachments: list[AttachmentRef] | None = None
+
+
+class PermissionReply(BaseModel):
+    decision: Literal["allow", "deny"]
+    scope: Literal["once", "session"] = "once"
 
 
 @router.post("/chat/stream")
@@ -128,3 +134,27 @@ async def session_detail(
         "session_id": thread_id,
         "frames": [f.model_dump() for f in frames],
     }
+
+
+@router.post("/permission/{request_id}")
+async def resolve_permission(
+    request_id: str,
+    reply: PermissionReply,
+    web_state: WebState = Depends(get_web_state),  # noqa: ARG001  # 保持依赖签名一致
+) -> dict[str, str]:
+    """回填一次挂起的审批裁决。未知/已完成 request_id → 404。
+
+    裸 request_id 定位(本地单用户非多租户);get_pending().resolve 已有
+    future.done() 幂等守卫,竞速/重复提交安全。
+    """
+    from agent_lg.permissions.models import ApprovalReply
+    from agent_lg.permissions.pending import get_pending
+
+    ok = get_pending().resolve(
+        request_id, ApprovalReply(decision=reply.decision, scope=reply.scope)
+    )
+    if not ok:
+        raise HTTPException(
+            status_code=404, detail=f"no pending approval {request_id}"
+        )
+    return {"resolved": request_id}
