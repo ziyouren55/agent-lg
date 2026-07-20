@@ -20,6 +20,7 @@ from rich.console import Console, ConsoleRenderable
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.markup import escape as markup_escape
+from rich.padding import Padding
 from rich.panel import Panel
 from rich.text import Text
 
@@ -54,6 +55,25 @@ def _extract_text(content: object) -> str:
             parts.append(block.get("text", ""))
         # 其他 type (thinking / tool_use / image / ...) 不进 answer panel
     return "".join(parts)
+
+
+def _labeled_block(
+    label: str,
+    body: "ConsoleRenderable | str | None" = None,
+    *,
+    label_style: str = "dim",
+    indent: int = 2,
+) -> list[ConsoleRenderable]:
+    """去框呈现：一行带样式的 label 前缀 + 可选缩进 body。
+
+    替代 Panel 四边框——只产出自然折行的文本 + 缩进，无固定宽度装饰线，
+    终端 resize 时天然正确折行，不会像 Panel 矩形那样"稀碎"。
+    body=None 时只返回标签行。
+    """
+    head = Text.from_markup(f"[{label_style}]{label}[/{label_style}]")
+    if body is None:
+        return [head]
+    return [head, Padding(body, (0, 0, 0, indent))]
 
 
 def _render_read_file(args: dict) -> str:
