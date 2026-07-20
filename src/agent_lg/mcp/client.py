@@ -193,8 +193,11 @@ class McpClient:
             self._session = None
             self._tools = []
             # 正常断开:connected → disabled;failed 不覆盖(维持现状语义)
+            # 仍在 connecting 说明被 cancel(超时收尾):标 failed 让调用方可见
             if self._status is McpServerStatus.connected:
                 self._status = McpServerStatus.disabled
+            elif self._status is McpServerStatus.connecting:
+                self._status = McpServerStatus.failed
             if not self._ready.is_set():
                 self._ready.set()   # 兜底:任何未 set 路径都解除 connect 阻塞
 
@@ -266,13 +269,26 @@ class McpClient:
         await self._ready.wait()   # 阻塞到连好/失败,等价原 connect 的"连好才返回"
 
     async def disconnect(self) -> None:
-        """set stop → await task join。aclose 在 _lifecycle task 内跑,不在这里。"""
+        """set stop → cancel task → await join。aclose 在 _lifecycle task 内跑,不在这里。
+
+        两步收尾策略:
+        1. set _stop:让正常 park 阶段的 lifecycle 优雅退出(走完 async with __aexit__)。
+        2. cancel task:若 lifecycle 卡在 SDK I/O(如 initialize() 永不返回),
+           _stop.set() 无法解除阻塞;cancel() 通过 asyncio 注入 CancelledError 中断。
+           两种情况都能覆盖,顺序是"先优雅后强制"。
+        await 时必须同时捕 CancelledError(BaseException 子类,继承非 Exception):
+        cancel 后 await 必然抛 CancelledError,disconnect 是收尾动作,被 cancel 是
+        预期路径,不应往外传播。
+        """
         if self._lifecycle_task is None:
             return
         if self._stop is not None:
             self._stop.set()
+        self._lifecycle_task.cancel()
         try:
             await self._lifecycle_task   # join;__aexit__(aclose)在 task 内执行
+        except asyncio.CancelledError:
+            pass   # cancel 后 await 必然抛,disconnect 收尾吞掉即可
         except Exception as exc:  # noqa: BLE001
             _logger.warning("mcp server %r disconnect join error: %s", self._name, exc)
         finally:
