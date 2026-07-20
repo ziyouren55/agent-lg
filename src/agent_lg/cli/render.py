@@ -1,10 +1,10 @@
-"""渲染层：消费 LangGraph astream_events v2 的事件，按 step 分组打印 Rich Panel。
+"""渲染层：消费 LangGraph astream_events v2 的事件，按 step 分组打印去框块。
 
 task_write 工具结果走 rich.live.Live 原地刷新（同 turn 多次调用复用同一面板）；
 finalize 时 stop Live，留下最终态在屏幕上（transient=False，与之前的 ANSI
 折叠"消失"行为不同）。
 
-answer panel 用 rich.markdown.Markdown 渲染，自动出代码块语法高亮。
+answer 用 rich.markdown.Markdown 渲染，自动出代码块语法高亮。
 """
 
 from __future__ import annotations
@@ -16,11 +16,11 @@ from typing import AsyncIterator, Callable, Protocol
 _logger = logging.getLogger(__name__)
 
 from langchain_core.messages import AIMessage, ToolMessage
-from rich.console import Console, ConsoleRenderable
+from rich.console import Console, ConsoleRenderable, Group
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.markup import escape as markup_escape
-from rich.panel import Panel
+from rich.padding import Padding
 from rich.text import Text
 
 _TASK_WRITE_TOOL_NAME = "task_write"
@@ -54,6 +54,25 @@ def _extract_text(content: object) -> str:
             parts.append(block.get("text", ""))
         # 其他 type (thinking / tool_use / image / ...) 不进 answer panel
     return "".join(parts)
+
+
+def _labeled_block(
+    label: str,
+    body: "ConsoleRenderable | str | None" = None,
+    *,
+    label_style: str = "dim",
+    indent: int = 2,
+) -> list[ConsoleRenderable]:
+    """去框呈现：一行带样式的 label 前缀 + 可选缩进 body。
+
+    替代 Panel 四边框——只产出自然折行的文本 + 缩进，无固定宽度装饰线，
+    终端 resize 时天然正确折行，不会像 Panel 矩形那样"稀碎"。
+    body=None 时只返回标签行。
+    """
+    head = Text.from_markup(f"[{label_style}]{label}[/{label_style}]")
+    if body is None:
+        return [head]
+    return [head, Padding(body, (0, 0, 0, indent))]
 
 
 def _render_read_file(args: dict) -> str:
@@ -363,11 +382,11 @@ class PanelRenderer:
             "grants_exhausted": "grants 已用尽",
             "hard_ceiling": "已达 hard_ceiling",
         }.get(reason, "已中止")
-        return [Panel(
+        return _labeled_block(
+            f"step {self.step} · ⚠️ {reason_label}",
             Markdown(content),
-            title=f"step {self.step} · ⚠️ {reason_label}",
-            border_style="red",
-        )]
+            label_style="red",
+        )
 
     def _render_permission_panel(self, event: dict) -> list[ConsoleRenderable]:
         """permission_asked custom event → 审批请求 Rich Panel。
@@ -386,11 +405,8 @@ class PanelRenderer:
             f"原因：{markup_escape(reason)}\n"
             f"\n  [bold]1[/bold] 允许一次  [bold]2[/bold] 本会话允许  [bold]3[/bold] 拒绝"
         )
-        return [Panel(
-            body,
-            title="🔑 审批请求",
-            border_style="magenta",
-        )]
+        title_text = "🔑 审批请求"
+        return _labeled_block(title_text, body, label_style="magenta")
 
     def _render_subagent_event(self, event: dict) -> list[ConsoleRenderable]:
         """处理 subagent 外发的 custom event(Phase 2B §2.8)。
@@ -454,7 +470,7 @@ class PanelRenderer:
         return []
 
     def _render_extension_granted(self, event: dict) -> list[ConsoleRenderable]:
-        """续杯黄面板。中性告知, 不打断流式输出。"""
+        """续杯。中性告知, 不打断流式输出。"""
         data = event.get("data", {}) or {}
         grant_no = data.get("grant_no", 0)
         grants_total = data.get("grants_total", 0)
@@ -466,11 +482,7 @@ class PanelRenderer:
             f"在 step {step} 自动追加 {new_limit} step\n"
             f"当前总步进: {step}, 触顶 hard_ceiling: {hard_ceiling}"
         )
-        return [Panel(
-            body,
-            title="🟡 自动延展",
-            border_style="yellow",
-        )]
+        return _labeled_block("🟡 自动延展", body, label_style="yellow")
 
     def _render_reflection_if_any(self, event: dict) -> list[ConsoleRenderable]:
         """LangGraph 节点结束事件里，只有 name=='reflect' 的节点输出我们关心。"""
@@ -478,7 +490,10 @@ class PanelRenderer:
             return []
         output = event.get("data", {}).get("output") or {}
         events: list[dict] = output.get("reflection_events", []) or []
-        return [self._render_reflection_panel(ev) for ev in events]
+        result: list[ConsoleRenderable] = []
+        for ev in events:
+            result.extend(self._render_reflection_panel(ev))
+        return result
 
     def _render_prune_if_any(self, event: dict) -> list[ConsoleRenderable]:
         """LangGraph 节点结束事件里，name=='call_llm' 的 prune_events 才是我们关心的。"""
@@ -486,9 +501,12 @@ class PanelRenderer:
             return []
         output = event.get("data", {}).get("output") or {}
         events = output.get("prune_events") or []
-        return [self._render_prune_panel(ev) for ev in events]
+        result: list[ConsoleRenderable] = []
+        for ev in events:
+            result.extend(self._render_prune_panel(ev))
+        return result
 
-    def _render_prune_panel(self, ev) -> Panel:
+    def _render_prune_panel(self, ev) -> list[ConsoleRenderable]:
         """ev 是 PruneStats（pydantic BaseModel）。"""
         body_lines = [
             f"[dim]kept[/dim]:        {ev.turns_kept_intact} turns intact",
@@ -501,11 +519,8 @@ class PanelRenderer:
             counts = Counter(ev.protected_tools_hit)
             hit_str = ", ".join(f"{name} x{n}" for name, n in counts.items())
             body_lines.append(f"[dim]protected[/dim]:   {hit_str}")
-        return Panel(
-            "\n".join(body_lines),
-            title=f"step {self.step} · prune",
-            border_style="dim",
-        )
+        body = "\n".join(body_lines)
+        return _labeled_block(f"step {self.step} · prune", body, label_style="dim")
 
     def _render_compact_status(self, event: dict) -> list[ConsoleRenderable]:
         output = event.get("data", {}).get("output", {})
@@ -518,12 +533,11 @@ class PanelRenderer:
 
         if latest.get("breaker_tripped", False):
             streak = latest.get("streak_after", 0)
-            return [Panel(
+            breaker_body = (
                 f"compact 连续失败 {streak} 次，已熔断本 turn 路由。\n"
-                f"建议: 手动 /compact 重置, 或 /reset 重开 turn。",
-                title="⛔ Compact 熔断",
-                border_style="red",
-            )]
+                f"建议: 手动 /compact 重置, 或 /reset 重开 turn。"
+            )
+            return _labeled_block("⛔ Compact 熔断", breaker_body, label_style="red")
 
         if latest.get("noop", False):
             reason = latest.get("noop_reason")
@@ -574,7 +588,7 @@ class PanelRenderer:
         line2 = Text.from_markup(f"[dim]  {' | '.join(segments)}[/dim]")
         return [line1, line2]
 
-    def _render_reflection_panel(self, ev: dict) -> Panel:
+    def _render_reflection_panel(self, ev: dict) -> list[ConsoleRenderable]:
         body_lines = [
             f"[dim]judgment[/dim]:  {ev['judgment']}",
             f"[dim]reason[/dim]:    {ev['reasoning']}",
@@ -583,35 +597,23 @@ class PanelRenderer:
         ]
         if ev.get("hint_message"):
             body_lines.append(f"[dim]hint[/dim]:      {ev['hint_message']}")
-        return Panel(
-            "\n".join(body_lines),
-            title=f"step {self.step} · reflection",
-            border_style="dim",
-        )
+        body = "\n".join(body_lines)
+        return _labeled_block(f"step {self.step} · reflection", body, label_style="dim")
 
     def _render_ai(self, msg: AIMessage) -> list[ConsoleRenderable]:
         panels: list[ConsoleRenderable] = []
-        # content 可能是 str 或 list[block dict] (Anthropic 形态)。
-        # 统一抽取出纯文本再做后续渲染,否则 Markdown / Panel 会拿到
-        # dict-repr 字符串,表格 / 代码块全部报废。
         text_content = _extract_text(msg.content)
         has_content = bool(text_content)
         has_tool_calls = bool(msg.tool_calls)
 
         if has_content and has_tool_calls:
             n_chars = len(text_content)
-            # debug 或超长 content 都展开成原 Panel：
-            # - debug：开发者主动要看
-            # - 超长：模型可能把代码块/最终答案塞进了工具循环的 content，
-            #   不展开用户就完全看不到（参见 prompts/react.py 的"输出规范"）
             if self.debug or n_chars > self.THINKING_FOLD_MAX_CHARS:
-                panels.append(Panel(
-                    text_content,
-                    title=f"step {self.step} · thinking",
-                    border_style=self.THINKING_BORDER,
+                # 展开：去框，标签 + 缩进纯文本
+                panels.extend(_labeled_block(
+                    f"step {self.step} · thinking", text_content,
                 ))
             else:
-                # 默认折叠成 dim 单行，减少视觉噪音
                 panels.append(Text.from_markup(
                     f"[dim]💭 思考 ({n_chars} 字)[/dim]"
                 ))
@@ -619,34 +621,28 @@ class PanelRenderer:
             for tc in msg.tool_calls:
                 name = tc.get("name", "?")
                 summary = _format_tool_call_summary(name, tc.get("args", {}))
-                panels.append(Panel(
-                    summary,
-                    title=f"step {self.step} · tool_call {name}",
-                    border_style=self.TOOL_CALL_BORDER,
+                # tool_call 单行：dim step 前缀 + 蓝色 ▸ 工具名 + 摘要
+                safe_name = markup_escape(name)
+                safe_summary = markup_escape(summary)
+                panels.append(Text.from_markup(
+                    f"[dim]step {self.step} ·[/dim] [blue]▸ {safe_name}[/blue]  {safe_summary}"
                 ))
         elif has_content:
-            # answer 走 Markdown 渲染：代码块自动语法高亮、列表/标题正常排版
-            panels.append(Panel(
-                Markdown(text_content),
-                title=f"step {self.step} · answer",
-                border_style=self.ANSWER_BORDER,
+            # answer 去框：标签 + 缩进 Markdown 正文
+            panels.extend(_labeled_block(
+                f"step {self.step} · answer", Markdown(text_content),
             ))
         return panels
 
     def _render_tool(self, msg: ToolMessage, tool_name: str = "") -> list[ConsoleRenderable]:
         content = _extract_text(msg.content)
         if tool_name == _TASK_WRITE_TOOL_NAME:
-            return [Panel(
-                content,
-                title=f"step {self.step} · 📋 任务清单",
-                border_style=self.TASK_WRITE_BORDER,
-            )]
+            parts = _labeled_block(f"step {self.step} · 📋 任务清单", content)
+            return [Group(*parts)]
         display = self._truncate_tool_content(content)
-        return [Panel(
-            display,
-            title=f"step {self.step} · tool_result",
-            border_style=self.TOOL_RESULT_BORDER,
-        )]
+        return _labeled_block(
+            f"step {self.step} · tool_result", display,
+        )
 
     def _truncate_tool_content(self, content: str) -> str:
         """超过 _TOOL_RESULT_MAX_LINES 行时截断，debug 模式直接返回原文。"""

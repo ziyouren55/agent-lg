@@ -51,6 +51,7 @@
 
 ## 体验 / 工具契约 backlog
 
+- [ ] **`@` 补全支持文本文件引用**(2026-07-20 `feat/cli-appearance` CLI 外观升级留缺口):当前 `@` 补全 + `attachments.py` 解析仅支持图/PDF(对齐 `SUPPORTED_MIMES`);文本文件(.py/.md 等)`@` 引用需扩展 `attachments.py` 解析 + 消息链路(把文本内容拼进消息或转 read_file)。触发:真需要 `@` 引用代码文件内容。范围/交付路径待 spec。
 - [ ] **代码编辑/检索工具遗留 minor**(2026-07-19 新增 edit_file/multi_edit/grep_search/ls 后):① `edit.py` write_text 抛 OSError(磁盘满/只读)未包 ToolError 直接穿透;② `grep.py::_grep_rg` 无独立 cwd 自锁(靠调用方 _resolve_root 保证,若绕过 grep_search 直调防线失效);③ grep context 行(-A/-B/-C)、multi_edit 跨文件、ls 递归树——真需求再加。均非阻塞。
 - [ ] **UX 无"收到"提示**:回车到 LLM 第一个 panel 之间体感卡死。候选:进 LLM 前 `console.print("[dim]思考中…[/dim]")` 或 rich Live spinner 至第一事件。取消后再发问的"消化 [CANCELLED]"延迟同类。
 - [ ] **write_file 空 content 语义**:LLM 写大字符串时一次输出不下,反复发空 content 自陷循环(schema validation 宽松没拦)。候选:拒空 content 抛 ToolError,或 docstring 强 hint 分段拼接。需决定允不允许写 0 字节。**注**:2026-07-19 起有 edit_file 局部替换可大幅缓解此场景(改小段不必重写整文件)。

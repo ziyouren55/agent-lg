@@ -20,6 +20,7 @@ import logging
 import sys
 import time
 from contextlib import ExitStack
+from pathlib import Path
 from typing import Any, TYPE_CHECKING
 from uuid import uuid4
 
@@ -30,6 +31,7 @@ from langgraph.graph.state import CompiledStateGraph
 from rich.console import Console
 from rich.panel import Panel
 
+from agent_lg.cli.completion import ReplCompleter
 from agent_lg.cli.context_status import ContextStatus, format_toolbar
 from agent_lg.cli.input_source import InputSource
 from agent_lg.cli.render import Renderer, RendererFactory, default_renderer_factory
@@ -727,6 +729,7 @@ async def run_repl(args: argparse.Namespace) -> None:
         source = StdinInputSource(
             loop=loop,
             bottom_toolbar=bottom_toolbar,
+            completer=ReplCompleter(Path.cwd()),
         )
         repl = Repl(
             app=app,

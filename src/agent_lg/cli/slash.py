@@ -30,6 +30,16 @@ def _register(name: str, help_text: str) -> Callable[[_SlashCommand], _SlashComm
     return deco
 
 
+def command_names() -> list[str]:
+    """所有已注册 slash 命令名(排序)。供补全下拉读取,不暴露内部 dict。"""
+    return sorted(_COMMANDS)
+
+
+def help_for(name: str) -> str:
+    """命令的说明文本;未知命令返回空串。"""
+    return _HELP_TEXT.get(name, "")
+
+
 @_register("exit", "退出 REPL")
 async def _cmd_exit(repl: "Repl", args: list[str]) -> bool:
     repl.console.print("bye")

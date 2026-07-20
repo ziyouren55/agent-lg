@@ -13,11 +13,18 @@ from typing import AsyncIterator
 from langchain_core.messages import AIMessage, ToolMessage
 from rich.console import Console
 from rich.console import Console as RichConsole
-from rich.markdown import Markdown
-from rich.panel import Panel
 from rich.text import Text
 
 from agent_lg.cli.render import PanelRenderer
+
+
+def _render_to_str(renderables) -> str:
+    """把 renderable 列表渲成纯文本，便于断言内容而非类型。"""
+    console = Console(width=80, no_color=True)
+    with console.capture() as cap:
+        for r in renderables:
+            console.print(r)
+    return cap.get()
 
 
 def _ai_with_tool_calls(content: str = "", tool_calls: list[dict] | None = None) -> AIMessage:
@@ -39,11 +46,12 @@ def test_render_chat_model_end_with_only_content_emits_answer_panel() -> None:
         "data": {"output": _ai_with_tool_calls(content="final answer")},
     }
     panels = r._dispatch(event)
-    assert len(panels) == 1
-    assert isinstance(panels[0], Panel)
-    assert "answer" in str(panels[0].title)
-    # answer panel 用 green border
-    assert panels[0].border_style == r.ANSWER_BORDER
+    # answer は去框后输出 [label_text, Padding(Markdown)] 两项
+    assert len(panels) == 2
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "answer" in txt
+    assert "final answer" in txt
     assert r.step == 1
 
 
@@ -61,7 +69,10 @@ def test_render_chat_model_end_with_content_and_tool_calls_emits_thinking_plus_c
     # 默认（非 debug）thinking 折叠成 dim 单行 Text，不是 Panel
     assert isinstance(panels[0], Text)
     assert "💭" in str(panels[0]) or "思考" in str(panels[0])
-    assert "tool_call read_file" in str(panels[1].title)
+    # tool_call 去框后是 Text 单行（含工具名）
+    txt = _render_to_str(panels[1:])
+    assert "read_file" in txt
+    assert "╭" not in txt and "│" not in txt
 
 
 def test_render_tool_end_emits_tool_result_panel() -> None:
@@ -73,8 +84,12 @@ def test_render_tool_end_emits_tool_result_panel() -> None:
         "data": {"output": ToolMessage(content="hello world", tool_call_id="tc1")},
     }
     panels = r._dispatch(event)
-    assert len(panels) == 1
-    assert "tool_result" in str(panels[0].title)
+    # 去框后返回 [label_text, Padding(body)] 两项
+    assert len(panels) == 2
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "tool_result" in txt
+    assert "hello world" in txt
 
 
 def test_render_tool_end_skips_non_tool_message_output() -> None:
@@ -111,31 +126,31 @@ def test_render_ignores_unknown_events() -> None:
 
 def test_render_recursion_limit_emits_red_panel() -> None:
     """runtime 兜住 GraphRecursionError 后 yield on_recursion_limit 合成事件，
-    render 应画一条红色 ⚠️ Panel；step 跟着自增。"""
+    render 应画一条红色 ⚠️ 去框块；step 跟着自增。"""
     r = _make_renderer()
     content = "⚠️ 已达最大推理步数（10 步），本轮中止。"
     panels = r._dispatch({
         "event": "on_recursion_limit",
         "data": {"content": content},
     })
-    assert len(panels) == 1
-    assert isinstance(panels[0], Panel)
-    assert "已中止" in str(panels[0].title)
-    assert panels[0].border_style == "red"
+    # 去框后返回 [label_text, Padding(Markdown)] 两项
+    assert len(panels) == 2
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "已中止" in txt
     assert r.step == 1
-    assert isinstance(panels[0].renderable, Markdown)
-    assert "已达最大推理步数" in panels[0].renderable.markup
+    assert "已达最大推理步数" in txt
 
 
 def test_render_recursion_limit_handles_missing_content() -> None:
-    """防御性：data.content 缺失时不崩，画一条 generic 红色 panel。"""
+    """防御性：data.content 缺失时不崩，画一条 generic 红色去框块。"""
     r = _make_renderer()
     panels = r._dispatch({"event": "on_recursion_limit", "data": {}})
-    assert len(panels) == 1
-    assert isinstance(panels[0], Panel)
-    assert panels[0].border_style == "red"
-    assert isinstance(panels[0].renderable, Markdown)
-    assert "本轮中止" in panels[0].renderable.markup
+    # 去框后返回 [label_text, Padding(Markdown)] 两项
+    assert len(panels) == 2
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "本轮中止" in txt
 
 
 async def test_render_consumes_async_event_stream() -> None:
@@ -169,7 +184,7 @@ def _make_renderer_with_console(force_terminal: bool = True) -> tuple[PanelRende
 
 
 def test_task_write_tool_message_renders_with_cyan_panel() -> None:
-    """task_write 事件经 _dispatch 出青色面板（routing 验证）。"""
+    """task_write 事件经 _dispatch 出去框标签行（routing 验证）。"""
     r, _ = _make_renderer_with_console()
     r.step = 1
     event = {
@@ -184,12 +199,15 @@ def test_task_write_tool_message_renders_with_cyan_panel() -> None:
         },
     }
     panels = r._dispatch(event)
+    # 去框后 task_write 合成单 Group renderable（C1 修复：防 Live 双渲染丢标签）
     assert len(panels) == 1
-    assert "任务清单" in str(panels[0].title)
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "任务清单" in txt
 
 
 def test_non_task_write_tool_message_still_renders_yellow_panel() -> None:
-    """回归保护：其他工具走原来的 tool_result 黄色面板。"""
+    """回归保护：其他工具走去框 tool_result 标签行（无 Panel）。"""
     r = _make_renderer()
     r.step = 1
     event = {
@@ -200,8 +218,11 @@ def test_non_task_write_tool_message_still_renders_yellow_panel() -> None:
         },
     }
     panels = r._dispatch(event)
-    assert len(panels) == 1
-    assert "tool_result" in str(panels[0].title)
+    # 去框后 [label_text, Padding(body)] 两项
+    assert len(panels) == 2
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "tool_result" in txt
 
 
 def test_task_write_routes_via_top_level_event_name() -> None:
@@ -221,8 +242,11 @@ def test_task_write_routes_via_top_level_event_name() -> None:
         },
     }
     panels = r._dispatch(event)
+    # 去框后 task_write 合成单 Group renderable（C1 修复：防 Live 双渲染丢标签）
     assert len(panels) == 1
-    assert "任务清单" in str(panels[0].title)
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "任务清单" in txt
 
 
 def test_task_write_routes_via_tool_message_name_fallback() -> None:
@@ -240,8 +264,11 @@ def test_task_write_routes_via_tool_message_name_fallback() -> None:
         },
     }
     panels = r._dispatch(event)
+    # 去框后 task_write 合成单 Group renderable（C1 修复：防 Live 双渲染丢标签）
     assert len(panels) == 1
-    assert "任务清单" in str(panels[0].title)
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "任务清单" in txt
 
 
 async def test_first_task_write_starts_live() -> None:
@@ -346,17 +373,19 @@ async def test_finalize_resets_for_next_turn() -> None:
 
 
 def test_answer_panel_renders_markdown_with_code_block() -> None:
-    """answer panel 内容是 Markdown 实例（不是裸 str）。"""
+    """answer 去框后内容以 Markdown 渲染（无 Panel 包装）。"""
     out = StringIO()
     console = Console(file=out, force_terminal=False, no_color=True)
     renderer = PanelRenderer(console)
 
     ai = AIMessage(content="这是 `code`")
-    panels = renderer._render_ai(ai)
-    assert len(panels) == 1
-    panel = panels[0]
-    assert isinstance(panel, Panel)
-    assert isinstance(panel.renderable, Markdown)
+    parts = renderer._render_ai(ai)
+    # 去框后是 [label_text, Padding(Markdown)] 两项
+    assert len(parts) == 2
+    txt = _render_to_str(parts)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "answer" in txt
+    assert "code" in txt
 
 
 def test_answer_panel_normalizes_anthropic_content_block_list() -> None:
@@ -374,15 +403,17 @@ def test_answer_panel_normalizes_anthropic_content_block_list() -> None:
         {"type": "text", "text": "## 标题\n\n| 列1 | 列2 |\n|---|---|\n| a | b |", "index": 0},
     ]
     ai = AIMessage(content=blocks)  # type: ignore[arg-type]
-    panels = renderer._render_ai(ai)
-    assert len(panels) == 1
-    panel = panels[0]
-    assert isinstance(panel.renderable, Markdown)
-    # Markdown 拿到的源码必须是纯文本, 不能含 dict-repr 的 "{'type':" 痕迹
-    md_source = panel.renderable.markup
-    assert "{'type'" not in md_source
-    assert "## 标题" in md_source
-    assert "| 列1 |" in md_source
+    parts = renderer._render_ai(ai)
+    # 去框后两项
+    assert len(parts) == 2
+    txt = _render_to_str(parts)
+    # 无框字符
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    # dict-repr 痕迹不能出现
+    assert "{'type'" not in txt
+    # Markdown 内容正确渲染（标题、表格文字）
+    assert "标题" in txt
+    assert "列1" in txt
 
 
 def test_answer_panel_skips_thinking_and_tool_use_blocks() -> None:
@@ -401,34 +432,38 @@ def test_answer_panel_skips_thinking_and_tool_use_blocks() -> None:
     # 这里模拟"模型同时输出 text + tool_use"在 _render_ai 入口的 content 形态,
     # 但 langchain 会把 tool_use 提到 msg.tool_calls 里,这里测纯归一函数行为.
     ai = AIMessage(content=blocks)  # type: ignore[arg-type]
-    panels = renderer._render_ai(ai)
-    # 实际 has_tool_calls=False (我们没设 tool_calls 字段), 所以走 answer 分支
-    assert len(panels) == 1
-    md_source = panels[0].renderable.markup
-    assert "正式回答" in md_source
-    assert "内部推理" not in md_source
-    assert "tool_use" not in md_source
+    parts = renderer._render_ai(ai)
+    # 去框后两项 [label_text, Padding(Markdown)]；has_tool_calls=False → answer 分支
+    assert len(parts) == 2
+    txt = _render_to_str(parts)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "正式回答" in txt
+    assert "内部推理" not in txt
+    assert "tool_use" not in txt
 
 
 def test_thinking_panel_normalizes_anthropic_content_block_list() -> None:
-    """同时有 content + tool_calls 时, thinking panel(展开形态)的
+    """同时有 content + tool_calls 时, thinking(展开形态)的
     content 也要归一,不能 str(list) 化."""
     out = StringIO()
     console = Console(file=out, force_terminal=False, no_color=True, width=120)
     renderer = PanelRenderer(console)
-    renderer.debug = True  # 强制展开 thinking panel
+    renderer.debug = True  # 强制展开 thinking
 
     blocks = [{"type": "text", "text": "思考内容"}]
     ai = AIMessage(
         content=blocks,  # type: ignore[arg-type]
         tool_calls=[{"name": "read_file", "args": {"path": "x"}, "id": "1"}],
     )
-    panels = renderer._render_ai(ai)
-    # debug=True + has_tool_calls=True → 第一个 panel 是 thinking,接着是 tool_call
-    assert len(panels) == 2
-    thinking_panel = panels[0]
-    assert "思考内容" in str(thinking_panel.renderable)
-    assert "{'type'" not in str(thinking_panel.renderable)
+    parts = renderer._render_ai(ai)
+    # debug=True + has_tool_calls=True → thinking 去框 [label, Padding(body)] + tool_call Text
+    # = 3 items (label, padding, tool_call_text)
+    assert len(parts) == 3
+    txt = _render_to_str(parts)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "thinking" in txt
+    assert "思考内容" in txt
+    assert "{'type'" not in txt
 
 
 def test_renderer_dispatches_reflection_event_in_debug() -> None:
@@ -453,8 +488,11 @@ def test_renderer_dispatches_reflection_event_in_debug() -> None:
         },
     }
     panels = r._dispatch(event)
-    assert len(panels) == 1
-    assert "reflection" in str(panels[0].title)
+    # 去框后一条 reflection 返回 [label_text, Padding(body)] 两项
+    assert len(panels) == 2
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "reflection" in txt
 
 
 def test_renderer_skips_reflection_in_non_debug() -> None:
@@ -503,13 +541,14 @@ def test_renderer_reflection_panel_includes_hint_when_present() -> None:
         },
     }
     panels = r._dispatch(event)
-    r.console.print(panels[0])
+    for p in panels:
+        r.console.print(p)
     out = buf.getvalue()
     assert "改用 glob_search 找文件" in out
 
 
 def test_thinking_collapsed_to_dim_line_in_non_debug() -> None:
-    """has_content + has_tool_calls 且 debug=False：出 Text 单行，不出 thinking Panel。"""
+    """has_content + has_tool_calls 且 debug=False：出 Text 单行，不出 thinking 块。"""
     console = Console(file=StringIO(), force_terminal=False, no_color=True)
     renderer = PanelRenderer(console, debug=False)
 
@@ -518,16 +557,18 @@ def test_thinking_collapsed_to_dim_line_in_non_debug() -> None:
         tool_calls=[{"id": "x", "name": "read_file", "args": {"path": "a.py"}}],
     )
     items = renderer._render_ai(ai)
-    # 第一项是 thinking 折叠后的 Text 单行；后面是 tool_call panel(s)
+    # 第一项是 thinking 折叠后的 Text 单行
     assert isinstance(items[0], Text)
     rendered = str(items[0])
     assert "💭" in rendered or "思考" in rendered
-    # 仍然有 tool_call panel
-    assert any(isinstance(x, Panel) for x in items[1:])
+    # 第二项是 tool_call Text 单行（去框），含工具名
+    txt = _render_to_str(items[1:])
+    assert "read_file" in txt
+    assert "╭" not in txt and "│" not in txt
 
 
 def test_thinking_panel_shown_in_debug() -> None:
-    """debug=True：出原 thinking panel，不折叠。"""
+    """debug=True：展开 thinking（去框：标签行 + 缩进 body），不折叠。"""
     console = Console(file=StringIO(), force_terminal=False, no_color=True)
     renderer = PanelRenderer(console, debug=True)
     ai = AIMessage(
@@ -535,15 +576,14 @@ def test_thinking_panel_shown_in_debug() -> None:
         tool_calls=[{"id": "x", "name": "read_file", "args": {"path": "a.py"}}],
     )
     items = renderer._render_ai(ai)
-    thinking_panels = [
-        x for x in items
-        if isinstance(x, Panel) and "thinking" in str(x.title)
-    ]
-    assert len(thinking_panels) == 1
+    txt = _render_to_str(items)
+    assert "thinking" in txt
+    assert "先想一想" in txt
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
 
 
 def test_thinking_long_content_expands_in_non_debug() -> None:
-    """非 debug 但 content 超阈值时也展开成 Panel。
+    """非 debug 但 content 超阈值时也展开（去框：标签行 + 缩进 body）。
 
     兜底场景：模型偶尔不听 prompt，把代码块/最终答案塞进工具循环 content。
     若仍折叠成单行，用户在非 debug 模式下完全看不到内容。
@@ -556,13 +596,12 @@ def test_thinking_long_content_expands_in_non_debug() -> None:
         tool_calls=[{"id": "x", "name": "read_file", "args": {"path": "a.py"}}],
     )
     items = renderer._render_ai(ai)
-    thinking_panels = [
-        x for x in items
-        if isinstance(x, Panel) and "thinking" in str(x.title)
-    ]
-    assert len(thinking_panels) == 1
-    # 没有 dim 单行兜底
-    assert not any(isinstance(x, Text) for x in items)
+    txt = _render_to_str(items)
+    # 展开：含 thinking 标签，无框字符
+    assert "thinking" in txt
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    # 没有 dim 折叠单行（折叠时 items[0] 是 Text 含 "💭"）
+    assert not any("💭" in str(x) for x in items)
 
 
 def test_thinking_at_threshold_still_collapses() -> None:
@@ -579,7 +618,7 @@ def test_thinking_at_threshold_still_collapses() -> None:
 
 
 def test_tool_call_renders_single_line_for_known_tool() -> None:
-    """read_file → path 单行；不是多行 JSON。"""
+    """read_file → path 单行，去框（Text，无 Panel）。"""
     console = Console(file=StringIO(), force_terminal=False, no_color=True)
     renderer = PanelRenderer(console)
     ai = AIMessage(
@@ -587,9 +626,12 @@ def test_tool_call_renders_single_line_for_known_tool() -> None:
         tool_calls=[{"id": "x", "name": "read_file", "args": {"path": "src/a.py"}}],
     )
     items = renderer._render_ai(ai)
-    panel = next(x for x in items if isinstance(x, Panel))
-    assert "src/a.py" in str(panel.renderable)
-    assert "\n" not in str(panel.renderable).strip()
+    txt = _render_to_str(items)
+    assert "src/a.py" in txt
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    # 单行：渲染结果只有一行实质内容（去掉空行后）
+    non_empty = [ln for ln in txt.splitlines() if ln.strip()]
+    assert len(non_empty) == 1
 
 
 def test_tool_call_renders_write_file_with_size() -> None:
@@ -749,7 +791,7 @@ def test_renderer_dispatches_compact_ended_noop_tail_too_large() -> None:
 
 
 def test_renderer_dispatches_compact_ended_breaker_tripped() -> None:
-    """方向 4 新增: breaker_tripped 出 red Panel."""
+    """方向 4 新增: breaker_tripped 出去框红色块。"""
     r, _ = _make_renderer_with_console(force_terminal=True)
     event = {
         "event": "on_chain_end",
@@ -767,11 +809,11 @@ def test_renderer_dispatches_compact_ended_breaker_tripped() -> None:
         },
     }
     items = r._dispatch(event)
-    assert len(items) == 1
-    assert isinstance(items[0], Panel)
-    assert items[0].border_style == "red"
-    body = str(items[0].renderable)
-    assert "熔断" in body or "连续失败" in body
+    # 去框后 [label_text, Padding(body)] 两项
+    assert len(items) == 2
+    txt = _render_to_str(items)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "熔断" in txt or "连续失败" in txt
 
 
 def test_renderer_skips_compact_event_without_events_list() -> None:
@@ -822,8 +864,9 @@ def test_tool_result_long_content_is_truncated() -> None:
         "data": {"output": ToolMessage(content=long_content, tool_call_id="tc1")},
     }
     panels = r._dispatch(event)
-    assert len(panels) == 1
-    body = str(panels[0].renderable)
+    # 去框后 [label_text, Padding(body)] 两项
+    assert len(panels) == 2
+    body = _render_to_str(panels)
     # 前 15 行出现
     assert "line 0" in body
     assert "line 14" in body
@@ -844,7 +887,7 @@ def test_tool_result_short_content_not_truncated() -> None:
         "data": {"output": ToolMessage(content=short_content, tool_call_id="tc1")},
     }
     panels = r._dispatch(event)
-    body = str(panels[0].renderable)
+    body = _render_to_str(panels)
     assert "line 1" in body
     assert "line 3" in body
     assert "省略" not in body
@@ -861,7 +904,7 @@ def test_tool_result_not_truncated_in_debug() -> None:
         "data": {"output": ToolMessage(content=long_content, tool_call_id="tc1")},
     }
     panels = r._dispatch(event)
-    body = str(panels[0].renderable)
+    body = _render_to_str(panels)
     assert "line 39" in body
     assert "省略" not in body
 
@@ -877,7 +920,7 @@ def test_task_write_tool_result_not_truncated() -> None:
         "data": {"output": ToolMessage(content=long_content, tool_call_id="tc1", name="task_write")},
     }
     panels = r._dispatch(event)
-    body = str(panels[0].renderable)
+    body = _render_to_str(panels)
     assert "task 39" in body
     assert "省略" not in body
 
@@ -934,8 +977,8 @@ def test_compact_end_noop_shows_warning_text() -> None:
 
 
 async def test_render_extension_granted_panel() -> None:
-    """on_extension_granted 事件出黄面板, 含 grant_no/grants_total/new_limit/step。"""
-    console = Console(file=StringIO(), width=80, force_terminal=True)
+    """on_extension_granted 事件出去框黄块, 含 grant_no/grants_total/new_limit/step。"""
+    console = Console(file=StringIO(), width=80, force_terminal=True, no_color=True, highlight=False)
     renderer = PanelRenderer(console)
 
     async def gen():
