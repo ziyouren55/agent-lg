@@ -493,3 +493,36 @@ def test_settings_mcp_timeout_rejects_zero_and_negative(
     monkeypatch.setenv("MCP_TIMEOUT_DEFAULT_SEC", "0")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)  # type: ignore[call-arg]
+
+
+def test_mcp_connect_timeout_default(monkeypatch):
+    """mcp_connect_timeout_sec 默认 15s，区别于工具调用超时 60s。"""
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
+    from agent_lg.config.settings import Settings
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.mcp_connect_timeout_sec == 15
+    # 与工具调用超时是两个独立字段
+    assert s.mcp_timeout_default_sec == 60
+
+
+def test_mcp_connect_timeout_env_override(monkeypatch):
+    """MCP_CONNECT_TIMEOUT_SEC 环境变量覆盖默认值。"""
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
+    monkeypatch.setenv("MCP_CONNECT_TIMEOUT_SEC", "3")
+    from agent_lg.config.settings import Settings
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    assert s.mcp_connect_timeout_sec == 3
+
+
+def test_mcp_connect_timeout_rejects_zero(monkeypatch):
+    """gt=0 约束：0 或负数被 pydantic 拒。"""
+    import pytest
+    from pydantic import ValidationError
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
+    monkeypatch.setenv("MCP_CONNECT_TIMEOUT_SEC", "0")
+    from agent_lg.config.settings import Settings
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)  # type: ignore[call-arg]

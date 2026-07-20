@@ -166,6 +166,15 @@ class Settings(BaseSettings):
             "本地慢,内置 30s 不够用)。"
         ),
     )
+    mcp_connect_timeout_sec: int = Field(
+        default=15, alias="MCP_CONNECT_TIMEOUT_SEC", gt=0,
+        description=(
+            "单个 MCP server 的连接超时(秒)。区别于 mcp_timeout_default_sec"
+            "(那是工具调用超时=工具跑多久)。连接应该快(stdio 起子进程 / http "
+            "握手),15s 连不上就放弃并标 failed,不拖累启动。mcp.json 每 server "
+            "的 timeout 字段若设置则覆盖本值。"
+        ),
+    )
     mcp_debug: bool = Field(
         default=False, alias="MCP_DEBUG",
         description=(
