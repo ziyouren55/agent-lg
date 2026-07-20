@@ -1,6 +1,7 @@
 from rich.console import Console
 from rich.text import Text
-from agent_lg.cli.render import _labeled_block
+from agent_lg.cli.render import _labeled_block, PanelRenderer
+from langchain_core.messages import AIMessage
 
 
 def _render_to_str(renderables) -> str:
@@ -9,6 +10,10 @@ def _render_to_str(renderables) -> str:
         for r in renderables:
             console.print(r)
     return cap.get()
+
+
+def _renderer():
+    return PanelRenderer(Console(width=80, no_color=True), debug=False)
 
 
 def test_labeled_block_no_box_chars():
@@ -30,3 +35,39 @@ def test_labeled_block_body_is_indented():
     out = _render_to_str(_labeled_block("lbl", "X", indent=2))
     # body 行以两个空格缩进出现
     assert any(line.startswith("  X") for line in out.splitlines())
+
+
+def test_render_ai_answer_no_box():
+    r = _renderer()
+    r.step = 3
+    out_parts = r._render_ai(AIMessage(content="最终答案正文"))
+    txt = _render_to_str(out_parts)
+    assert "╭" not in txt and "│" not in txt
+    assert "step 3 · answer" in txt
+    assert "最终答案正文" in txt
+
+
+def test_render_ai_tool_call_single_line_no_box():
+    r = _renderer()
+    r.step = 1
+    msg = AIMessage(
+        content="",
+        tool_calls=[{"name": "read_file", "args": {"path": "a.py"}, "id": "x"}],
+    )
+    txt = _render_to_str(r._render_ai(msg))
+    assert "╭" not in txt and "│" not in txt
+    assert "read_file" in txt
+    assert "step 1" in txt
+
+
+def test_render_ai_thinking_expanded_no_box():
+    r = _renderer()
+    r.step = 2
+    long_text = "x" * 400  # > THINKING_FOLD_MAX_CHARS(300)
+    msg = AIMessage(
+        content=long_text,
+        tool_calls=[{"name": "read_file", "args": {}, "id": "y"}],
+    )
+    txt = _render_to_str(r._render_ai(msg))
+    assert "╭" not in txt and "│" not in txt
+    assert "thinking" in txt

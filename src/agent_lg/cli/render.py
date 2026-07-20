@@ -611,27 +611,18 @@ class PanelRenderer:
 
     def _render_ai(self, msg: AIMessage) -> list[ConsoleRenderable]:
         panels: list[ConsoleRenderable] = []
-        # content 可能是 str 或 list[block dict] (Anthropic 形态)。
-        # 统一抽取出纯文本再做后续渲染,否则 Markdown / Panel 会拿到
-        # dict-repr 字符串,表格 / 代码块全部报废。
         text_content = _extract_text(msg.content)
         has_content = bool(text_content)
         has_tool_calls = bool(msg.tool_calls)
 
         if has_content and has_tool_calls:
             n_chars = len(text_content)
-            # debug 或超长 content 都展开成原 Panel：
-            # - debug：开发者主动要看
-            # - 超长：模型可能把代码块/最终答案塞进了工具循环的 content，
-            #   不展开用户就完全看不到（参见 prompts/react.py 的"输出规范"）
             if self.debug or n_chars > self.THINKING_FOLD_MAX_CHARS:
-                panels.append(Panel(
-                    text_content,
-                    title=f"step {self.step} · thinking",
-                    border_style=self.THINKING_BORDER,
+                # 展开：去框，标签 + 缩进纯文本
+                panels.extend(_labeled_block(
+                    f"step {self.step} · thinking", text_content,
                 ))
             else:
-                # 默认折叠成 dim 单行，减少视觉噪音
                 panels.append(Text.from_markup(
                     f"[dim]💭 思考 ({n_chars} 字)[/dim]"
                 ))
@@ -639,17 +630,16 @@ class PanelRenderer:
             for tc in msg.tool_calls:
                 name = tc.get("name", "?")
                 summary = _format_tool_call_summary(name, tc.get("args", {}))
-                panels.append(Panel(
-                    summary,
-                    title=f"step {self.step} · tool_call {name}",
-                    border_style=self.TOOL_CALL_BORDER,
+                # tool_call 单行：dim step 前缀 + 蓝色 ▸ 工具名 + 摘要
+                safe_name = markup_escape(name)
+                safe_summary = markup_escape(summary)
+                panels.append(Text.from_markup(
+                    f"[dim]step {self.step} ·[/dim] [blue]▸ {safe_name}[/blue]  {safe_summary}"
                 ))
         elif has_content:
-            # answer 走 Markdown 渲染：代码块自动语法高亮、列表/标题正常排版
-            panels.append(Panel(
-                Markdown(text_content),
-                title=f"step {self.step} · answer",
-                border_style=self.ANSWER_BORDER,
+            # answer 去框：标签 + 缩进 Markdown 正文
+            panels.extend(_labeled_block(
+                f"step {self.step} · answer", Markdown(text_content),
             ))
         return panels
 
