@@ -4,10 +4,6 @@ list_tools / list_servers / disable / enable / reload / tail_logs 见后续 task
 """
 from __future__ import annotations
 
-from pathlib import Path
-
-import pytest
-
 from agent_lg.config.settings import Settings
 from agent_lg.mcp.manager import McpManager
 
@@ -45,11 +41,52 @@ class TrackingClient:
         return []
 
     @property
+    def config(self):
+        class _Cfg:
+            timeout = None
+        return _Cfg()
+
+    @property
     def status(self):
         from agent_lg.mcp.types import McpServerStatus
         if self.should_fail:
             return McpServerStatus.failed
         return McpServerStatus.connected if self.connected else McpServerStatus.connecting
+
+
+class DelayClient(TrackingClient):
+    """connect 带固定延迟，用于验证并行(总耗时≈最慢单个而非相加)。"""
+
+    def __init__(self, name: str, delay: float) -> None:
+        super().__init__(name)
+        self._delay = delay
+
+    async def connect(self):
+        import asyncio
+        await asyncio.sleep(self._delay)
+        self.connected = True
+
+
+class HangClient(TrackingClient):
+    """connect 永不返回(模拟 stdio 握手 hang)，用于验证连接超时 + disconnect 收尾。"""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.disconnect_called = False
+
+    async def connect(self):
+        import asyncio
+        await asyncio.Event().wait()  # 永久挂起，直到被 wait_for cancel
+
+    async def disconnect(self):
+        self.disconnect_called = True
+        self.disconnected = True
+
+    @property
+    def status(self):
+        # 超时后被 disconnect，从未 connected → failed
+        from agent_lg.mcp.types import McpServerStatus
+        return McpServerStatus.failed
 
 
 async def test_manager_start_stop_empty_config(monkeypatch, tmp_path):
@@ -590,14 +627,15 @@ async def test_manager_tail_logs_respects_log_dir_setting(monkeypatch, tmp_path)
 # ---------- anyio task-affinity regression ----------
 
 
-async def test_manager_start_stop_serial_task_affinity(monkeypatch, tmp_path):
-    """Regression for anyio task-affinity bug.
+async def test_manager_start_parallel_then_clean_disconnect(monkeypatch, tmp_path):
+    """(原 task-affinity 回归测改写)并行 connect 后所有 server connected，stop 干净断开。
 
-    Fake client records which asyncio task connect/disconnect run in.
-    connect and disconnect for the SAME client must run in the same task,
-    not in tasks launched via asyncio.create_task in Manager.
+    形态① 后真 anyio task-affinity 契约由 client 各自的 _lifecycle task 保证，
+    与"调用者在哪个 task"无关(见 spec 根因分析)。原测断言"同一 client 的
+    connect/disconnect 同 asyncio task"守的是形态①前已不存在的约束，且与并行
+    (gather 包子 task)冲突。真 anyio 契约由 tests/integration/mcp e2e(真 SDK)守。
+    此处改为断言真正关心的:并行 connect 全部成功 + disconnect 全部干净。
     """
-    import asyncio
     import json
 
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -607,35 +645,24 @@ async def test_manager_start_stop_serial_task_affinity(monkeypatch, tmp_path):
     (cfg_dir / "mcp.json").write_text(json.dumps({
         "mcpServers": {
             "a": {"type": "stdio", "command": "npx"},
+            "b": {"type": "stdio", "command": "npx"},
         }
     }), encoding="utf-8")
 
-    task_ids: dict[str, list] = {"connect": [], "disconnect": []}
-
-    class TaskAffinityClient(TrackingClient):
-        async def connect(self):
-            task_ids["connect"].append(asyncio.current_task())
-            await super().connect()
-
-        async def disconnect(self):
-            task_ids["disconnect"].append(asyncio.current_task())
-            await super().disconnect()
+    created: list[TrackingClient] = []
 
     def _factory(name, config, timeout_default, **kw):
-        return TaskAffinityClient(name)
+        c = TrackingClient(name)
+        created.append(c)
+        return c
 
     manager = McpManager(settings=_fake_settings(), client_factory=_factory)
     await manager.start()
-    await manager.stop()
+    assert all(c.connected for c in created), "并行 connect 应全部成功"
 
-    # KEY ASSERTION: connect and disconnect for the same server both ran in
-    # THE SAME asyncio task (the caller's task, not a create_task spawn)
-    assert len(task_ids["connect"]) == 1
-    assert len(task_ids["disconnect"]) == 1
-    assert task_ids["connect"][0] is task_ids["disconnect"][0], (
-        "connect and disconnect must run in the same asyncio task "
-        "(anyio cancel scope task-affinity requirement)"
-    )
+    await manager.stop()
+    assert all(c.disconnected for c in created), "stop 应干净断开所有 client"
+    assert len(manager.servers()) == 0
 
 
 async def test_manager_stop_completes_without_cancelled_error(monkeypatch, tmp_path):
@@ -667,3 +694,92 @@ async def test_manager_stop_completes_without_cancelled_error(monkeypatch, tmp_p
     await manager.stop()
     # All servers disconnected
     assert len(manager.servers()) == 0
+
+
+async def test_manager_start_is_parallel_not_serial(monkeypatch, tmp_path):
+    """并行 connect：3 个各 delay 0.2s 的 server，总耗时应 ≈ 0.2s 而非 0.6s。"""
+    import json
+    import time
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    cfg_dir = tmp_path / ".agent-lg"
+    cfg_dir.mkdir()
+    (cfg_dir / "mcp.json").write_text(json.dumps({
+        "mcpServers": {
+            "a": {"type": "stdio", "command": "npx"},
+            "b": {"type": "stdio", "command": "npx"},
+            "c": {"type": "stdio", "command": "npx"},
+        }
+    }), encoding="utf-8")
+
+    def _factory(name, config, timeout_default, **kw):
+        return DelayClient(name, delay=0.2)
+
+    manager = McpManager(settings=_fake_settings(), client_factory=_factory)
+    t0 = time.monotonic()
+    await manager.start()
+    elapsed = time.monotonic() - t0
+    # 串行会是 ~0.6s；并行 ~0.2s。留足裕度：< 0.45s 即证明并行。
+    assert elapsed < 0.45, f"并行 connect 总耗时应 ≈ 单个 delay，实际 {elapsed:.2f}s"
+    assert all(c.connected for c in manager.servers().values())
+    await manager.stop()
+
+
+async def test_manager_connect_timeout_marks_failed_and_disconnects(monkeypatch, tmp_path):
+    """连接超时：HangClient 超时后标 failed + disconnect 被调(防僵尸)，其他 server 不受影响。"""
+    import json
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MCP_CONNECT_TIMEOUT_SEC", "1")  # 短超时，但字段是 int≥1
+    monkeypatch.chdir(tmp_path)
+    cfg_dir = tmp_path / ".agent-lg"
+    cfg_dir.mkdir()
+    (cfg_dir / "mcp.json").write_text(json.dumps({
+        "mcpServers": {
+            "hang": {"type": "stdio", "command": "npx"},
+            "ok": {"type": "stdio", "command": "npx"},
+        }
+    }), encoding="utf-8")
+
+    created: dict[str, TrackingClient] = {}
+
+    def _factory(name, config, timeout_default, **kw):
+        c = HangClient(name) if name == "hang" else TrackingClient(name)
+        created[name] = c
+        return c
+
+    events: list[tuple[str, str, dict]] = []
+
+    manager = McpManager(settings=_fake_settings(), client_factory=_factory)
+    await manager.start(progress_cb=lambda e, n, p: events.append((e, n, p)))
+
+    # hang server：超时 → disconnect 被调 → failed 事件
+    assert created["hang"].disconnect_called, "超时后必须 disconnect 收尾防僵尸"
+    hang_failed = [e for e in events if e[0] == "failed" and e[1] == "hang"]
+    assert hang_failed, "hang server 应发 failed 事件"
+    assert "timed out" in hang_failed[0][2].get("error", "").lower()
+    # ok server 不受影响
+    assert created["ok"].connected
+    ok_connected = [e for e in events if e[0] == "connected" and e[1] == "ok"]
+    assert ok_connected
+    await manager.stop()
+
+
+async def test_manager_connect_timeout_per_server_override(monkeypatch, tmp_path):
+    """config.timeout 覆盖全局连接超时：_connect_timeout_for 优先用 config.timeout。"""
+    from agent_lg.mcp.config import StdioServerConfig
+
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_API_PROVIDER", "anthropic")
+    monkeypatch.chdir(tmp_path)
+
+    manager = McpManager(settings=_fake_settings())
+    # 直接测私有 helper：config.timeout=5 → 返回 5.0；=None → 返回全局默认 15.0
+    cfg_with = StdioServerConfig(command="npx", args=[], env={}, enabled=True, timeout=5)
+    cfg_without = StdioServerConfig(command="npx", args=[], env={}, enabled=True, timeout=None)
+
+    class _Stub:
+        def __init__(self, cfg): self.config = cfg
+    assert manager._connect_timeout_for(_Stub(cfg_with)) == 5.0
+    assert manager._connect_timeout_for(_Stub(cfg_without)) == 15.0
