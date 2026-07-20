@@ -4,8 +4,10 @@
 不 mock 被测层本身，喂真事件 dict。
 """
 
+import asyncio
 from types import SimpleNamespace
 
+from langchain_core.messages import AIMessage, ToolMessage
 from rich.console import Console
 
 from agent_lg.cli.render import PanelRenderer
@@ -59,9 +61,6 @@ def test_answer_live_vertical_overflow_visible():
     assert r._answer_live.vertical_overflow == "visible"
 
 
-from langchain_core.messages import AIMessage
-
-
 def _end_event(content) -> dict:
     return {"event": "on_chat_model_end", "data": {"output": AIMessage(content=content)}}
 
@@ -101,3 +100,45 @@ def test_non_streamed_end_falls_back_to_render_ai():
     out = _drive(r, _end_event("直接回答"))
     assert r.step == before + 1
     assert "直接回答" in out
+
+
+def test_task_write_live_stops_answer_live():
+    # 先流 answer,再来 task_write → answer Live 应被 stop（互斥）
+    r = PanelRenderer(Console(force_terminal=True, width=60))
+    ev = _text_chunk("思考中")
+    for renderable in r._dispatch(ev):
+        r._emit(ev, renderable)
+    assert r._answer_live is not None
+    # 构造 task_write 的 on_tool_end
+    tw = ToolMessage(content="- [ ] 任务A", tool_call_id="t1", name="task_write")
+    tw_ev = {"event": "on_tool_end", "name": "task_write", "data": {"output": tw}}
+    for renderable in r._dispatch(tw_ev):
+        r._emit(tw_ev, renderable)
+    assert r._answer_live is None  # 被互斥 stop
+
+
+def test_finalize_stops_answer_live():
+    r = PanelRenderer(Console(force_terminal=True, width=60))
+    ev = _text_chunk("x")
+    for renderable in r._dispatch(ev):
+        r._emit(ev, renderable)
+    assert r._answer_live is not None
+    asyncio.run(r.finalize())
+    assert r._answer_live is None
+
+
+def test_render_exception_cleans_answer_live():
+    async def _boom_events():
+        # 先发一个正文 delta,再抛
+        yield _text_chunk("半截")
+        raise RuntimeError("boom")
+
+    r = PanelRenderer(Console(force_terminal=True, width=60))
+    with_err = False
+    try:
+        asyncio.run(r.render(_boom_events()))
+    except RuntimeError:
+        with_err = True
+    assert with_err
+    assert r._answer_live is None
+    assert r._answer_buf == ""

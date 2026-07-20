@@ -309,6 +309,14 @@ class PanelRenderer:
                 except Exception:
                     pass
                 self._task_live = None
+            if self._answer_live is not None:
+                try:
+                    self._answer_live.stop()
+                except Exception:
+                    pass
+                self._answer_live = None
+                self._answer_buf = ""
+                self._saw_answer_delta = False
             raise
 
     async def finalize(self) -> None:
@@ -316,11 +324,22 @@ class PanelRenderer:
         if self._task_live is not None:
             self._task_live.stop()
             self._task_live = None
+        if self._answer_live is not None:
+            self._answer_live.stop()
+            self._answer_live = None
+            self._answer_buf = ""
+            self._saw_answer_delta = False
         self.console.print(_SEPARATOR, style="dim")
 
     def _emit(self, event: dict, renderable: ConsoleRenderable) -> None:
         """task_write panel → Live update / start；其他 → console.print。"""
         if self._is_task_write_panel(event, renderable):
+            # 互斥：起 task_write Live 前先 stop answer Live（若活）
+            if self._answer_live is not None:
+                self._answer_live.stop()
+                self._answer_live = None
+                self._answer_buf = ""
+                self._saw_answer_delta = False
             if self._task_live is None:
                 self._task_live = Live(
                     renderable,
