@@ -91,3 +91,96 @@ def test_render_tool_task_write_no_box():
     assert "╭" not in txt and "│" not in txt
     assert "📋 任务清单" in txt
     assert "任务A" in txt
+
+
+# ── Task 4: 其余 5 处 Panel 去框 ─────────────────────────────────────────────
+
+def test_render_recursion_no_box():
+    r = _renderer()
+    txt = _render_to_str(r._render_recursion_limit(
+        {"data": {"content": "本轮中止", "reason": "hard_ceiling"}}
+    ))
+    assert "╭" not in txt and "│" not in txt
+    assert "已达 hard_ceiling" in txt
+
+
+def test_render_recursion_no_box_grants_exhausted():
+    r = _renderer()
+    txt = _render_to_str(r._render_recursion_limit(
+        {"data": {"content": "步数到顶", "reason": "grants_exhausted"}}
+    ))
+    assert "╭" not in txt and "│" not in txt
+    assert "grants 已用尽" in txt
+
+
+def test_render_permission_no_box():
+    r = _renderer()
+    txt = _render_to_str(r._render_permission_panel({
+        "data": {
+            "tool_name": "run_shell",
+            "args_summary": "ls -la",
+            "reason": "need to list files",
+            "request_id": "req-1",
+        }
+    }))
+    assert "╭" not in txt and "│" not in txt
+    assert "审批请求" in txt
+    assert "run_shell" in txt
+
+
+def test_render_compact_breaker_no_box():
+    """_render_compact_status 的 breaker_tripped 分支也应去框。"""
+    r = _renderer()
+    event = {
+        "data": {
+            "output": {
+                "compact_events": [{
+                    "noop": False,
+                    "tokens_before": 60000,
+                    "tokens_after": 60000,
+                    "streak_after": 3,
+                    "breaker_tripped": True,
+                }]
+            }
+        }
+    }
+    txt = _render_to_str(r._render_compact_status(event))
+    assert "╭" not in txt and "│" not in txt
+    assert "熔断" in txt or "连续失败" in txt
+
+
+def test_render_reflection_no_box():
+    r = _renderer()
+    r.step = 5
+    ev = {
+        "judgment": "stuck",
+        "reasoning": "工具反复失败",
+        "suggested_action": "inject_hint",
+        "hint_message": "改用 glob_search",
+        "triggered_by": "consecutive_tool_failures",
+    }
+    txt = _render_to_str([r._render_reflection_panel(ev)])
+    assert "╭" not in txt and "│" not in txt
+    assert "reflection" in txt
+
+
+def test_render_prune_no_box():
+    """_render_prune_panel 也应去框。"""
+    from unittest.mock import MagicMock
+    r = _renderer()
+    r.step = 3
+    ev = MagicMock()
+    ev.turns_kept_intact = 2
+    ev.truncated_tool_messages = 1
+    ev.chars_saved = 500
+    ev.protected_tools_hit = []
+    txt = _render_to_str([r._render_prune_panel(ev)])
+    assert "╭" not in txt and "│" not in txt
+    assert "prune" in txt
+
+
+def test_no_panel_symbol_in_render_module():
+    # 回归护栏：确保 render.py 源码里不再残留 Panel( 调用
+    import agent_lg.cli.render as rmod
+    src = __import__("pathlib").Path(rmod.__file__).read_text(encoding="utf-8")
+    assert "Panel(" not in src, "去框后不应再有 Panel( 调用"

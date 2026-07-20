@@ -13,8 +13,6 @@ from typing import AsyncIterator
 from langchain_core.messages import AIMessage, ToolMessage
 from rich.console import Console
 from rich.console import Console as RichConsole
-from rich.markdown import Markdown
-from rich.panel import Panel
 from rich.text import Text
 
 from agent_lg.cli.render import PanelRenderer
@@ -128,31 +126,31 @@ def test_render_ignores_unknown_events() -> None:
 
 def test_render_recursion_limit_emits_red_panel() -> None:
     """runtime 兜住 GraphRecursionError 后 yield on_recursion_limit 合成事件，
-    render 应画一条红色 ⚠️ Panel；step 跟着自增。"""
+    render 应画一条红色 ⚠️ 去框块；step 跟着自增。"""
     r = _make_renderer()
     content = "⚠️ 已达最大推理步数（10 步），本轮中止。"
     panels = r._dispatch({
         "event": "on_recursion_limit",
         "data": {"content": content},
     })
-    assert len(panels) == 1
-    assert isinstance(panels[0], Panel)
-    assert "已中止" in str(panels[0].title)
-    assert panels[0].border_style == "red"
+    # 去框后返回 [label_text, Padding(Markdown)] 两项
+    assert len(panels) == 2
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "已中止" in txt
     assert r.step == 1
-    assert isinstance(panels[0].renderable, Markdown)
-    assert "已达最大推理步数" in panels[0].renderable.markup
+    assert "已达最大推理步数" in txt
 
 
 def test_render_recursion_limit_handles_missing_content() -> None:
-    """防御性：data.content 缺失时不崩，画一条 generic 红色 panel。"""
+    """防御性：data.content 缺失时不崩，画一条 generic 红色去框块。"""
     r = _make_renderer()
     panels = r._dispatch({"event": "on_recursion_limit", "data": {}})
-    assert len(panels) == 1
-    assert isinstance(panels[0], Panel)
-    assert panels[0].border_style == "red"
-    assert isinstance(panels[0].renderable, Markdown)
-    assert "本轮中止" in panels[0].renderable.markup
+    # 去框后返回 [label_text, Padding(Markdown)] 两项
+    assert len(panels) == 2
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "本轮中止" in txt
 
 
 async def test_render_consumes_async_event_stream() -> None:
@@ -490,8 +488,11 @@ def test_renderer_dispatches_reflection_event_in_debug() -> None:
         },
     }
     panels = r._dispatch(event)
-    assert len(panels) == 1
-    assert "reflection" in str(panels[0].title)
+    # 去框后一条 reflection 返回 [label_text, Padding(body)] 两项
+    assert len(panels) == 2
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "reflection" in txt
 
 
 def test_renderer_skips_reflection_in_non_debug() -> None:
@@ -540,7 +541,8 @@ def test_renderer_reflection_panel_includes_hint_when_present() -> None:
         },
     }
     panels = r._dispatch(event)
-    r.console.print(panels[0])
+    for p in panels:
+        r.console.print(p)
     out = buf.getvalue()
     assert "改用 glob_search 找文件" in out
 
@@ -789,7 +791,7 @@ def test_renderer_dispatches_compact_ended_noop_tail_too_large() -> None:
 
 
 def test_renderer_dispatches_compact_ended_breaker_tripped() -> None:
-    """方向 4 新增: breaker_tripped 出 red Panel."""
+    """方向 4 新增: breaker_tripped 出去框红色块。"""
     r, _ = _make_renderer_with_console(force_terminal=True)
     event = {
         "event": "on_chain_end",
@@ -807,11 +809,11 @@ def test_renderer_dispatches_compact_ended_breaker_tripped() -> None:
         },
     }
     items = r._dispatch(event)
-    assert len(items) == 1
-    assert isinstance(items[0], Panel)
-    assert items[0].border_style == "red"
-    body = str(items[0].renderable)
-    assert "熔断" in body or "连续失败" in body
+    # 去框后 [label_text, Padding(body)] 两项
+    assert len(items) == 2
+    txt = _render_to_str(items)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "熔断" in txt or "连续失败" in txt
 
 
 def test_renderer_skips_compact_event_without_events_list() -> None:
@@ -975,8 +977,8 @@ def test_compact_end_noop_shows_warning_text() -> None:
 
 
 async def test_render_extension_granted_panel() -> None:
-    """on_extension_granted 事件出黄面板, 含 grant_no/grants_total/new_limit/step。"""
-    console = Console(file=StringIO(), width=80, force_terminal=True)
+    """on_extension_granted 事件出去框黄块, 含 grant_no/grants_total/new_limit/step。"""
+    console = Console(file=StringIO(), width=80, force_terminal=True, no_color=True, highlight=False)
     renderer = PanelRenderer(console)
 
     async def gen():

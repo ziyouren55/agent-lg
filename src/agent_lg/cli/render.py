@@ -1,10 +1,10 @@
-"""渲染层：消费 LangGraph astream_events v2 的事件，按 step 分组打印 Rich Panel。
+"""渲染层：消费 LangGraph astream_events v2 的事件，按 step 分组打印去框块。
 
 task_write 工具结果走 rich.live.Live 原地刷新（同 turn 多次调用复用同一面板）；
 finalize 时 stop Live，留下最终态在屏幕上（transient=False，与之前的 ANSI
 折叠"消失"行为不同）。
 
-answer panel 用 rich.markdown.Markdown 渲染，自动出代码块语法高亮。
+answer 用 rich.markdown.Markdown 渲染，自动出代码块语法高亮。
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from rich.live import Live
 from rich.markdown import Markdown
 from rich.markup import escape as markup_escape
 from rich.padding import Padding
-from rich.panel import Panel
 from rich.text import Text
 
 _TASK_WRITE_TOOL_NAME = "task_write"
@@ -383,11 +382,11 @@ class PanelRenderer:
             "grants_exhausted": "grants 已用尽",
             "hard_ceiling": "已达 hard_ceiling",
         }.get(reason, "已中止")
-        return [Panel(
+        return _labeled_block(
+            f"step {self.step} · ⚠️ {reason_label}",
             Markdown(content),
-            title=f"step {self.step} · ⚠️ {reason_label}",
-            border_style="red",
-        )]
+            label_style="red",
+        )
 
     def _render_permission_panel(self, event: dict) -> list[ConsoleRenderable]:
         """permission_asked custom event → 审批请求 Rich Panel。
@@ -406,11 +405,8 @@ class PanelRenderer:
             f"原因：{markup_escape(reason)}\n"
             f"\n  [bold]1[/bold] 允许一次  [bold]2[/bold] 本会话允许  [bold]3[/bold] 拒绝"
         )
-        return [Panel(
-            body,
-            title="🔑 审批请求",
-            border_style="magenta",
-        )]
+        title_text = "🔑 审批请求"
+        return _labeled_block(title_text, body, label_style="magenta")
 
     def _render_subagent_event(self, event: dict) -> list[ConsoleRenderable]:
         """处理 subagent 外发的 custom event(Phase 2B §2.8)。
@@ -474,7 +470,7 @@ class PanelRenderer:
         return []
 
     def _render_extension_granted(self, event: dict) -> list[ConsoleRenderable]:
-        """续杯黄面板。中性告知, 不打断流式输出。"""
+        """续杯。中性告知, 不打断流式输出。"""
         data = event.get("data", {}) or {}
         grant_no = data.get("grant_no", 0)
         grants_total = data.get("grants_total", 0)
@@ -486,11 +482,7 @@ class PanelRenderer:
             f"在 step {step} 自动追加 {new_limit} step\n"
             f"当前总步进: {step}, 触顶 hard_ceiling: {hard_ceiling}"
         )
-        return [Panel(
-            body,
-            title="🟡 自动延展",
-            border_style="yellow",
-        )]
+        return _labeled_block("🟡 自动延展", body, label_style="yellow")
 
     def _render_reflection_if_any(self, event: dict) -> list[ConsoleRenderable]:
         """LangGraph 节点结束事件里，只有 name=='reflect' 的节点输出我们关心。"""
@@ -498,7 +490,10 @@ class PanelRenderer:
             return []
         output = event.get("data", {}).get("output") or {}
         events: list[dict] = output.get("reflection_events", []) or []
-        return [self._render_reflection_panel(ev) for ev in events]
+        result: list[ConsoleRenderable] = []
+        for ev in events:
+            result.extend(self._render_reflection_panel(ev))
+        return result
 
     def _render_prune_if_any(self, event: dict) -> list[ConsoleRenderable]:
         """LangGraph 节点结束事件里，name=='call_llm' 的 prune_events 才是我们关心的。"""
@@ -506,9 +501,12 @@ class PanelRenderer:
             return []
         output = event.get("data", {}).get("output") or {}
         events = output.get("prune_events") or []
-        return [self._render_prune_panel(ev) for ev in events]
+        result: list[ConsoleRenderable] = []
+        for ev in events:
+            result.extend(self._render_prune_panel(ev))
+        return result
 
-    def _render_prune_panel(self, ev) -> Panel:
+    def _render_prune_panel(self, ev) -> list[ConsoleRenderable]:
         """ev 是 PruneStats（pydantic BaseModel）。"""
         body_lines = [
             f"[dim]kept[/dim]:        {ev.turns_kept_intact} turns intact",
@@ -521,11 +519,8 @@ class PanelRenderer:
             counts = Counter(ev.protected_tools_hit)
             hit_str = ", ".join(f"{name} x{n}" for name, n in counts.items())
             body_lines.append(f"[dim]protected[/dim]:   {hit_str}")
-        return Panel(
-            "\n".join(body_lines),
-            title=f"step {self.step} · prune",
-            border_style="dim",
-        )
+        body = "\n".join(body_lines)
+        return _labeled_block(f"step {self.step} · prune", body, label_style="dim")
 
     def _render_compact_status(self, event: dict) -> list[ConsoleRenderable]:
         output = event.get("data", {}).get("output", {})
@@ -538,12 +533,11 @@ class PanelRenderer:
 
         if latest.get("breaker_tripped", False):
             streak = latest.get("streak_after", 0)
-            return [Panel(
+            breaker_body = (
                 f"compact 连续失败 {streak} 次，已熔断本 turn 路由。\n"
-                f"建议: 手动 /compact 重置, 或 /reset 重开 turn。",
-                title="⛔ Compact 熔断",
-                border_style="red",
-            )]
+                f"建议: 手动 /compact 重置, 或 /reset 重开 turn。"
+            )
+            return _labeled_block("⛔ Compact 熔断", breaker_body, label_style="red")
 
         if latest.get("noop", False):
             reason = latest.get("noop_reason")
@@ -594,7 +588,7 @@ class PanelRenderer:
         line2 = Text.from_markup(f"[dim]  {' | '.join(segments)}[/dim]")
         return [line1, line2]
 
-    def _render_reflection_panel(self, ev: dict) -> Panel:
+    def _render_reflection_panel(self, ev: dict) -> list[ConsoleRenderable]:
         body_lines = [
             f"[dim]judgment[/dim]:  {ev['judgment']}",
             f"[dim]reason[/dim]:    {ev['reasoning']}",
@@ -603,11 +597,8 @@ class PanelRenderer:
         ]
         if ev.get("hint_message"):
             body_lines.append(f"[dim]hint[/dim]:      {ev['hint_message']}")
-        return Panel(
-            "\n".join(body_lines),
-            title=f"step {self.step} · reflection",
-            border_style="dim",
-        )
+        body = "\n".join(body_lines)
+        return _labeled_block(f"step {self.step} · reflection", body, label_style="dim")
 
     def _render_ai(self, msg: AIMessage) -> list[ConsoleRenderable]:
         panels: list[ConsoleRenderable] = []
