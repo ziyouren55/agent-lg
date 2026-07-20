@@ -646,17 +646,13 @@ class PanelRenderer:
     def _render_tool(self, msg: ToolMessage, tool_name: str = "") -> list[ConsoleRenderable]:
         content = _extract_text(msg.content)
         if tool_name == _TASK_WRITE_TOOL_NAME:
-            return [Panel(
-                content,
-                title=f"step {self.step} · 📋 任务清单",
-                border_style=self.TASK_WRITE_BORDER,
-            )]
+            return _labeled_block(
+                f"step {self.step} · 📋 任务清单", content,
+            )
         display = self._truncate_tool_content(content)
-        return [Panel(
-            display,
-            title=f"step {self.step} · tool_result",
-            border_style=self.TOOL_RESULT_BORDER,
-        )]
+        return _labeled_block(
+            f"step {self.step} · tool_result", display,
+        )
 
     def _truncate_tool_content(self, content: str) -> str:
         """超过 _TOOL_RESULT_MAX_LINES 行时截断，debug 模式直接返回原文。"""

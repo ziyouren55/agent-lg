@@ -86,8 +86,12 @@ def test_render_tool_end_emits_tool_result_panel() -> None:
         "data": {"output": ToolMessage(content="hello world", tool_call_id="tc1")},
     }
     panels = r._dispatch(event)
-    assert len(panels) == 1
-    assert "tool_result" in str(panels[0].title)
+    # 去框后返回 [label_text, Padding(body)] 两项
+    assert len(panels) == 2
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "tool_result" in txt
+    assert "hello world" in txt
 
 
 def test_render_tool_end_skips_non_tool_message_output() -> None:
@@ -182,7 +186,7 @@ def _make_renderer_with_console(force_terminal: bool = True) -> tuple[PanelRende
 
 
 def test_task_write_tool_message_renders_with_cyan_panel() -> None:
-    """task_write 事件经 _dispatch 出青色面板（routing 验证）。"""
+    """task_write 事件经 _dispatch 出去框标签行（routing 验证）。"""
     r, _ = _make_renderer_with_console()
     r.step = 1
     event = {
@@ -197,12 +201,15 @@ def test_task_write_tool_message_renders_with_cyan_panel() -> None:
         },
     }
     panels = r._dispatch(event)
-    assert len(panels) == 1
-    assert "任务清单" in str(panels[0].title)
+    # 去框后 [label_text, Padding(body)] 两项
+    assert len(panels) == 2
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "任务清单" in txt
 
 
 def test_non_task_write_tool_message_still_renders_yellow_panel() -> None:
-    """回归保护：其他工具走原来的 tool_result 黄色面板。"""
+    """回归保护：其他工具走去框 tool_result 标签行（无 Panel）。"""
     r = _make_renderer()
     r.step = 1
     event = {
@@ -213,8 +220,11 @@ def test_non_task_write_tool_message_still_renders_yellow_panel() -> None:
         },
     }
     panels = r._dispatch(event)
-    assert len(panels) == 1
-    assert "tool_result" in str(panels[0].title)
+    # 去框后 [label_text, Padding(body)] 两项
+    assert len(panels) == 2
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "tool_result" in txt
 
 
 def test_task_write_routes_via_top_level_event_name() -> None:
@@ -234,8 +244,11 @@ def test_task_write_routes_via_top_level_event_name() -> None:
         },
     }
     panels = r._dispatch(event)
-    assert len(panels) == 1
-    assert "任务清单" in str(panels[0].title)
+    # 去框后 [label_text, Padding(body)] 两项
+    assert len(panels) == 2
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "任务清单" in txt
 
 
 def test_task_write_routes_via_tool_message_name_fallback() -> None:
@@ -253,8 +266,11 @@ def test_task_write_routes_via_tool_message_name_fallback() -> None:
         },
     }
     panels = r._dispatch(event)
-    assert len(panels) == 1
-    assert "任务清单" in str(panels[0].title)
+    # 去框后 [label_text, Padding(body)] 两项
+    assert len(panels) == 2
+    txt = _render_to_str(panels)
+    assert "╭" not in txt and "│" not in txt and "╰" not in txt
+    assert "任务清单" in txt
 
 
 async def test_first_task_write_starts_live() -> None:
@@ -846,8 +862,9 @@ def test_tool_result_long_content_is_truncated() -> None:
         "data": {"output": ToolMessage(content=long_content, tool_call_id="tc1")},
     }
     panels = r._dispatch(event)
-    assert len(panels) == 1
-    body = str(panels[0].renderable)
+    # 去框后 [label_text, Padding(body)] 两项
+    assert len(panels) == 2
+    body = _render_to_str(panels)
     # 前 15 行出现
     assert "line 0" in body
     assert "line 14" in body
@@ -868,7 +885,7 @@ def test_tool_result_short_content_not_truncated() -> None:
         "data": {"output": ToolMessage(content=short_content, tool_call_id="tc1")},
     }
     panels = r._dispatch(event)
-    body = str(panels[0].renderable)
+    body = _render_to_str(panels)
     assert "line 1" in body
     assert "line 3" in body
     assert "省略" not in body
@@ -885,7 +902,7 @@ def test_tool_result_not_truncated_in_debug() -> None:
         "data": {"output": ToolMessage(content=long_content, tool_call_id="tc1")},
     }
     panels = r._dispatch(event)
-    body = str(panels[0].renderable)
+    body = _render_to_str(panels)
     assert "line 39" in body
     assert "省略" not in body
 
@@ -901,7 +918,7 @@ def test_task_write_tool_result_not_truncated() -> None:
         "data": {"output": ToolMessage(content=long_content, tool_call_id="tc1", name="task_write")},
     }
     panels = r._dispatch(event)
-    body = str(panels[0].renderable)
+    body = _render_to_str(panels)
     assert "task 39" in body
     assert "省略" not in body
 

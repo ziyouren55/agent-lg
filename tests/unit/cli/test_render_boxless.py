@@ -1,7 +1,7 @@
 from rich.console import Console
 from rich.text import Text
 from agent_lg.cli.render import _labeled_block, PanelRenderer
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 
 
 def _render_to_str(renderables) -> str:
@@ -71,3 +71,23 @@ def test_render_ai_thinking_expanded_no_box():
     txt = _render_to_str(r._render_ai(msg))
     assert "╭" not in txt and "│" not in txt
     assert "thinking" in txt
+
+
+def test_render_tool_result_no_box():
+    r = _renderer()
+    r.step = 4
+    txt = _render_to_str(r._render_tool(ToolMessage(content="结果内容", tool_call_id="t")))
+    assert "╭" not in txt and "│" not in txt
+    assert "step 4 · tool_result" in txt
+    assert "结果内容" in txt
+
+
+def test_render_tool_task_write_no_box():
+    r = _renderer()
+    r.step = 5
+    txt = _render_to_str(
+        r._render_tool(ToolMessage(content="[ ] 任务A", tool_call_id="t"), tool_name="task_write")
+    )
+    assert "╭" not in txt and "│" not in txt
+    assert "📋 任务清单" in txt
+    assert "任务A" in txt
