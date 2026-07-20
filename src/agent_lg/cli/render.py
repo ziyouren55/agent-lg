@@ -267,6 +267,11 @@ class PanelRenderer:
         self._cancel_event = cancel_event
         # 本轮持有的 task_write Live 句柄；finalize 后清成 None
         self._task_live: Live | None = None
+        # answer 流式 Live：本轮正文逐 token 累加,end 落定后换 Markdown
+        self._answer_live: Live | None = None
+        self._answer_buf: str = ""
+        self._saw_answer_delta: bool = False
+        self._answer_step: int = 0
 
     async def render(self, events: AsyncIterator[dict]) -> None:
         try:
@@ -304,6 +309,14 @@ class PanelRenderer:
                 except Exception:
                     pass
                 self._task_live = None
+            if self._answer_live is not None:
+                try:
+                    self._answer_live.stop()
+                except Exception:
+                    pass
+                self._answer_live = None
+                self._answer_buf = ""
+                self._saw_answer_delta = False
             raise
 
     async def finalize(self) -> None:
@@ -311,11 +324,22 @@ class PanelRenderer:
         if self._task_live is not None:
             self._task_live.stop()
             self._task_live = None
+        if self._answer_live is not None:
+            self._answer_live.stop()
+            self._answer_live = None
+            self._answer_buf = ""
+            self._saw_answer_delta = False
         self.console.print(_SEPARATOR, style="dim")
 
     def _emit(self, event: dict, renderable: ConsoleRenderable) -> None:
         """task_write panel → Live update / start；其他 → console.print。"""
         if self._is_task_write_panel(event, renderable):
+            # 互斥：起 task_write Live 前先 stop answer Live（若活）
+            if self._answer_live is not None:
+                self._answer_live.stop()
+                self._answer_live = None
+                self._answer_buf = ""
+                self._saw_answer_delta = False
             if self._task_live is None:
                 self._task_live = Live(
                     renderable,
@@ -328,6 +352,58 @@ class PanelRenderer:
                 self._task_live.update(renderable, refresh=True)
             return
         self.console.print(renderable)
+
+    def _ensure_no_other_live(self) -> None:
+        """同一时刻至多一个 Live：start answer Live 前先 stop task_write Live。"""
+        if self._task_live is not None:
+            self._task_live.stop()
+            self._task_live = None
+
+    def _finalize_answer_stream(self, full_text: str) -> None:
+        """answer 流落定：stop Live,清状态,console 打 Markdown 高亮最终版。
+
+        full_text 为空（end content 形状与 stream 不一致）时，不擦除流式正文、
+        不打空 Markdown —— 用流式 buf 兜底，避免答案视觉消失。
+        """
+        if self._answer_live is not None:
+            if full_text:
+                # 有落定文本才擦旧帧（下方 Markdown 重打）；否则保留流式帧不擦
+                self._answer_live.update(Text(""), refresh=False)
+            self._answer_live.stop()
+            self._answer_live = None
+        self._answer_buf = ""
+        self._saw_answer_delta = False
+        if not full_text:
+            # 流式正文已在屏上（Live 未擦），不再重复 print，避免 double
+            return
+        for renderable in _labeled_block(
+            f"step {self._answer_step} · answer", Markdown(full_text),
+        ):
+            self.console.print(renderable)
+
+    def _feed_answer_delta(self, text: str) -> None:
+        """正文 token 到达：首块起 answer Live,每块累加并刷新。纯 Text,不 Markdown。"""
+        if not self._answer_buf:
+            # 首块：step 归属本条 answer,+1 一次；end 时不再 +1
+            self.step += 1
+            self._answer_step = self.step
+            self._ensure_no_other_live()
+        self._saw_answer_delta = True
+        self._answer_buf += text
+        renderable = Group(*_labeled_block(
+            f"step {self._answer_step} · answer", Text(self._answer_buf),
+        ))
+        if self._answer_live is None:
+            self._answer_live = Live(
+                renderable,
+                console=self.console,
+                transient=False,
+                auto_refresh=False,
+                vertical_overflow="visible",
+            )
+            self._answer_live.start()
+        else:
+            self._answer_live.update(renderable, refresh=True)
 
     @staticmethod
     def _is_task_write_panel(event: dict, renderable: ConsoleRenderable) -> bool:
@@ -363,9 +439,25 @@ class PanelRenderer:
             return [prefix, *sub_renderables]
 
         kind = event.get("event")
+        if kind == "on_chat_model_stream":
+            chunk = event.get("data", {}).get("chunk")
+            text = _extract_text(getattr(chunk, "content", "")) if chunk is not None else ""
+            if text:
+                self._feed_answer_delta(text)
+            return []
         if kind == "on_chat_model_end":
+            output = event["data"]["output"]
+            if self._saw_answer_delta:
+                # 流式前言落定换 Markdown（step 不再 +1，首块已加）
+                self._finalize_answer_stream(_extract_text(getattr(output, "content", "")))
+                # 同条消息可能同时带 tool_call（Anthropic 前言+工具）：前言已渲染，
+                # tool_call 行仍需补渲染，否则 tool_result 凭空出现。
+                tool_lines = self._render_tool_call_lines(output)
+                for r in tool_lines:
+                    self.console.print(r)
+                return []
             self.step += 1
-            return self._render_ai(event["data"]["output"])
+            return self._render_ai(output)
         if kind == "on_tool_end":
             output = event["data"]["output"]
             # wrap_tools 套出来的工具有嵌套 BaseTool 调用：外层 wrapper 的
@@ -634,6 +726,23 @@ class PanelRenderer:
         body = "\n".join(body_lines)
         return _labeled_block(f"step {self.step} · reflection", body, label_style="dim")
 
+    def _render_tool_call_lines(self, msg: AIMessage) -> list[ConsoleRenderable]:
+        """tool_call 单行列表：每条 tool_call 产出一行 ▸ 工具名 + 参数摘要。
+
+        对无 tool_calls 的消息返回 []（安全调用）。供 _render_ai 和
+        on_chat_model_end 流式分支共同复用（DRY）。
+        """
+        result: list[ConsoleRenderable] = []
+        for tc in getattr(msg, "tool_calls", []) or []:
+            name = tc.get("name", "?")
+            summary = _format_tool_call_summary(name, tc.get("args", {}))
+            safe_name = markup_escape(name)
+            safe_summary = markup_escape(summary)
+            result.append(Text.from_markup(
+                f"[dim]step {self.step} ·[/dim] [blue]▸ {safe_name}[/blue]  {safe_summary}"
+            ))
+        return result
+
     def _render_ai(self, msg: AIMessage) -> list[ConsoleRenderable]:
         panels: list[ConsoleRenderable] = []
         text_content = _extract_text(msg.content)
@@ -652,15 +761,7 @@ class PanelRenderer:
                     f"[dim]💭 思考 ({n_chars} 字)[/dim]"
                 ))
         if has_tool_calls:
-            for tc in msg.tool_calls:
-                name = tc.get("name", "?")
-                summary = _format_tool_call_summary(name, tc.get("args", {}))
-                # tool_call 单行：dim step 前缀 + 蓝色 ▸ 工具名 + 摘要
-                safe_name = markup_escape(name)
-                safe_summary = markup_escape(summary)
-                panels.append(Text.from_markup(
-                    f"[dim]step {self.step} ·[/dim] [blue]▸ {safe_name}[/blue]  {safe_summary}"
-                ))
+            panels.extend(self._render_tool_call_lines(msg))
         elif has_content:
             # answer 去框：标签 + 缩进 Markdown 正文
             panels.extend(_labeled_block(
