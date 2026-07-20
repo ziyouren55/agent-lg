@@ -109,3 +109,41 @@ describe('send with attachments', () => {
     expect(streamChatMock).not.toHaveBeenCalled()
   })
 })
+
+describe('permission approval', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  it('applyFrame(permission_asked) inserts a permission card on the assistant message', () => {
+    const store = useChatStore()
+    store.applyFrame({ type: 'answer_delta', session_id: 's', seq: 0, text: 'working' } as any)
+    store.applyFrame({
+      type: 'permission_asked', session_id: 's', seq: 1,
+      request_id: 'r1', tool_name: 'run_shell', args_summary: 'rm -rf x',
+      reason: '敏感命令', options: ['once', 'session', 'deny'],
+    } as any)
+    const last = store.messages[store.messages.length - 1]
+    expect(last.permissions?.length).toBe(1)
+    expect(last.permissions![0].request_id).toBe('r1')
+    expect(last.permissions![0].tool_name).toBe('run_shell')
+  })
+
+  it('resolvePermission POSTs to /api/permission/{id} and marks card resolved', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ resolved: 'r1' }) }))
+    vi.stubGlobal('fetch', fetchMock)
+    const store = useChatStore()
+    store.applyFrame({ type: 'answer_delta', session_id: 's', seq: 0, text: 'w' } as any)
+    store.applyFrame({
+      type: 'permission_asked', session_id: 's', seq: 1,
+      request_id: 'r1', tool_name: 'run_shell', args_summary: 'x',
+      reason: 'r', options: ['once', 'session', 'deny'],
+    } as any)
+    await store.resolvePermission('r1', 'allow', 'once')
+    expect(fetchMock).toHaveBeenCalledWith('/api/permission/r1', expect.objectContaining({
+      method: 'POST',
+    }))
+    const card = store.messages[store.messages.length - 1].permissions![0]
+    expect(card.resolved).toBe('allow')
+  })
+})

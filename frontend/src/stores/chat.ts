@@ -23,6 +23,16 @@ export interface SubagentStep {
   tool_name: string | null
 }
 
+export interface PermissionCard {
+  request_id: string
+  tool_name: string
+  args_summary: string
+  reason: string
+  options: string[]
+  /** 裁决后填,用于禁用按钮 + 显示结果 */
+  resolved?: 'allow' | 'deny'
+}
+
 export interface Message {
   id: string
   role: 'user' | 'assistant' | 'tool'
@@ -34,6 +44,8 @@ export interface Message {
   _delta?: string
   // Tool call cards attached to this assistant message
   toolCalls?: ToolCallCard[]
+  // 审批卡(危险工具挂起等裁决)
+  permissions?: PermissionCard[]
 }
 
 export interface SessionMeta {
@@ -190,6 +202,29 @@ export const useChatStore = defineStore('chat', () => {
         void loadSessions()
         break
       }
+      case 'permission_asked': {
+        const card: PermissionCard = {
+          request_id: frame.request_id,
+          tool_name: frame.tool_name,
+          args_summary: frame.args_summary,
+          reason: frame.reason,
+          options: frame.options,
+        }
+        const last = messages.value[messages.value.length - 1]
+        if (last && last.role === 'assistant') {
+          if (!last.permissions) last.permissions = []
+          last.permissions.push(card)
+        } else {
+          messages.value.push({
+            id: `asst-${frame.seq}`,
+            role: 'assistant',
+            markdown: '',
+            toolCalls: [],
+            permissions: [card],
+          })
+        }
+        break
+      }
       case 'error': {
         messages.value.push({
           id: `error-${frame.seq}`,
@@ -239,6 +274,30 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  async function resolvePermission(
+    requestId: string,
+    decision: 'allow' | 'deny',
+    scope: 'once' | 'session',
+  ): Promise<void> {
+    const resp = await fetch(`/api/permission/${requestId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision, scope }),
+    })
+    // 无论后端 200/404,都标记本地卡已裁决(404=future 已没了,UI 同样收尾)
+    for (const msg of messages.value) {
+      const card = msg.permissions?.find((c) => c.request_id === requestId)
+      if (card) {
+        card.resolved = decision
+        break
+      }
+    }
+    if (!resp.ok) {
+      // 404 等:future 已失效(超时/进程重启),卡已标 resolved,不额外报错
+      return
+    }
+  }
+
   function clearSession(): void {
     currentSessionId.value = null
     messages.value = []
@@ -252,6 +311,7 @@ export const useChatStore = defineStore('chat', () => {
     loadSessions,
     loadSession,
     send,
+    resolvePermission,
     clearSession,
     applyFrame,
     findSubagentCard,

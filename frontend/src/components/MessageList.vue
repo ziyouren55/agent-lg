@@ -25,6 +25,19 @@
           :steps="card.steps"
         />
 
+        <!-- Permission approval cards (inline) -->
+        <PermissionCard
+          v-for="card in (msg.permissions ?? [])"
+          :key="card.request_id"
+          :request_id="card.request_id"
+          :tool_name="card.tool_name"
+          :args_summary="card.args_summary"
+          :reason="card.reason"
+          :options="card.options"
+          :resolved="card.resolved"
+          @resolve="(d, s) => store.resolvePermission(card.request_id, d, s)"
+        />
+
         <!-- Markdown answer (may be empty string for pure tool-call messages) -->
         <div
           v-if="msg.markdown"
@@ -41,6 +54,7 @@ import { ref, watch, nextTick } from 'vue'
 import MarkdownIt from 'markdown-it'
 import { useChatStore } from '../stores/chat'
 import ToolCallCard from './ToolCallCard.vue'
+import PermissionCard from './PermissionCard.vue'
 
 const store = useChatStore()
 const listEl = ref<HTMLElement | null>(null)
