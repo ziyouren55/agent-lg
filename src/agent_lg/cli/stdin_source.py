@@ -28,6 +28,7 @@ import types
 from collections.abc import Callable
 
 from prompt_toolkit import PromptSession
+from prompt_toolkit.completion import Completer, ThreadedCompleter
 from prompt_toolkit.key_binding import KeyBindings
 
 
@@ -42,6 +43,7 @@ class StdinInputSource:
         loop: asyncio.AbstractEventLoop,
         *,
         bottom_toolbar: Callable[[], object] | None = None,
+        completer: Completer | None = None,
     ) -> None:
         # bottom_toolbar 是 prompt_toolkit 的同步 callable, 每次 redraw 调一次,
         # 返回 str / FormattedText / list[(style, text)]; None 时 pt 不渲染底栏.
@@ -77,6 +79,8 @@ class StdinInputSource:
         self._session: PromptSession[str] = PromptSession(
             bottom_toolbar=bottom_toolbar,
             key_bindings=kb,
+            completer=ThreadedCompleter(completer) if completer is not None else None,
+            complete_while_typing=completer is not None,
         )
         self._reinstall, self._cleanup = _install_sigint_guard(
             loop=loop,

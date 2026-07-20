@@ -97,3 +97,30 @@ def test_slash_only_lists_all_commands(tmp_path):
     assert "help" in texts
     assert "context" in texts
     assert len(texts) > 1  # 不只一个命令
+
+
+# ---------------------------------------------------------------------------
+# Task 9: StdinInputSource 接 completer
+# ---------------------------------------------------------------------------
+import asyncio
+from prompt_toolkit.completion import ThreadedCompleter
+from agent_lg.cli.stdin_source import StdinInputSource
+
+
+def test_stdin_source_wires_completer(tmp_path):
+    loop = asyncio.new_event_loop()
+    try:
+        src = StdinInputSource(loop, completer=ReplCompleter(tmp_path))
+        # PromptSession 拿到 completer,且被 ThreadedCompleter 包裹(不阻塞输入)
+        assert isinstance(src._session.completer, ThreadedCompleter)
+    finally:
+        loop.close()
+
+
+def test_stdin_source_no_completer_default(tmp_path):
+    loop = asyncio.new_event_loop()
+    try:
+        src = StdinInputSource(loop)
+        assert src._session.completer is None
+    finally:
+        loop.close()
