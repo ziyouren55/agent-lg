@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -35,6 +36,11 @@ class ChatRequest(BaseModel):
     session_id: str | None = None
     text: str
     attachments: list[AttachmentRef] | None = None
+
+
+class PermissionReply(BaseModel):
+    decision: Literal["allow", "deny"]
+    scope: Literal["once", "session"] = "once"
 
 
 @router.post("/chat/stream")
@@ -70,9 +76,15 @@ async def chat_stream(
             async for frame in channel.subscribe():
                 yield f"data: {frame.model_dump_json()}\n\n"
         finally:
-            # 断连（客户端关页）→ cancel token（连接驱动，spec Q5）
+            # 断连（客户端关页）→ 双管取消：
+            # 1. token.cancel()：协作式信号，覆盖非挂起轮询路径。
+            # 2. producer.cancel()：Task-level cancel，击穿 gate 里 `await fut` 的裸 await
+            #    （token 是协作式 Event，对裸 await 无效；只有 Task.cancel 能在 await 边界注入
+            #    CancelledError，参见 tests/integration/tools/test_wrap_permission.py::
+            #    test_cancel_during_approval_clears_pending）。
             if not producer.done():
                 token.cancel()
+                producer.cancel()
             web_state.channels.pop(session_id, None)
 
     return StreamingResponse(_sse(), media_type="text/event-stream")
@@ -128,3 +140,27 @@ async def session_detail(
         "session_id": thread_id,
         "frames": [f.model_dump() for f in frames],
     }
+
+
+@router.post("/permission/{request_id}")
+async def resolve_permission(
+    request_id: str,
+    reply: PermissionReply,
+    web_state: WebState = Depends(get_web_state),  # noqa: ARG001  # 保持依赖签名一致
+) -> dict[str, str]:
+    """回填一次挂起的审批裁决。未知/已完成 request_id → 404。
+
+    裸 request_id 定位(本地单用户非多租户);get_pending().resolve 已有
+    future.done() 幂等守卫,竞速/重复提交安全。
+    """
+    from agent_lg.permissions.models import ApprovalReply
+    from agent_lg.permissions.pending import get_pending
+
+    ok = get_pending().resolve(
+        request_id, ApprovalReply(decision=reply.decision, scope=reply.scope)
+    )
+    if not ok:
+        raise HTTPException(
+            status_code=404, detail=f"no pending approval {request_id}"
+        )
+    return {"resolved": request_id}

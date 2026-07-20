@@ -14,6 +14,9 @@ import logging
 from uuid import uuid4
 
 from agent_lg.archive.sanitize import sanitize_transcript
+from agent_lg.permissions.context import set_permission_context
+from agent_lg.permissions.pending import get_pending
+from agent_lg.permissions.rules import Ruleset
 from agent_lg.runtime.cancellation import CancellationToken
 from agent_lg.runtime.turn import run_turn
 from agent_lg.transcript.parts import Part
@@ -35,6 +38,9 @@ async def drive_turn(
 ) -> None:
     """跑一 turn，翻译事件推 channel。结束 publish done + close。"""
     channel = web_state.channels[session_id]
+    ruleset = web_state.rulesets.setdefault(session_id, Ruleset())
+    set_permission_context(interactive=True, ruleset=ruleset)
+    asked_ids: set[str] = set()
     translator = SseTranslator(session_id=session_id)
     seq_holder = {"seq": 0}  # driver 补发 done/error 时接续 seq
     try:
@@ -62,6 +68,13 @@ async def drive_turn(
             attachments=attachments,
             session_store=web_state.session_store,
         ):
+            if (
+                ev.get("event") == "on_custom_event"
+                and ev.get("name") == "permission_asked"
+            ):
+                _rid = (ev.get("data") or {}).get("request_id")
+                if _rid:
+                    asked_ids.add(_rid)
             for frame in translator.translate(ev):
                 seq_holder["seq"] = frame.seq + 1
                 await channel.publish(frame)
@@ -83,4 +96,7 @@ async def drive_turn(
             )
         )
     finally:
+        pend = get_pending()
+        for _rid in asked_ids:
+            pend.discard(_rid)  # 幂等;已 resolve 的无副作用,防 future 引用泄漏
         await channel.close()

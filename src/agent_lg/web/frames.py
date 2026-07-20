@@ -100,6 +100,21 @@ class CancelledFrame(_FrameBase):
     reason: str
 
 
+class PermissionAskedFrame(_FrameBase):
+    """危险工具挂起等审批(内核 permission_asked custom event 的帧形态)。
+
+    request_id 全局唯一(gate 用 uuid4().hex[:8]);前端裁决走
+    POST /api/permission/{request_id} 回填。options 是允许的裁决集。
+    """
+
+    type: Literal["permission_asked"] = "permission_asked"
+    request_id: str
+    tool_name: str
+    args_summary: str
+    reason: str
+    options: list[str]
+
+
 class DoneFrame(_FrameBase):
     type: Literal["done"] = "done"
 
@@ -123,6 +138,7 @@ Frame = Annotated[
         ExtensionGrantedFrame,
         RecursionLimitFrame,
         CancelledFrame,
+        PermissionAskedFrame,
         DoneFrame,
         ErrorFrame,
         UserFrame,

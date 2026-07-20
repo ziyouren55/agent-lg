@@ -20,6 +20,7 @@ from agent_lg.web.frames import (
     CompactFrame,
     ExtensionGrantedFrame,
     Frame,
+    PermissionAskedFrame,
     RecursionLimitFrame,
     SubagentFrame,
     ThinkingFrame,
@@ -142,6 +143,16 @@ class SseTranslator:
                 tokens_after=int(latest.get("tokens_after", 0)),
                 noop=bool(latest.get("noop", False)),
                 breaker_tripped=bool(latest.get("breaker_tripped", False)),
+            )]
+        if kind == "on_custom_event" and event.get("name") == "permission_asked":
+            data = event.get("data", {}) or {}
+            return [self._next(
+                PermissionAskedFrame,
+                request_id=str(data.get("request_id", "")),
+                tool_name=str(data.get("tool_name", "")),
+                args_summary=str(data.get("args_summary", "")),
+                reason=str(data.get("reason", "")),
+                options=list(data.get("options", []) or []),
             )]
         if kind == "on_custom_event" and event.get("name") == "subagent_event":
             return self._render_subagent(event)

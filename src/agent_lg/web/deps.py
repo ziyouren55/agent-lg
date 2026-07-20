@@ -10,6 +10,7 @@ from langgraph.graph.state import CompiledStateGraph
 from agent_lg.archive.store import SessionStore
 from agent_lg.config.settings import Settings
 from agent_lg.media.blob import BlobStore
+from agent_lg.permissions.rules import Ruleset
 from agent_lg.web.channel import EventChannel
 
 
@@ -23,6 +24,7 @@ class WebState:
     settings: Settings
     channels: dict[str, EventChannel] = field(default_factory=dict)
     tool_names: list[str] = field(default_factory=list)  # 可观测/测试用；routes 不依赖
+    rulesets: dict[str, Ruleset] = field(default_factory=dict)
 
 
 def get_web_state(request: Request) -> WebState:
