@@ -1,3 +1,5 @@
+import asyncio
+
 from rich.console import Console
 from rich.text import Text
 from agent_lg.cli.render import _labeled_block, PanelRenderer
@@ -184,3 +186,31 @@ def test_no_panel_symbol_in_render_module():
     import agent_lg.cli.render as rmod
     src = __import__("pathlib").Path(rmod.__file__).read_text(encoding="utf-8")
     assert "Panel(" not in src, "去框后不应再有 Panel( 调用"
+
+
+# ── Task 5: Live/finalize/step 保留回归测试 ────────────────────────────────────
+
+
+def test_task_write_still_recognized_for_live():
+    """去框后 task_write 事件仍被 _is_task_write_panel 识别(Live 复用不破)"""
+    r = _renderer()
+    event = {"event": "on_tool_end", "name": "task_write"}
+    renderable = r._render_tool(ToolMessage(content="x", tool_call_id="t"), "task_write")[0]
+    assert r._is_task_write_panel(event, renderable) is True
+
+
+def test_step_counter_advances_on_ai_end():
+    """step 计数器在 AI 消息后仍自增"""
+    r = _renderer()
+    assert r.step == 0
+    r._dispatch({"event": "on_chat_model_end", "data": {"output": AIMessage(content="hi")}})
+    assert r.step == 1
+
+
+def test_finalize_prints_separator():
+    """finalize 仍打印分隔线"""
+    console = Console(width=80, no_color=True)
+    r = PanelRenderer(console, debug=False)
+    with console.capture() as cap:
+        asyncio.run(r.finalize())
+    assert "─" in cap.get()  # _SEPARATOR 仍打印
