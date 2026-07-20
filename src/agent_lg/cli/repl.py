@@ -29,7 +29,6 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from rich.console import Console
-from rich.panel import Panel
 
 from agent_lg.cli.completion import ReplCompleter
 from agent_lg.cli.context_status import ContextStatus, format_toolbar
@@ -362,13 +361,15 @@ class Repl:
             try:
                 prompt, attachments = parse_attachments(prompt, blob_store)
             except MediaError as exc:
-                self.console.print(Panel(
-                    f"{type(exc).__name__}: {exc}",
-                    title="附件错误",
-                    border_style="red",
-                ))
+                from agent_lg.cli.render import render_error
+                for r in render_error("附件错误", f"{type(exc).__name__}: {exc}"):
+                    self.console.print(r)
                 await self.renderer.finalize()
                 return
+        # 回显用户消息（整行底色，翻历史时快速定位）。放在附件解析后：
+        # 显示的是实际发给 agent 的纯文本 + 附件数提示。
+        from agent_lg.cli.render import render_error, render_user_message
+        self.console.print(render_user_message(prompt, len(attachments)))
         try:
             # B6: 若有 memory_components，更新 remember 工具的 thread_id holder，
             # 然后走 run_turn_with_memory（含 recall prefetch + post-turn extraction）。
@@ -401,17 +402,11 @@ class Repl:
                 )
             await self.renderer.render(turn_gen)
         except AgentError as exc:
-            self.console.print(Panel(
-                f"{type(exc).__name__}: {exc}",
-                title="错误",
-                border_style="red",
-            ))
+            for r in render_error("错误", f"{type(exc).__name__}: {exc}"):
+                self.console.print(r)
         except Exception as exc:
-            self.console.print(Panel(
-                f"{type(exc).__name__}: {exc}",
-                title="意外错误",
-                border_style="red",
-            ))
+            for r in render_error("意外错误", f"{type(exc).__name__}: {exc}"):
+                self.console.print(r)
         finally:
             # 无论 render 正常返回 / 抛 AgentError / 抛其他异常 / 被
             # CancelledError 击穿，都要让 renderer 跑视觉收尾（折叠

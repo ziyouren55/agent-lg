@@ -50,13 +50,16 @@ class TestEnsureProtocolLegalUserTerminal:
         assert len(msgs) == 2
 
     def test_appends_when_ends_with_system(self) -> None:
+        # SystemMessage 先被 normalize 成 HumanMessage（末尾→合法），
+        # _ensure_user_terminal 不再追加占位 → 总共 2 条（非 3 条）。
         msgs: list[BaseMessage] = [
             HumanMessage(content="q"),
             SystemMessage(content="reflection hint"),
         ]
         out = ensure_protocol_legal(msgs)
         assert isinstance(out[-1], HumanMessage)
-        assert len(out) == 3
+        # 归一后末尾已是 HumanMessage → 无追加 → 2 条
+        assert len(out) == 2
 
     def test_passes_through_empty(self) -> None:
         out = ensure_protocol_legal([])
@@ -161,6 +164,69 @@ class TestEnsureProtocolLegalRepair:
         assert out[2].tool_calls[0]["id"] == "y"
         assert isinstance(out[3], ToolMessage)
         assert out[3].tool_call_id == "y"
+
+
+# ---- normalize_system_to_human 子逻辑（4 个 case） ----
+# SystemMessage 归一到 HumanMessage（中间 system 不被 Anthropic 允许）。
+
+
+class TestNormalizeSystemToHuman:
+    def test_mid_system_becomes_human_content_preserved(self) -> None:
+        """中间 SystemMessage 被转成 HumanMessage，content 原样保留。"""
+        msgs: list[BaseMessage] = [
+            HumanMessage(content="q"),
+            AIMessage(content="a"),
+            SystemMessage(content="摘要背景"),
+            HumanMessage(content="继续"),
+        ]
+        out = ensure_protocol_legal(msgs)
+        # 无任何 SystemMessage
+        assert not any(isinstance(m, SystemMessage) for m in out)
+        # 原来那条转成了 HumanMessage，content 相同
+        converted = out[2]
+        assert isinstance(converted, HumanMessage)
+        assert converted.content == "摘要背景"
+        # 总长不变（没有追加）
+        assert len(out) == 4
+
+    def test_terminal_system_becomes_human_no_extra_append(self) -> None:
+        """末尾 SystemMessage 转成 HumanMessage 后，_ensure_user_terminal 不再追加。"""
+        msgs: list[BaseMessage] = [
+            HumanMessage(content="q"),
+            SystemMessage(content="reflection hint"),
+        ]
+        out = ensure_protocol_legal(msgs)
+        # 转后末尾是 HumanMessage，user_terminal 不追加→总共 2 条
+        assert len(out) == 2
+        assert isinstance(out[-1], HumanMessage)
+        assert out[-1].content == "reflection hint"
+
+    def test_idempotent_no_system(self) -> None:
+        """无 SystemMessage 的合法输入原样返回（is 同一对象）。"""
+        msgs: list[BaseMessage] = [
+            HumanMessage(content="q"),
+            AIMessage(content="a"),
+            HumanMessage(content="q2"),
+        ]
+        out = ensure_protocol_legal(msgs)
+        assert out is msgs
+
+    def test_multiple_system_messages_all_converted(self) -> None:
+        """多条 SystemMessage 全部转为 HumanMessage。"""
+        msgs: list[BaseMessage] = [
+            HumanMessage(content="q"),
+            SystemMessage(content="sys1"),
+            AIMessage(content="a"),
+            SystemMessage(content="sys2"),
+            HumanMessage(content="q2"),
+        ]
+        out = ensure_protocol_legal(msgs)
+        assert not any(isinstance(m, SystemMessage) for m in out)
+        assert len(out) == 5
+        assert isinstance(out[1], HumanMessage)
+        assert out[1].content == "sys1"
+        assert isinstance(out[3], HumanMessage)
+        assert out[3].content == "sys2"
 
 
 def test_ensure_protocol_legal_does_not_mutate_input() -> None:

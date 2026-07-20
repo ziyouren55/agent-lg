@@ -75,6 +75,40 @@ def _labeled_block(
     return [head, Padding(body, (0, 0, 0, indent))]
 
 
+# 用户消息回显整行底色（翻历史时快速定位自己发的消息）。
+# 深灰底色块撑满整行，与 agent 输出（无底色）视觉区分。web 前端可复用此语义。
+_USER_MSG_STYLE = "bold on grey23"
+
+
+def render_user_message(text: str, n_attachments: int = 0) -> "ConsoleRenderable":
+    """把用户输入渲成整行底色色块（`你 › <内容>`），供 REPL 回显。
+
+    text: parse_attachments 后剥掉附件 token 的纯文本。
+    n_attachments: 附件数量，>0 时在行尾加提示。
+
+    返回 Padding 包裹的 Text：Padding 的 style 会把底色撑满到整行宽度
+    （右侧补足空格底色），而裸 Text 的背景只覆盖到文字末尾。
+    """
+    line = f"你 › {text}"
+    if n_attachments > 0:
+        line += f"  [+{n_attachments} 附件]"
+    body = Text(line)
+    # 左右各留 1 空格内边距；style 施加在 Padding 上 → 背景撑满整行。
+    return Padding(body, (0, 1), style=_USER_MSG_STYLE)
+
+
+def render_error(title: str, message: str) -> list["ConsoleRenderable"]:
+    """错误提示去框呈现（红色标签 + 缩进内容），替代原 red Panel。
+
+    供 REPL 的附件错误 / AgentError / 意外错误回显复用。与 render.py 其余
+    去框呈现一致——无框线，resize 免疫。
+    """
+    return _labeled_block(title, message, label_style="bold red")
+
+
+
+
+
 def _render_read_file(args: dict) -> str:
     """read_file 工具调用单行摘要：仅显示 path。"""
     return str(args.get("path", "?"))
