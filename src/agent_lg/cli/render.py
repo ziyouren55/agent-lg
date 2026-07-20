@@ -97,6 +97,16 @@ def render_user_message(text: str, n_attachments: int = 0) -> "ConsoleRenderable
     return Padding(body, (0, 1), style=_USER_MSG_STYLE)
 
 
+def render_error(title: str, message: str) -> list["ConsoleRenderable"]:
+    """错误提示去框呈现（红色标签 + 缩进内容），替代原 red Panel。
+
+    供 REPL 的附件错误 / AgentError / 意外错误回显复用。与 render.py 其余
+    去框呈现一致——无框线，resize 免疫。
+    """
+    return _labeled_block(title, message, label_style="bold red")
+
+
+
 
 
 def _render_read_file(args: dict) -> str:

@@ -2,7 +2,7 @@
 
 from rich.console import Console
 
-from agent_lg.cli.render import render_user_message
+from agent_lg.cli.render import render_error, render_user_message
 
 
 def _render(renderable, width: int = 40) -> str:
@@ -45,4 +45,16 @@ def test_user_message_background_fills_line_width():
     import re
     visible = re.sub(r"\x1b\[[0-9;]*m", "", out).rstrip("\n")
     assert len(visible) >= 25, f"底色行未撑满,实际可见长度={len(visible)}: {visible!r}"
+
+
+def test_render_error_no_box_chars():
+    # 错误提示去框：无框字符,含 title + message。
+    console = Console(width=60, no_color=True)
+    with console.capture() as cap:
+        for r in render_error("附件错误", "MediaError: 文件过大"):
+            console.print(r)
+    out = cap.get()
+    assert "╭" not in out and "│" not in out and "╰" not in out
+    assert "附件错误" in out
+    assert "MediaError: 文件过大" in out
 
