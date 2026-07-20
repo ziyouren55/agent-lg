@@ -146,4 +146,36 @@ describe('permission approval', () => {
     const card = store.messages[store.messages.length - 1].permissions![0]
     expect(card.resolved).toBe('allow')
   })
+
+  it('resolvePermission 404 → marks card resolved (future expired)', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: false, status: 404, statusText: 'Not Found' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const store = useChatStore()
+    store.applyFrame({ type: 'answer_delta', session_id: 's', seq: 0, text: 'w' } as any)
+    store.applyFrame({
+      type: 'permission_asked', session_id: 's', seq: 1,
+      request_id: 'r2', tool_name: 'run_shell', args_summary: 'y',
+      reason: 'r', options: ['once', 'session', 'deny'],
+    } as any)
+    await store.resolvePermission('r2', 'deny', 'once')
+    const card = store.messages[store.messages.length - 1].permissions![0]
+    // 404 = future 已失效，UI 仍标 resolved 收尾
+    expect(card.resolved).toBe('deny')
+  })
+
+  it('resolvePermission 5xx → card NOT marked resolved (keep for retry)', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: false, status: 500, statusText: 'Internal Server Error' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const store = useChatStore()
+    store.applyFrame({ type: 'answer_delta', session_id: 's', seq: 0, text: 'w' } as any)
+    store.applyFrame({
+      type: 'permission_asked', session_id: 's', seq: 1,
+      request_id: 'r3', tool_name: 'run_shell', args_summary: 'z',
+      reason: 'r', options: ['once', 'session', 'deny'],
+    } as any)
+    await store.resolvePermission('r3', 'allow', 'once')
+    const card = store.messages[store.messages.length - 1].permissions![0]
+    // 5xx = 裁决提交失败，卡片保持未裁决状态，供用户重试
+    expect(card.resolved).toBeUndefined()
+  })
 })

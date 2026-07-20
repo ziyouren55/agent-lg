@@ -284,17 +284,29 @@ export const useChatStore = defineStore('chat', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ decision, scope }),
     })
-    // 无论后端 200/404,都标记本地卡已裁决(404=future 已没了,UI 同样收尾)
+    if (!resp.ok) {
+      if (resp.status === 404) {
+        // 404：future 已失效（超时/进程重启），裁决已无意义，标 resolved 收尾
+        for (const msg of messages.value) {
+          const card = msg.permissions?.find((c) => c.request_id === requestId)
+          if (card) {
+            card.resolved = decision
+            break
+          }
+        }
+      } else {
+        // 5xx 或其他服务端错误：裁决提交失败，保留卡片可重试，不误标 resolved
+        console.warn(`[permission] resolvePermission failed: ${resp.status} ${resp.statusText}`)
+      }
+      return
+    }
+    // 2xx：裁决成功，标记本地卡已裁决
     for (const msg of messages.value) {
       const card = msg.permissions?.find((c) => c.request_id === requestId)
       if (card) {
         card.resolved = decision
         break
       }
-    }
-    if (!resp.ok) {
-      // 404 等:future 已失效(超时/进程重启),卡已标 resolved,不额外报错
-      return
     }
   }
 
