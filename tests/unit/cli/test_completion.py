@@ -77,3 +77,23 @@ def test_at_file_completion(tmp_path):
 def test_plain_text_no_completion(tmp_path):
     comp = ReplCompleter(tmp_path)
     assert _complete(comp, "普通一句话") == []
+
+
+def test_at_space_breaks_token(tmp_path):
+    """@ 后有空格则 token 中断，不产出候选。"""
+    (tmp_path / "test.png").write_bytes(b"x")
+    comp = ReplCompleter(tmp_path)
+    # @foo 后有空格，token 中断，不应补全
+    cs = _complete(comp, "@foo bar")
+    assert cs == []
+
+
+def test_slash_only_lists_all_commands(tmp_path):
+    """仅输入 / 时，空 prefix 列出全部命令候选。"""
+    comp = ReplCompleter(tmp_path)
+    cs = _complete(comp, "/")
+    texts = {c.text for c in cs}
+    # 应列出已知命令，如 help、context 等
+    assert "help" in texts
+    assert "context" in texts
+    assert len(texts) > 1  # 不只一个命令
