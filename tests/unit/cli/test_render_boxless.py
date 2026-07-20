@@ -214,3 +214,39 @@ def test_finalize_prints_separator():
     with console.capture() as cap:
         asyncio.run(r.finalize())
     assert "─" in cap.get()  # _SEPARATOR 仍打印
+
+
+# ── C1 回归护栏: task_write Live 路径标签不丢失 ───────────────────────────────
+
+
+def test_task_write_render_tool_returns_single_renderable():
+    """_render_tool task_write 分支必须返回单元素列表，否则两次 _emit 都走 Live，
+    第二次会把第一次的标签覆盖。修复前返回 2 个 renderable（列表长度 == 2）。"""
+    r = _renderer()
+    r.step = 5
+    result = r._render_tool(
+        ToolMessage(content="[ ] 任务A\n[ ] 任务B", tool_call_id="t"),
+        tool_name="task_write",
+    )
+    assert len(result) == 1, (
+        f"task_write 分支应返回单个复合 renderable，实际返回 {len(result)} 个。"
+        "多个 renderable 会导致 Live 路径把标签行覆盖。"
+    )
+
+
+def test_task_write_single_renderable_contains_label_and_body():
+    """task_write 的单个 renderable 渲染后必须同时含标签文本和 body 内容。
+    修复前：Live 第二次 update 只持 body（Padding），标签消失。"""
+    r = _renderer()
+    r.step = 5
+    result = r._render_tool(
+        ToolMessage(content="[ ] 任务A\n[ ] 任务B", tool_call_id="t"),
+        tool_name="task_write",
+    )
+    console = Console(width=80, no_color=True)
+    with console.capture() as cap:
+        console.print(result[0])
+    out = cap.get()
+    assert "📋 任务清单" in out, f"标签丢失，渲染输出：{out!r}"
+    assert "任务A" in out, f"body 内容丢失，渲染输出：{out!r}"
+    assert "任务B" in out, f"body 内容丢失，渲染输出：{out!r}"

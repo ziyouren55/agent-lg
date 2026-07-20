@@ -199,8 +199,8 @@ def test_task_write_tool_message_renders_with_cyan_panel() -> None:
         },
     }
     panels = r._dispatch(event)
-    # 去框后 [label_text, Padding(body)] 两项
-    assert len(panels) == 2
+    # 去框后 task_write 合成单 Group renderable（C1 修复：防 Live 双渲染丢标签）
+    assert len(panels) == 1
     txt = _render_to_str(panels)
     assert "╭" not in txt and "│" not in txt and "╰" not in txt
     assert "任务清单" in txt
@@ -242,8 +242,8 @@ def test_task_write_routes_via_top_level_event_name() -> None:
         },
     }
     panels = r._dispatch(event)
-    # 去框后 [label_text, Padding(body)] 两项
-    assert len(panels) == 2
+    # 去框后 task_write 合成单 Group renderable（C1 修复：防 Live 双渲染丢标签）
+    assert len(panels) == 1
     txt = _render_to_str(panels)
     assert "╭" not in txt and "│" not in txt and "╰" not in txt
     assert "任务清单" in txt
@@ -264,8 +264,8 @@ def test_task_write_routes_via_tool_message_name_fallback() -> None:
         },
     }
     panels = r._dispatch(event)
-    # 去框后 [label_text, Padding(body)] 两项
-    assert len(panels) == 2
+    # 去框后 task_write 合成单 Group renderable（C1 修复：防 Live 双渲染丢标签）
+    assert len(panels) == 1
     txt = _render_to_str(panels)
     assert "╭" not in txt and "│" not in txt and "╰" not in txt
     assert "任务清单" in txt

@@ -16,7 +16,7 @@ from typing import AsyncIterator, Callable, Protocol
 _logger = logging.getLogger(__name__)
 
 from langchain_core.messages import AIMessage, ToolMessage
-from rich.console import Console, ConsoleRenderable
+from rich.console import Console, ConsoleRenderable, Group
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.markup import escape as markup_escape
@@ -637,9 +637,8 @@ class PanelRenderer:
     def _render_tool(self, msg: ToolMessage, tool_name: str = "") -> list[ConsoleRenderable]:
         content = _extract_text(msg.content)
         if tool_name == _TASK_WRITE_TOOL_NAME:
-            return _labeled_block(
-                f"step {self.step} · 📋 任务清单", content,
-            )
+            parts = _labeled_block(f"step {self.step} · 📋 任务清单", content)
+            return [Group(*parts)]
         display = self._truncate_tool_content(content)
         return _labeled_block(
             f"step {self.step} · tool_result", display,
