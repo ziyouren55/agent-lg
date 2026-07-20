@@ -76,9 +76,15 @@ async def chat_stream(
             async for frame in channel.subscribe():
                 yield f"data: {frame.model_dump_json()}\n\n"
         finally:
-            # 断连（客户端关页）→ cancel token（连接驱动，spec Q5）
+            # 断连（客户端关页）→ 双管取消：
+            # 1. token.cancel()：协作式信号，覆盖非挂起轮询路径。
+            # 2. producer.cancel()：Task-level cancel，击穿 gate 里 `await fut` 的裸 await
+            #    （token 是协作式 Event，对裸 await 无效；只有 Task.cancel 能在 await 边界注入
+            #    CancelledError，参见 tests/integration/tools/test_wrap_permission.py::
+            #    test_cancel_during_approval_clears_pending）。
             if not producer.done():
                 token.cancel()
+                producer.cancel()
             web_state.channels.pop(session_id, None)
 
     return StreamingResponse(_sse(), media_type="text/event-stream")
