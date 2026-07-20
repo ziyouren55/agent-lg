@@ -360,16 +360,22 @@ class PanelRenderer:
             self._task_live = None
 
     def _finalize_answer_stream(self, full_text: str) -> None:
-        """answer 流落定：stop Live,清状态,console 打 Markdown 高亮最终版。"""
+        """answer 流落定：stop Live,清状态,console 打 Markdown 高亮最终版。
+
+        full_text 为空（end content 形状与 stream 不一致）时，不擦除流式正文、
+        不打空 Markdown —— 用流式 buf 兜底，避免答案视觉消失。
+        """
         if self._answer_live is not None:
-            # 先将 Live 渲染内容清空再 stop，防止 stop() 内部 refresh() 重绘
-            # 旧正文帧，导致 console.capture 里出现两次正文（一次来自 Live
-            # stop 的 final-refresh，一次来自下方 Markdown console.print）。
-            self._answer_live.update(Text(""), refresh=False)
+            if full_text:
+                # 有落定文本才擦旧帧（下方 Markdown 重打）；否则保留流式帧不擦
+                self._answer_live.update(Text(""), refresh=False)
             self._answer_live.stop()
             self._answer_live = None
         self._answer_buf = ""
         self._saw_answer_delta = False
+        if not full_text:
+            # 流式正文已在屏上（Live 未擦），不再重复 print，避免 double
+            return
         for renderable in _labeled_block(
             f"step {self._answer_step} · answer", Markdown(full_text),
         ):
@@ -440,13 +446,18 @@ class PanelRenderer:
                 self._feed_answer_delta(text)
             return []
         if kind == "on_chat_model_end":
+            output = event["data"]["output"]
             if self._saw_answer_delta:
-                # 本条 answer 已流式呈现：换 Markdown 落定,step 不再 +1（首块已加）
-                output = event["data"]["output"]
+                # 流式前言落定换 Markdown（step 不再 +1，首块已加）
                 self._finalize_answer_stream(_extract_text(getattr(output, "content", "")))
+                # 同条消息可能同时带 tool_call（Anthropic 前言+工具）：前言已渲染，
+                # tool_call 行仍需补渲染，否则 tool_result 凭空出现。
+                tool_lines = self._render_tool_call_lines(output)
+                for r in tool_lines:
+                    self.console.print(r)
                 return []
             self.step += 1
-            return self._render_ai(event["data"]["output"])
+            return self._render_ai(output)
         if kind == "on_tool_end":
             output = event["data"]["output"]
             # wrap_tools 套出来的工具有嵌套 BaseTool 调用：外层 wrapper 的
@@ -715,6 +726,23 @@ class PanelRenderer:
         body = "\n".join(body_lines)
         return _labeled_block(f"step {self.step} · reflection", body, label_style="dim")
 
+    def _render_tool_call_lines(self, msg: AIMessage) -> list[ConsoleRenderable]:
+        """tool_call 单行列表：每条 tool_call 产出一行 ▸ 工具名 + 参数摘要。
+
+        对无 tool_calls 的消息返回 []（安全调用）。供 _render_ai 和
+        on_chat_model_end 流式分支共同复用（DRY）。
+        """
+        result: list[ConsoleRenderable] = []
+        for tc in getattr(msg, "tool_calls", []) or []:
+            name = tc.get("name", "?")
+            summary = _format_tool_call_summary(name, tc.get("args", {}))
+            safe_name = markup_escape(name)
+            safe_summary = markup_escape(summary)
+            result.append(Text.from_markup(
+                f"[dim]step {self.step} ·[/dim] [blue]▸ {safe_name}[/blue]  {safe_summary}"
+            ))
+        return result
+
     def _render_ai(self, msg: AIMessage) -> list[ConsoleRenderable]:
         panels: list[ConsoleRenderable] = []
         text_content = _extract_text(msg.content)
@@ -733,15 +761,7 @@ class PanelRenderer:
                     f"[dim]💭 思考 ({n_chars} 字)[/dim]"
                 ))
         if has_tool_calls:
-            for tc in msg.tool_calls:
-                name = tc.get("name", "?")
-                summary = _format_tool_call_summary(name, tc.get("args", {}))
-                # tool_call 单行：dim step 前缀 + 蓝色 ▸ 工具名 + 摘要
-                safe_name = markup_escape(name)
-                safe_summary = markup_escape(summary)
-                panels.append(Text.from_markup(
-                    f"[dim]step {self.step} ·[/dim] [blue]▸ {safe_name}[/blue]  {safe_summary}"
-                ))
+            panels.extend(self._render_tool_call_lines(msg))
         elif has_content:
             # answer 去框：标签 + 缩进 Markdown 正文
             panels.extend(_labeled_block(

@@ -142,3 +142,106 @@ def test_render_exception_cleans_answer_live():
     assert with_err
     assert r._answer_live is None
     assert r._answer_buf == ""
+
+
+# ---------------------------------------------------------------------------
+# I1 回归：流式前言 + 同条消息带 tool_call → tool_call 行不丢渲染
+# ---------------------------------------------------------------------------
+
+def _end_event_with_tool_call(prose: str, tool_name: str, tool_args: dict) -> dict:
+    """构造 on_chat_model_end 事件：output 同时有 content(前言) 和 tool_calls。"""
+    msg = AIMessage(
+        content=prose,
+        tool_calls=[{"name": tool_name, "args": tool_args, "id": "t1", "type": "tool_call"}],
+    )
+    return {"event": "on_chat_model_end", "data": {"output": msg}}
+
+
+def test_streamed_prose_plus_tool_call_renders_both():
+    """I1：前言文本流 + 同条消息带 tool_call → 落定输出含前言，也含 tool_call ▸ 行。
+
+    期望：
+    - 输出包含前言关键词（说明 prose 正常落定）
+    - 输出包含 ▸ read_file（说明 tool_call 行被补渲染，未被丢弃）
+    - step 未在 end 再 +1（首块流时已 +1 过）
+    """
+    r = PanelRenderer(Console(force_terminal=True, width=80))
+    prose = "我来查一下这个文件"
+    # 先流两块前言
+    for ev in (_text_chunk("我来查"), _text_chunk("一下这个文件")):
+        for renderable in r._dispatch(ev):
+            r._emit(ev, renderable)
+    step_after_stream = r.step
+
+    # end：同条消息带 tool_call
+    end_ev = _end_event_with_tool_call(prose, "read_file", {"path": "x/y.py"})
+    with r.console.capture() as cap:
+        for renderable in r._dispatch(end_ev):
+            r._emit(end_ev, renderable)
+    out = cap.get()
+
+    # prose 落定（Markdown 版）
+    assert "查" in out or "文件" in out, f"prose not in output: {out!r}"
+    # tool_call ▸ 行被渲染
+    assert "read_file" in out, f"tool_call line missing from output: {out!r}"
+    assert "▸" in out, f"▸ marker missing from output: {out!r}"
+    # step 未在 end 重复递增
+    assert r.step == step_after_stream, (
+        f"step incremented again at end: before={step_after_stream}, after={r.step}"
+    )
+    # 状态清空
+    assert r._answer_live is None
+    assert r._answer_buf == ""
+    assert r._saw_answer_delta is False
+
+
+# ---------------------------------------------------------------------------
+# M1 回归：流过但 end content 抽后为空 → 流式正文不消失
+# ---------------------------------------------------------------------------
+
+def _end_event_empty_content() -> dict:
+    """构造 on_chat_model_end 事件：output.content 是 _extract_text 抽不出文字的 list。
+
+    模拟 Anthropic extended-thinking: content=[{"type": "thinking", ...}]，
+    _extract_text 遍历后 parts 全空 → 返回 ""。
+    """
+    msg = AIMessage(content=[{"type": "thinking", "thinking": "内部推理内容"}])
+    return {"event": "on_chat_model_end", "data": {"output": msg}}
+
+
+def test_empty_end_content_preserves_streamed_text():
+    """M1：流了正文但 end.content 抽后为空 → 流式正文不被擦除，状态正常清空。
+
+    期望：
+    - 不抛异常
+    - _answer_live 已 stop（is None）
+    - _answer_buf 清空
+    - _saw_answer_delta 清空
+    - 输出中流式正文（"半截答案"）仍可见（Live 帧保留在屏，不被空 Markdown 覆盖）
+    """
+    r = PanelRenderer(Console(force_terminal=True, width=80))
+    streamed_text = "半截答案"
+    ev = _text_chunk(streamed_text)
+    # 先流一块
+    for renderable in r._dispatch(ev):
+        r._emit(ev, renderable)
+    assert r._answer_live is not None
+    assert r._answer_buf == streamed_text
+
+    # end：content 抽后为空（thinking-only block）
+    end_ev = _end_event_empty_content()
+    # 捕获输出（主要看 _finalize_answer_stream 没有打空 Markdown 覆盖）
+    with r.console.capture() as cap:
+        for renderable in r._dispatch(end_ev):
+            r._emit(end_ev, renderable)
+    out = cap.get()
+
+    # 状态清空
+    assert r._answer_live is None
+    assert r._answer_buf == ""
+    assert r._saw_answer_delta is False
+    # 关键：流式正文不应被空 Markdown 抹掉
+    # Live stop 时会做 final-refresh，把流式帧写到 console（Console capture 里可见）
+    assert streamed_text in out, (
+        f"streamed text '{streamed_text}' should still be visible in output, got: {out!r}"
+    )
