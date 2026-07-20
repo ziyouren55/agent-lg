@@ -369,6 +369,10 @@ class Repl:
                 ))
                 await self.renderer.finalize()
                 return
+        # 回显用户消息（整行底色，翻历史时快速定位）。放在附件解析后：
+        # 显示的是实际发给 agent 的纯文本 + 附件数提示。
+        from agent_lg.cli.render import render_user_message
+        self.console.print(render_user_message(prompt, len(attachments)))
         try:
             # B6: 若有 memory_components，更新 remember 工具的 thread_id holder，
             # 然后走 run_turn_with_memory（含 recall prefetch + post-turn extraction）。
