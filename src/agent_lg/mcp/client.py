@@ -284,7 +284,8 @@ class McpClient:
             return
         if self._stop is not None:
             self._stop.set()
-        self._lifecycle_task.cancel()
+        await asyncio.sleep(0)          # 让 lifecycle task 有一个调度机会从 park 优雅退出
+        self._lifecycle_task.cancel()   # 兜底:若卡在 SDK I/O 则强制中断
         try:
             await self._lifecycle_task   # join;__aexit__(aclose)在 task 内执行
         except asyncio.CancelledError:

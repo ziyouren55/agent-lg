@@ -425,6 +425,9 @@ async def test_e2e_connect_timeout_no_zombie_subprocess(
         # 给子进程起来的时间(< 超时)
         await asyncio.sleep(1.0)
         pids_mid = _find_sleep_pids()
+        assert pids_mid, (
+            "sleep 600 子进程应在 1s 内启动(若此处为空说明 sleep 进程未启动,测试无法验证僵尸清理)"
+        )
         # 等 start 完成(超时收尾)
         await start_task
         return pids_mid
