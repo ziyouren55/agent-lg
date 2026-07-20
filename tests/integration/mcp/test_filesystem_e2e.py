@@ -89,6 +89,7 @@ def _fake_settings(workspace: Path) -> SimpleNamespace:
     return SimpleNamespace(
         tool_timeout_default_sec=30,
         mcp_timeout_default_sec=60,
+        mcp_connect_timeout_sec=15,
         mcp_enabled=True,
         mcp_debug=False,
         log_dir=str(workspace / "logs"),
@@ -314,3 +315,147 @@ async def test_e2e_filesystem_manager_start_before_assemble(
         )
     finally:
         await manager.stop()
+
+
+# ---------------------------------------------------------------------------
+# Test 6: Manager 并行连两个真 server（anyio task-affinity 回归）
+# ---------------------------------------------------------------------------
+
+
+async def test_e2e_manager_parallel_connect_two_servers(
+    tmp_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Manager 并行连两个真 filesystem server：都 connected + 无 'cancel scope' warning。
+
+    验证形态① + 并行 gather 在真 anyio SDK 下无 task-affinity 违规。
+    """
+    import logging
+
+    # 两个不同 root 的 fs server
+    root_b = (tmp_workspace.parent / (tmp_workspace.name + "-b")).resolve()
+    root_b.mkdir(exist_ok=True)
+    cfg_a = _fs_server_config(tmp_workspace)
+    cfg_b = _fs_server_config(root_b)
+
+    from agent_lg.mcp import manager as manager_mod
+    monkeypatch.setattr(
+        manager_mod, "load_mcp_config", lambda _path: {"a": cfg_a, "b": cfg_b}
+    )
+
+    settings = _fake_settings(tmp_workspace)
+    manager = McpManager(settings=settings)
+
+    async def _run() -> None:
+        with caplog.at_level(logging.WARNING, logger="agent_lg.mcp"):
+            await manager.start()
+
+    try:
+        await asyncio.wait_for(_run(), timeout=120)
+        servers = manager.servers()
+        assert set(servers.keys()) == {"a", "b"}
+        assert all(
+            c.status is McpServerStatus.connected for c in servers.values()
+        ), f"两个 server 都应 connected: {[(n, c.status) for n, c in servers.items()]}"
+        assert all(len(c.list_tools()) >= 5 for c in servers.values())
+        cancel_scope = [
+            r for r in caplog.records if "cancel scope" in r.getMessage().lower()
+        ]
+        assert not cancel_scope, (
+            f"并行 connect 触发 anyio task-affinity warning: "
+            f"{[r.getMessage() for r in cancel_scope]}"
+        )
+    finally:
+        await manager.stop()
+        import shutil
+        shutil.rmtree(root_b, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Test 7: 连接超时后无僵尸子进程
+# ---------------------------------------------------------------------------
+
+
+async def test_e2e_connect_timeout_no_zombie_subprocess(
+    tmp_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """连接超时后无僵尸子进程。
+
+    用 `sleep 600` 作 command：子进程能起，但 stdio 上永远收不到 MCP initialize
+    响应,connect() 卡在 _ready.wait() 直到 mcp_connect_timeout_sec 超时。验证
+    超时收尾链:wait_for cancel connect 协程 → 显式 disconnect → lifecycle task
+    回收 + 子进程终止。区别于"连接失败"(命令不存在/协议错,快速返回,单元测 3 覆盖)。
+    """
+    import os
+    import signal
+
+    # sleep 子进程:起得来,但不说 MCP 协议 → initialize 永不完成 → connect 挂到超时
+    hang_cfg = StdioServerConfig(
+        command="sleep", args=["600"], env={}, enabled=True, timeout=None,
+    )
+
+    from agent_lg.mcp import manager as manager_mod
+    monkeypatch.setattr(
+        manager_mod, "load_mcp_config", lambda _path: {"hang": hang_cfg}
+    )
+
+    # 短连接超时,别真等 15s
+    settings = _fake_settings(tmp_workspace)
+    settings.mcp_connect_timeout_sec = 2
+
+    manager = McpManager(settings=settings)
+
+    # 记录 start 期间冒出来的 sleep 子进程 pid(在收尾前抓)
+    def _find_sleep_pids() -> set[int]:
+        import subprocess
+        try:
+            out = subprocess.run(
+                ["pgrep", "-f", "sleep 600"],
+                capture_output=True, text=True, timeout=5,
+            )
+        except Exception:
+            return set()
+        return {int(p) for p in out.stdout.split() if p.strip().isdigit()}
+
+    async def _run() -> set[int]:
+        # 后台起 start;connect 会挂 2s
+        start_task = asyncio.create_task(manager.start())
+        # 给子进程起来的时间(< 超时)
+        await asyncio.sleep(1.0)
+        pids_mid = _find_sleep_pids()
+        # 等 start 完成(超时收尾)
+        await start_task
+        return pids_mid
+
+    try:
+        pids_during = await asyncio.wait_for(_run(), timeout=30)
+        # hang server 应标 failed
+        hang_client = manager.servers().get("hang")
+        assert hang_client is not None
+        assert hang_client.status is McpServerStatus.failed, (
+            f"超时后应 failed,实际 {hang_client.status}"
+        )
+        # 关键:超时收尾后,start 期间起的 sleep 子进程应已终止(无僵尸)
+        # 给收尾一点时间
+        await asyncio.sleep(0.5)
+        still_alive = set()
+        for pid in pids_during:
+            try:
+                os.kill(pid, 0)  # 存活探测
+                still_alive.add(pid)
+            except (ProcessLookupError, PermissionError):
+                pass
+        assert not still_alive, (
+            f"超时收尾后 sleep 子进程仍存活(僵尸): {still_alive}。"
+            f"说明 disconnect 未收掉 lifecycle task 的子进程。"
+        )
+    finally:
+        await manager.stop()
+        # 兜底清理:万一测失败,别把 sleep 600 留在系统里
+        for pid in _find_sleep_pids():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
