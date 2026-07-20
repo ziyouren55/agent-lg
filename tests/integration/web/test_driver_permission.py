@@ -22,7 +22,6 @@ def _clean_pending() -> None:
 
 
 @pytest.mark.e2e
-@pytest.mark.xfail(strict=True, reason="需真 LLM 触发工具调用")
 @pytest.mark.asyncio
 async def test_drive_turn_emits_asked_frame_and_resolves(web_state_factory) -> None:
     """危险工具 → asked 帧从 channel 流出 → responder allow → 工具执行 → 有 tool_result。
