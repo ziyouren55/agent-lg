@@ -6,7 +6,7 @@
     </div>
     <ul class="session-list">
       <li
-        v-for="s in store.sessions"
+        v-for="s in store.sessionMetas"
         :key="s.thread_id"
         :class="['session-item', { active: s.thread_id === store.currentSessionId }]"
         @click="store.loadSession(s.thread_id)"
@@ -25,7 +25,7 @@ import { useChatStore } from '../stores/chat'
 const store = useChatStore()
 
 onMounted(() => {
-  void store.loadSessions()
+  void store.loadSessionMetas()
 })
 
 function newSession(): void {
