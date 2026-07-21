@@ -1,5 +1,33 @@
 # 变更记录
 
+## 2026-07-21 — web 前端多会话改造(切会话不断流 + 输入框解耦)
+
+`feat/web-multi-session` 分支(从 main `0fbf5c1` 起,5 task 全流程 SDD,每 task spec+质量双 review,全分支 opus 终审 READY)。闭环手测暴露的两个 web 体验问题:①任务执行时输入框全局锁死不能预写下一轮;②切会话会中断/丢失正在跑的流。设计见 `mydocs/specs/2026-07-20-web-multi-session-design.md`(本地不追踪)。**后端零改动**——后端本就 per-request channel + `create_task(drive_turn)` + ContextVar per-session 隔离,支持多会话并发,瓶颈纯在前端"单当前会话"状态模型。
+
+**根因:前端单会话状态**。`stores/chat.ts` 原是三个平铺 ref(`messages`/`isStreaming`/`currentSessionId`),整个 app 只有"一个当前会话"概念:`isStreaming` 一 true 锁死整个输入框;`send` 的 `AbortController` 是局部变量切走即丢;`loadSession` 清空 messages 从 archive 重放,切走再切回丢 in-flight delta。
+
+**store 改 per-session Map**(Task 1-2)。核心从平铺 ref 改为 `sessions: Map<id, SessionState>` + `currentSessionId` 纯视图指针。`SessionState` 各持 messages/isStreaming/abortController/draft/pendingAttachments。`applyFrame(sid, frame)` 加 sid 参数按会话定位。**切会话不断流的命门**:`send` 里 streamChat 回调闭包锁定 `sid`/`resolvedId`,全程写 `sessions.get(resolvedId)` 而非读 currentSessionId——切会话只改视图指针,运行中的流不受影响,回调仍写正确的旧会话条目。新会话用临时 id `draft-N` 占位,`done` 帧回填真 id 后 `_handleDone` rekey(迁 Map key,仅当用户未切走才迁视图)。`switchSession` Map hit 只换指针(绝不 abort/重放),miss 才 loadSession。
+
+**草稿/附件 per-session + 输入框解耦**(Task 3 + 收尾 fix)。draft/pendingAttachments 从 App.vue 局部 ref 挪进 store 条目,`setDraft`/`addAttachments` 走 `_ensureCurrent()`("打字即建会话")。空输入 guard 提到 `_ensureCurrent` 前防空发送建垃圾会话污染侧边栏。**输入框解耦"能输入"与"能发送"**(用户手测反馈):streaming 时输入框/附件按钮**永不禁**(可预写下一轮问题),仅发送按钮禁(禁重入),任务跑完自动可发。
+
+**侧边栏合并 archive+活跃**(Task 4)。`sessionList` computed 合并 archive metas(`/api/sessions`)∪ Map 活跃会话,Map 优先 seen 去重;活跃会话显绿点脉冲指示器;点击 switchSession。能看到并切到任何正在后台跑的会话(含还未落 archive 的临时新会话)。
+
+**测试红线均守**。被测层是 store 多会话状态机,唯一 fake 的是 `streamChat`/`fetch`(网络边界,等价 mock LLM),绝不 monkeypatch store 自身 action。覆盖:并发 send 状态不串、切会话不 abort、done rekey 迁移、rekey 时用户已切走不拽回视图、切回保留 in-flight、archive 会话重放、草稿 per-session、sessionList 合并去重,加终审补的两条契约断言(finally 用 resolvedId 清 rekeyed isStreaming、send→rekey→refresh 去重端到端)。全量 **39/39 passed** + `npm run build` vue-tsc 0 错误 + vite dist 成功。输入框 disabled 属性变更(项目无组件测试基建,不引入过重依赖)由手测清单 M1 覆盖。
+
+**涉及文件**:`frontend/src/stores/chat.ts`(状态层重构)、`frontend/src/App.vue`(输入框解耦 + 草稿/附件读写 store)、`frontend/src/components/SessionSidebar.vue`(合并列表 + 指示器 + switchSession)、`frontend/src/stores/chat.test.ts`;手测清单 `mydocs/manual-tests/web-multi-session.md`(不追踪)。
+
+## 2026-07-20 — web 端接入权限审批(消除危险命令自动放行的安全洞)
+
+`feat/web-permission-approval` 分支(从 main 起,4 task 全流程 SDD,每 task spec+质量双 review,opus 终审)。补记:此前 changelog 遗漏。解决 web 端**安全洞**——web driver 从不设 `interactive=True`,`check_permission` gate 走 `if not enabled or not interactive: return "allow"` 分支自动放行所有危险命令(CLI 有审批,web 没有)。取向:复用审批内核,补两条反向 transport(不改 kernel)。设计见 `mydocs/specs/2026-07-20-web-permission-approval-design.md`(本地不追踪)。
+
+**反向 transport 五处接线**。(1) `web/frames.py` 加 `PermissionAskedFrame`(request_id/tool_name/args_summary/reason/options)进 Frame 联合;(2) `web/sse.py` `SseTranslator` 翻译 `permission_asked` 自定义事件→帧(纯翻译,不 resolve/collect);(3) `web/routes.py` 加 `POST /api/permission/{request_id}` → `get_pending().resolve(...)`,未知/已完成 request_id → 404(裸 request_id 定位,本地单用户非多租户);(4) `web/driver.py` `drive_turn` 设 `set_permission_context(interactive=True, ruleset=web_state.rulesets.setdefault(...))` + per-session ruleset 持久 + finally discard 挂起 request_id 防泄漏;(5) 前端 `PermissionCard.vue`(流内卡片,允许一次/本会话允许/拒绝三按钮)+ chat.ts `resolvePermission` action。
+
+**断连与 5xx 修复(opus 终审暴露)**。断连时原只 `token.cancel()`(协作式 Event,对 gate 里 `await fut` 裸 await 无效),补 `producer.cancel()`(Task-level cancel 击穿 await 边界)——`_sse` finally 双管取消。前端 `resolvePermission` 区分 404(future 已失效,标 resolved 收尾)vs 5xx(裁决提交失败,不误标 resolved 保卡可重试)。
+
+**测试红线均守**。集成测用真图 + fake LLM(`FakeMessagesListChatModel` 强制 run_shell tool_call)+ 真 gate,不 mock 被测的 driver 编排层:真图审批 allow/deny、per-session ruleset 隔离、断连只清本 session 挂起、drive_turn 设 interactive context。坏的 e2e 空壳替换为该集成测。
+
+**涉及文件**:`src/agent_lg/web/{frames,sse,routes,driver,deps}.py`、`frontend/src/components/PermissionCard.vue`(新)、`frontend/src/components/MessageList.vue`、`frontend/src/stores/chat.ts`、`tests/integration/web/test_driver_permission.py`(新)。
+
 ## 2026-07-20 — CLI 外观升级(去框渲染 + `/` `@` 补全下拉)
 
 `feat/cli-appearance` 分支(从 main `eb81b96` 起,11 task 全流程 SDD,每 task spec+质量双 review)。解决两个体验短板:消息框在窗口 resize 后排版稀碎、输入无补全。设计见 `mydocs/specs/2026-07-20-cli-appearance-design.md`(本地不追踪)。

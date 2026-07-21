@@ -23,7 +23,6 @@
 
 ## 权限审批深化 backlog(MVP 已落,均已铺路)
 
-- [ ] **web 审批**:复用 PendingApprovals 注册表 + ApprovalRequest DTO + 事件三件套,只加反向 transport(`POST /api/permission/{id}` + SSE 推 asked 帧)。
 - [ ] **subagent 权限纯收窄**:子 agent 只继承 deny、额外加限制,绝不放宽(对齐 oc)。
 - [ ] **规则配置分层持久化**:从 settings/项目/session 三层读规则 + always 写配置跨重启生效。
 - [ ] **PermissionMode**:plan / acceptEdits / bypass 会话级姿态。
@@ -73,6 +72,7 @@
 - **Phase 2B whole-plan review 余 10 条**(F3-F13):executor 死代码注释、`_dispatch` 吞 RuntimeError 收窄、双通路信息精简、sleep-based 测试换 event 同步点等。详见对话记录 opus review 报告。
 - **Skill 系统 backlog**:context:fork、权限规则(部分被审批系统覆盖)、allowed-tools 强制白名单、catalog 预算截断、compact 存活、body 大小上限、`/skill` turn 的 Ctrl+C cancel 集成、shell 注入、MCP prompt 桥接、远程分发。
 - **Web 壳 Phase 1 backlog**:compact 帧 Phase 2 渲染、`_saw_delta`/`flush_answer` YAGNI 残留、抽公共 presentation 模块、useChat 跨 chunk 测、SPA fallback guard 收紧。
+- **Web 多会话 fast-follow**(2026-07-21 `feat/web-multi-session` 终审留,均非阻塞,逻辑已正确仅缺测/优化):① 同会话 streaming 中二次 send 重入(isStreaming guard 已挡)缺回归断言;② `sessionList` 无统一排序(Map 插入序 + archive 返回序),后续可按 `updated_at` 降序;③ 前端无组件测试基建——输入框 disabled 契约(streaming 可输入/仅禁发送)现靠手测 M1,若要锁死需引入 `@vue/test-utils`(独立决策)。
 - **Resume backlog**:sanitize 中间孤儿 case 测、`_relative_time` 25-47h 判 yesterday、orphan 集成测 status 断言。
 - **wire overhead 显式建模**:e2e 剩 ~800 tokens 固定 overhead(Anthropic wire 包装),未纳 calibration。真波动显著时加 `wire_overhead_tokens` 加法项,e2e 阈值 25%→10%。
 
