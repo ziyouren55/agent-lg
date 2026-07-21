@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { streamChat } from '../composables/useChat'
 import type { Attachment } from '../composables/useChat'
 import type { Frame } from '../frames'
@@ -55,36 +55,142 @@ export interface SessionMeta {
   part_count: number
 }
 
-export const useChatStore = defineStore('chat', () => {
-  const messages = ref<Message[]>([])
-  const sessions = ref<SessionMeta[]>([])
-  const currentSessionId = ref<string | null>(null)
-  const isStreaming = ref(false)
+export interface SessionListItem {
+  id: string
+  title: string
+  isStreaming: boolean
+  isActive: boolean
+  updated_at?: string
+}
 
-  async function loadSessions(): Promise<void> {
+export interface SessionState {
+  messages: Message[]
+  isStreaming: boolean
+  abortController: AbortController | null
+  draft: string
+  pendingAttachments: Attachment[]
+}
+
+let idCounter = 0 // 临时 id / 本地 msg id 自增源(替代 Date.now)
+
+export const useChatStore = defineStore('chat', () => {
+  const sessions = ref<Map<string, SessionState>>(new Map())
+  const currentSessionId = ref<string | null>(null)
+  const sessionMetas = ref<SessionMeta[]>([]) // archive 列表(原 sessions ref)
+
+  const messages = computed<Message[]>(() => {
+    const id = currentSessionId.value
+    if (id === null) return []
+    return sessions.value.get(id)?.messages ?? []
+  })
+
+  const isStreaming = computed<boolean>(() => {
+    const id = currentSessionId.value
+    if (id === null) return false
+    return sessions.value.get(id)?.isStreaming ?? false
+  })
+
+  const currentDraft = computed<string>(() => {
+    const id = currentSessionId.value
+    if (id === null) return ''
+    return sessions.value.get(id)?.draft ?? ''
+  })
+
+  const currentAttachments = computed<Attachment[]>(() => {
+    const id = currentSessionId.value
+    if (id === null) return []
+    return sessions.value.get(id)?.pendingAttachments ?? []
+  })
+
+  const sessionList = computed<SessionListItem[]>(() => {
+    const out: SessionListItem[] = []
+    const seen = new Set<string>()
+    // 先放 Map 活跃会话(优先,含活跃态)
+    for (const [id, st] of sessions.value) {
+      const firstUser = st.messages.find((m) => m.role === 'user')
+      const meta = sessionMetas.value.find((m) => m.thread_id === id)
+      const title = meta?.title || (firstUser?.text ? firstUser.text.slice(0, 24) : '新会话')
+      out.push({ id, title, isStreaming: st.isStreaming, isActive: true, updated_at: meta?.updated_at })
+      seen.add(id)
+    }
+    // 再补 archive-only
+    for (const m of sessionMetas.value) {
+      if (seen.has(m.thread_id)) continue
+      out.push({ id: m.thread_id, title: m.title || m.thread_id.slice(0, 12), isStreaming: false, isActive: false, updated_at: m.updated_at })
+    }
+    return out
+  })
+
+  function ensureSession(id: string): SessionState {
+    let st = sessions.value.get(id)
+    if (!st) {
+      st = { messages: [], isStreaming: false, abortController: null, draft: '', pendingAttachments: [] }
+      sessions.value.set(id, st)
+    }
+    return st
+  }
+
+  function _ensureCurrent(): SessionState {
+    if (currentSessionId.value === null) {
+      const tempId = `draft-${++idCounter}`
+      ensureSession(tempId)
+      currentSessionId.value = tempId
+    }
+    return ensureSession(currentSessionId.value!)
+  }
+
+  function setDraft(text: string): void { _ensureCurrent().draft = text }
+
+  function addAttachments(atts: Attachment[]): void { _ensureCurrent().pendingAttachments.push(...atts) }
+
+  function removeAttachment(index: number): void {
+    const id = currentSessionId.value
+    if (id === null) return
+    sessions.value.get(id)?.pendingAttachments.splice(index, 1)
+  }
+
+  function clearAttachments(): void {
+    const id = currentSessionId.value
+    if (id === null) return
+    const st = sessions.value.get(id)
+    if (st) st.pendingAttachments = []
+  }
+
+  async function loadSessionMetas(): Promise<void> {
     const resp = await fetch('/api/sessions')
     if (!resp.ok) return
-    sessions.value = await resp.json()
+    sessionMetas.value = await resp.json()
   }
 
   async function loadSession(id: string): Promise<void> {
     const resp = await fetch(`/api/sessions/${id}`)
     if (!resp.ok) return
     const data = await resp.json()
-    currentSessionId.value = data.session_id
-    messages.value = []
+    const st = ensureSession(id)
+    st.messages = []
     // Replay frames to reconstruct message list
     for (const frame of (data.frames as Frame[])) {
-      applyFrame(frame)
+      applyFrame(id, frame)
     }
+    currentSessionId.value = id
+  }
+
+  async function switchSession(id: string): Promise<void> {
+    if (sessions.value.has(id)) {
+      currentSessionId.value = id  // 已在 Map(可能在跑)→ 只换视图,绝不重放/abort
+      return
+    }
+    await loadSession(id)  // 纯 archive 会话 → 拉取重放
   }
 
   /**
-   * Find the ToolCallCard with the given tool_call_id across all messages.
+   * Find the ToolCallCard with the given tool_call_id in the specified session.
    * Used to locate the spawn_subagent container card for subagent frame nesting.
    */
-  function findSubagentCard(toolCallId: string): ToolCallCard | undefined {
-    for (const msg of messages.value) {
+  function findSubagentCard(sid: string, toolCallId: string): ToolCallCard | undefined {
+    const st = sessions.value.get(sid)
+    if (!st) return undefined
+    for (const msg of st.messages) {
       if (msg.toolCalls) {
         const card = msg.toolCalls.find(
           (c) => c.tool_call_id === toolCallId && c.name === 'spawn_subagent',
@@ -95,10 +201,12 @@ export const useChatStore = defineStore('chat', () => {
     return undefined
   }
 
-  function applyFrame(frame: Frame): void {
+  function applyFrame(sid: string, frame: Frame): void {
+    const st = ensureSession(sid)
+    const msgs = st.messages
     switch (frame.type) {
       case 'user': {
-        messages.value.push({
+        msgs.push({
           id: `user-${frame.seq}`,
           role: 'user',
           text: frame.text,
@@ -107,12 +215,12 @@ export const useChatStore = defineStore('chat', () => {
       }
       case 'answer_delta': {
         // Find or create current in-progress assistant message
-        const last = messages.value[messages.value.length - 1]
+        const last = msgs[msgs.length - 1]
         if (last && last.role === 'assistant' && last._delta !== undefined) {
           last._delta += frame.text
           last.markdown = last._delta
         } else {
-          messages.value.push({
+          msgs.push({
             id: `asst-${frame.seq}`,
             role: 'assistant',
             _delta: frame.text,
@@ -124,12 +232,12 @@ export const useChatStore = defineStore('chat', () => {
       }
       case 'answer_end': {
         // Finalize the in-progress assistant message with authoritative markdown
-        const last = messages.value[messages.value.length - 1]
+        const last = msgs[msgs.length - 1]
         if (last && last.role === 'assistant') {
           last.markdown = frame.markdown
           last._delta = undefined
         } else {
-          messages.value.push({
+          msgs.push({
             id: `asst-${frame.seq}`,
             role: 'assistant',
             markdown: frame.markdown,
@@ -149,12 +257,12 @@ export const useChatStore = defineStore('chat', () => {
         if (frame.name === 'spawn_subagent') {
           card.steps = []
         }
-        const last = messages.value[messages.value.length - 1]
+        const last = msgs[msgs.length - 1]
         if (last && last.role === 'assistant') {
           if (!last.toolCalls) last.toolCalls = []
           last.toolCalls.push(card)
         } else {
-          messages.value.push({
+          msgs.push({
             id: `asst-${frame.seq}`,
             role: 'assistant',
             markdown: '',
@@ -165,7 +273,7 @@ export const useChatStore = defineStore('chat', () => {
       }
       case 'tool_result': {
         // Find the tool call card by tool_call_id and attach result
-        for (const msg of messages.value) {
+        for (const msg of msgs) {
           if (msg.toolCalls) {
             const card = msg.toolCalls.find((c) => c.tool_call_id === frame.tool_call_id)
             if (card) {
@@ -179,7 +287,7 @@ export const useChatStore = defineStore('chat', () => {
       case 'subagent': {
         // Nest under parent spawn_subagent card if parent_tool_call_id is set
         if (frame.parent_tool_call_id) {
-          const parentCard = findSubagentCard(frame.parent_tool_call_id)
+          const parentCard = findSubagentCard(sid, frame.parent_tool_call_id)
           if (parentCard && parentCard.steps !== undefined) {
             parentCard.steps.push({
               phase: frame.phase,
@@ -195,11 +303,7 @@ export const useChatStore = defineStore('chat', () => {
         break
       }
       case 'done': {
-        if (currentSessionId.value === null) {
-          currentSessionId.value = frame.session_id
-        }
-        // Refresh session list after completion
-        void loadSessions()
+        // rekey 归 _handleDone(send 专用); archive 重放遇到 done 直接忽略
         break
       }
       case 'permission_asked': {
@@ -210,12 +314,12 @@ export const useChatStore = defineStore('chat', () => {
           reason: frame.reason,
           options: frame.options,
         }
-        const last = messages.value[messages.value.length - 1]
+        const last = msgs[msgs.length - 1]
         if (last && last.role === 'assistant') {
           if (!last.permissions) last.permissions = []
           last.permissions.push(card)
         } else {
-          messages.value.push({
+          msgs.push({
             id: `asst-${frame.seq}`,
             role: 'assistant',
             markdown: '',
@@ -226,7 +330,7 @@ export const useChatStore = defineStore('chat', () => {
         break
       }
       case 'error': {
-        messages.value.push({
+        msgs.push({
           id: `error-${frame.seq}`,
           role: 'assistant',
           markdown: `**Error (${frame.error_type}):** ${frame.message}`,
@@ -240,38 +344,65 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function send(text: string, attachments?: Attachment[]): Promise<void> {
-    if (isStreaming.value || (!text.trim() && (!attachments || attachments.length === 0))) return
-    isStreaming.value = true
-
-    // Echo user message immediately
-    messages.value.push({
-      id: `user-local-${Date.now()}`,
-      role: 'user',
-      text,
-    })
+    // 空输入 guard 先行:在 _ensureCurrent 之前,避免空发送建垃圾临时会话污染 Map/侧边栏
+    if (!text.trim() && (!attachments || attachments.length === 0)) return
+    // 全新会话或无当前会话:用 _ensureCurrent 建临时 id 占位
+    _ensureCurrent()
+    const sid = currentSessionId.value!  // _ensureCurrent 已保证非 null
+    const st = ensureSession(sid)
+    if (st.isStreaming) return
+    st.isStreaming = true
+    // echo 用户消息(id 用自增 counter)
+    st.messages.push({ id: `user-local-${++idCounter}`, role: 'user', text })
+    // 清草稿和附件
+    st.draft = ''
+    st.pendingAttachments = []
 
     const controller = new AbortController()
+    st.abortController = controller
+    // resolvedId:done rekey 后指向真 id,供 finally 精确取条目
+    let resolvedId = sid
+    const bodySessionId = sid.startsWith('draft-') ? undefined : sid
     try {
       await streamChat(
         {
-          session_id: currentSessionId.value ?? undefined,
+          session_id: bodySessionId,
           text,
           ...(attachments && attachments.length > 0 ? { attachments } : {}),
         },
-        (frame) => applyFrame(frame),
+        (frame) => {
+          if (frame.type === 'done') {
+            resolvedId = _handleDone(sid, frame)  // 返回 rekey 后真 id
+          } else {
+            applyFrame(resolvedId, frame)  // 用 resolvedId:done 前 == sid;done 后不再有帧
+          }
+        },
         controller.signal,
       )
     } catch (err) {
       if (err instanceof Error && err.name !== 'AbortError') {
-        messages.value.push({
-          id: `err-${Date.now()}`,
-          role: 'assistant',
-          markdown: `**Connection error:** ${err.message}`,
-        })
+        const cur = sessions.value.get(resolvedId)
+        cur?.messages.push({ id: `err-${++idCounter}`, role: 'assistant', markdown: `**Connection error:** ${err.message}` })
       }
     } finally {
-      isStreaming.value = false
+      const cur = sessions.value.get(resolvedId)
+      if (cur) { cur.isStreaming = false; cur.abortController = null }
     }
+  }
+
+  // done 处理 + rekey:返回 rekey 后的真 id
+  function _handleDone(sid: string, frame: Frame & { type: 'done' }): string {
+    const realId = frame.session_id
+    if (realId && realId !== sid) {
+      const sessionState = sessions.value.get(sid)
+      if (sessionState) {
+        sessions.value.set(realId, sessionState)
+        sessions.value.delete(sid)
+      }
+      if (currentSessionId.value === sid) currentSessionId.value = realId  // 没切走才迁视图
+    }
+    void loadSessionMetas()
+    return realId && realId !== sid ? realId : sid
   }
 
   async function resolvePermission(
@@ -284,16 +415,24 @@ export const useChatStore = defineStore('chat', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ decision, scope }),
     })
-    if (!resp.ok) {
-      if (resp.status === 404) {
-        // 404：future 已失效（超时/进程重启），裁决已无意义，标 resolved 收尾
-        for (const msg of messages.value) {
+
+    // Helper: find permission card across all sessions (or just current)
+    const markResolved = (): void => {
+      for (const [, sessionState] of sessions.value) {
+        for (const msg of sessionState.messages) {
           const card = msg.permissions?.find((c) => c.request_id === requestId)
           if (card) {
             card.resolved = decision
-            break
+            return
           }
         }
+      }
+    }
+
+    if (!resp.ok) {
+      if (resp.status === 404) {
+        // 404：future 已失效（超时/进程重启），裁决已无意义，标 resolved 收尾
+        markResolved()
       } else {
         // 5xx 或其他服务端错误：裁决提交失败，保留卡片可重试，不误标 resolved
         console.warn(`[permission] resolvePermission failed: ${resp.status} ${resp.statusText}`)
@@ -301,28 +440,31 @@ export const useChatStore = defineStore('chat', () => {
       return
     }
     // 2xx：裁决成功，标记本地卡已裁决
-    for (const msg of messages.value) {
-      const card = msg.permissions?.find((c) => c.request_id === requestId)
-      if (card) {
-        card.resolved = decision
-        break
-      }
-    }
+    markResolved()
   }
 
   function clearSession(): void {
     currentSessionId.value = null
-    messages.value = []
   }
 
   return {
-    messages,
     sessions,
+    sessionMetas,
     currentSessionId,
+    messages,
     isStreaming,
-    loadSessions,
+    currentDraft,
+    currentAttachments,
+    sessionList,
+    ensureSession,
+    loadSessionMetas,
     loadSession,
+    switchSession,
     send,
+    setDraft,
+    addAttachments,
+    removeAttachment,
+    clearAttachments,
     resolvePermission,
     clearSession,
     applyFrame,
