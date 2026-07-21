@@ -27,7 +27,7 @@
           />
           <button
             class="attach-btn"
-            :disabled="store.isStreaming || isUploading"
+            :disabled="isUploading"
             title="Attach image or PDF"
             @click="fileInputEl?.click()"
           >
@@ -39,7 +39,6 @@
             class="input-box"
             placeholder="Message… (Enter to send, Shift+Enter for newline)"
             rows="1"
-            :disabled="store.isStreaming"
             @keydown.enter.exact.prevent="submit"
             @input="autoResize"
           />
