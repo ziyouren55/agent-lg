@@ -101,13 +101,21 @@ export const useChatStore = defineStore('chat', () => {
     const resp = await fetch(`/api/sessions/${id}`)
     if (!resp.ok) return
     const data = await resp.json()
-    currentSessionId.value = data.session_id
-    const st = ensureSession(data.session_id)
+    const st = ensureSession(id)
     st.messages = []
     // Replay frames to reconstruct message list
     for (const frame of (data.frames as Frame[])) {
-      applyFrame(data.session_id, frame)
+      applyFrame(id, frame)
     }
+    currentSessionId.value = id
+  }
+
+  async function switchSession(id: string): Promise<void> {
+    if (sessions.value.has(id)) {
+      currentSessionId.value = id  // 已在 Map(可能在跑)→ 只换视图,绝不重放/abort
+      return
+    }
+    await loadSession(id)  // 纯 archive 会话 → 拉取重放
   }
 
   /**
@@ -230,9 +238,7 @@ export const useChatStore = defineStore('chat', () => {
         break
       }
       case 'done': {
-        if (currentSessionId.value === null) currentSessionId.value = frame.session_id
-        // Refresh session list after completion
-        void loadSessionMetas()
+        // rekey 归 _handleDone(send 专用); archive 重放遇到 done 直接忽略
         break
       }
       case 'permission_asked': {
@@ -273,51 +279,64 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function send(text: string, attachments?: Attachment[]): Promise<void> {
-    const sid = currentSessionId.value
-    const st = sid !== null ? ensureSession(sid) : null
-    if (st?.isStreaming || (!text.trim() && (!attachments || attachments.length === 0))) return
-    if (st) st.isStreaming = true
-
-    // Echo user message immediately
-    const localId = ++idCounter
-    if (st) {
-      st.messages.push({
-        id: `user-local-${localId}`,
-        role: 'user',
-        text,
-      })
+    // 全新会话:临时 id 占位
+    if (currentSessionId.value === null) {
+      const tempId = `draft-${++idCounter}`
+      ensureSession(tempId)
+      currentSessionId.value = tempId
     }
+    const sid = currentSessionId.value!  // null 分支已建临时会话并赋值,此处必非 null
+    const st = ensureSession(sid)
+    if (st.isStreaming || (!text.trim() && (!attachments || attachments.length === 0))) return
+    st.isStreaming = true
+    // echo 用户消息(id 用自增 counter)
+    st.messages.push({ id: `user-local-${++idCounter}`, role: 'user', text })
 
     const controller = new AbortController()
-    if (st) st.abortController = controller
+    st.abortController = controller
+    // resolvedId:done rekey 后指向真 id,供 finally 精确取条目
+    let resolvedId = sid
+    const bodySessionId = sid.startsWith('draft-') ? undefined : sid
     try {
       await streamChat(
         {
-          session_id: sid ?? undefined,
+          session_id: bodySessionId,
           text,
           ...(attachments && attachments.length > 0 ? { attachments } : {}),
         },
-        (frame) => applyFrame(frame.session_id, frame),
+        (frame) => {
+          if (frame.type === 'done') {
+            resolvedId = _handleDone(sid, frame)  // 返回 rekey 后真 id
+          } else {
+            applyFrame(resolvedId, frame)  // 用 resolvedId:done 前 == sid;done 后不再有帧
+          }
+        },
         controller.signal,
       )
     } catch (err) {
       if (err instanceof Error && err.name !== 'AbortError') {
-        const errId = ++idCounter
-        const activeSt = currentSessionId.value !== null ? sessions.value.get(currentSessionId.value) : null
-        if (activeSt) {
-          activeSt.messages.push({
-            id: `err-${errId}`,
-            role: 'assistant',
-            markdown: `**Connection error:** ${err.message}`,
-          })
-        }
+        const cur = sessions.value.get(resolvedId)
+        cur?.messages.push({ id: `err-${++idCounter}`, role: 'assistant', markdown: `**Connection error:** ${err.message}` })
       }
     } finally {
-      if (st) {
-        st.isStreaming = false
-        st.abortController = null
-      }
+      const cur = sessions.value.get(resolvedId)
+      if (cur) { cur.isStreaming = false; cur.abortController = null }
     }
+  }
+
+  // done 处理 + rekey:返回 rekey 后的真 id
+  function _handleDone(sid: string, frame: Frame & { type: 'done' }): string {
+    const realId = frame.session_id
+    if (realId && realId !== sid) {
+      const sessionState = sessions.value.get(sid)
+      if (sessionState) {
+        sessions.value.set(realId, sessionState)
+        sessions.value.delete(sid)
+      }
+      if (currentSessionId.value === sid) currentSessionId.value = realId  // 没切走才迁视图
+    }
+    void loadSessionMetas()
+    return realId && realId !== sid ? realId : sid
   }
 
   async function resolvePermission(
@@ -371,6 +390,7 @@ export const useChatStore = defineStore('chat', () => {
     ensureSession,
     loadSessionMetas,
     loadSession,
+    switchSession,
     send,
     resolvePermission,
     clearSession,

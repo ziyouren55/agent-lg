@@ -190,6 +190,137 @@ describe('permission approval', () => {
   })
 })
 
+describe('multi-session behavior', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify([]), { status: 200 })))
+  })
+
+  it('two sessions send concurrently without state leaking', async () => {
+    const store = useChatStore()
+    // fake streamChat: 推一个 answer_delta 就"挂住"不结束(不发 done)
+    vi.spyOn(useChatModule, 'streamChat').mockImplementation(
+      async (body: any, onFrame: (f: Frame) => void) => {
+        onFrame({ type: 'answer_delta', session_id: body.session_id ?? 'x', seq: 0, text: body.text })
+        // 不发 done —— 模拟仍在跑
+      },
+    )
+    // 会话 A:临时 id
+    await store.send('task-A')
+    const idA = store.currentSessionId!
+    // 新建会话 B
+    store.clearSession()
+    await store.send('task-B')
+    const idB = store.currentSessionId!
+    expect(idA).not.toBe(idB)
+    // A 的 delta 不串进 B
+    const aMsgs = store.sessions.get(idA)!.messages
+    const bMsgs = store.sessions.get(idB)!.messages
+    expect(aMsgs.some((m) => m.markdown === 'task-A')).toBe(true)
+    expect(bMsgs.some((m) => m.markdown === 'task-A')).toBe(false)
+  })
+
+  it('switchSession does not abort a running stream', async () => {
+    const store = useChatStore()
+    let capturedSignal: AbortSignal | null = null
+    vi.spyOn(useChatModule, 'streamChat').mockImplementation(
+      async (_body: any, _onFrame: any, signal?: AbortSignal) => {
+        capturedSignal = signal ?? null
+        // 挂住不结束
+        await new Promise(() => {})
+      },
+    )
+    void store.send('running')
+    await Promise.resolve()  // 让 send 跑到 streamChat 调用
+    const idA = store.currentSessionId!
+    expect(store.sessions.get(idA)!.isStreaming).toBe(true)
+    // 切到新会话
+    store.clearSession()
+    store.ensureSession('other'); store.currentSessionId = 'other'
+    // A 未被 abort
+    expect(capturedSignal!.aborted).toBe(false)
+    expect(store.sessions.get(idA)!.isStreaming).toBe(true)
+  })
+
+  it('done frame rekeys temp id to real id', async () => {
+    const store = useChatStore()
+    vi.spyOn(useChatModule, 'streamChat').mockImplementation(
+      async (_body: any, onFrame: (f: Frame) => void) => {
+        onFrame({ type: 'answer_delta', session_id: 'real-1', seq: 0, text: 'hi' })
+        onFrame({ type: 'done', session_id: 'real-1', seq: 1 })
+      },
+    )
+    await store.send('go')
+    // rekey 后:临时 id 没了,real-1 在,currentSessionId 迁到 real-1
+    expect(store.currentSessionId).toBe('real-1')
+    expect(store.sessions.has('real-1')).toBe(true)
+    const tempKeys = [...store.sessions.keys()].filter((k) => k.startsWith('draft-'))
+    expect(tempKeys).toHaveLength(0)
+    expect(store.sessions.get('real-1')!.messages.some((m) => m.markdown === 'hi')).toBe(true)
+    expect(store.sessions.get('real-1')!.isStreaming).toBe(false)
+  })
+
+  it('done rekey does not yank view when user switched away', async () => {
+    const store = useChatStore()
+    let release: (() => void) | null = null
+    vi.spyOn(useChatModule, 'streamChat').mockImplementation(
+      async (_body: any, onFrame: (f: Frame) => void) => {
+        onFrame({ type: 'answer_delta', session_id: 'real-2', seq: 0, text: 'x' })
+        await new Promise<void>((r) => { release = () => { onFrame({ type: 'done', session_id: 'real-2', seq: 1 }); r() } })
+      },
+    )
+    void store.send('go')
+    await Promise.resolve()
+    const tempId = store.currentSessionId!
+    // 用户切走到别的会话
+    store.ensureSession('elsewhere'); store.currentSessionId = 'elsewhere'
+    // 现在 done 到达
+    release!()
+    await Promise.resolve(); await Promise.resolve()
+    // rekey 发生但视图不被拽回
+    expect(store.sessions.has('real-2')).toBe(true)
+    expect(store.sessions.has(tempId)).toBe(false)
+    expect(store.currentSessionId).toBe('elsewhere')
+  })
+
+  it('switch back to a running session preserves in-flight messages', async () => {
+    const store = useChatStore()
+    vi.spyOn(useChatModule, 'streamChat').mockImplementation(
+      async (_body: any, onFrame: (f: Frame) => void) => {
+        onFrame({ type: 'answer_delta', session_id: 'x', seq: 0, text: 'partial' })
+        await new Promise(() => {})  // 挂住
+      },
+    )
+    void store.send('go')
+    await Promise.resolve()
+    const idA = store.currentSessionId!
+    store.ensureSession('b'); store.currentSessionId = 'b'
+    // 切回 A —— 不重放 archive,直接用内存态
+    await store.switchSession(idA)
+    expect(store.messages.some((m) => m.markdown === 'partial')).toBe(true)
+    expect(store.isStreaming).toBe(true)
+  })
+
+  it('switchSession to unknown (archive) session loads and replays', async () => {
+    const store = useChatStore()
+    const frames: Frame[] = [
+      { type: 'user', session_id: 'arch-1', seq: 0, text: 'old q' } as Frame,
+      { type: 'answer_end', session_id: 'arch-1', seq: 1, markdown: 'old a' } as Frame,
+    ]
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.includes('/api/sessions/arch-1')) {
+        return new Response(JSON.stringify({ session_id: 'arch-1', frames }), { status: 200 })
+      }
+      return new Response(JSON.stringify([]), { status: 200 })
+    }))
+    await store.switchSession('arch-1')
+    expect(store.currentSessionId).toBe('arch-1')
+    expect(store.sessions.has('arch-1')).toBe(true)
+    expect(store.messages.some((m) => m.text === 'old q')).toBe(true)
+    expect(store.messages.some((m) => m.markdown === 'old a')).toBe(true)
+  })
+})
+
 describe('per-session store structure', () => {
   beforeEach(() => { setActivePinia(createPinia()) })
 
