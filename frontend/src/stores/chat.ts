@@ -55,6 +55,14 @@ export interface SessionMeta {
   part_count: number
 }
 
+export interface SessionListItem {
+  id: string
+  title: string
+  isStreaming: boolean
+  isActive: boolean
+  updated_at?: string
+}
+
 export interface SessionState {
   messages: Message[]
   isStreaming: boolean
@@ -94,8 +102,8 @@ export const useChatStore = defineStore('chat', () => {
     return sessions.value.get(id)?.pendingAttachments ?? []
   })
 
-  const sessionList = computed<Array<{ id: string; title: string; isStreaming: boolean; isActive: boolean; updated_at?: string }>>(() => {
-    const out: Array<{ id: string; title: string; isStreaming: boolean; isActive: boolean; updated_at?: string }> = []
+  const sessionList = computed<SessionListItem[]>(() => {
+    const out: SessionListItem[] = []
     const seen = new Set<string>()
     // 先放 Map 活跃会话(优先,含活跃态)
     for (const [id, st] of sessions.value) {

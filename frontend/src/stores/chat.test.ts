@@ -272,18 +272,22 @@ describe('multi-session behavior', () => {
         await new Promise<void>((r) => { release = () => { onFrame({ type: 'done', session_id: 'real-2', seq: 1 }); r() } })
       },
     )
-    void store.send('go')
+    const sendPromise = store.send('go')
     await Promise.resolve()
     const tempId = store.currentSessionId!
     // 用户切走到别的会话
     store.ensureSession('elsewhere'); store.currentSessionId = 'elsewhere'
     // 现在 done 到达
     release!()
-    await Promise.resolve(); await Promise.resolve()
+    await sendPromise  // 等 send 完整跑完(含 finally),再断言 isStreaming 清理
     // rekey 发生但视图不被拽回
     expect(store.sessions.has('real-2')).toBe(true)
     expect(store.sessions.has(tempId)).toBe(false)
     expect(store.currentSessionId).toBe('elsewhere')
+    // finally 用 resolvedId(rekey 后真 id)清 isStreaming —— 即使用户已切走,
+    // 也必须清对 rekeyed 条目而非当前视图条目(闭包+finally 契约命门)
+    expect(store.sessions.get('real-2')!.isStreaming).toBe(false)
+    expect(store.sessions.get('real-2')!.abortController).toBeNull()
   })
 
   it('switch back to a running session preserves in-flight messages', async () => {
@@ -403,6 +407,31 @@ describe('sessionList merge', () => {
     store.sessionMetas = [{ thread_id: 'a', title: 'A', updated_at: '2026-07-20T10:00:00Z', part_count: 1 }]
     const list = store.sessionList
     expect(list.find((x) => x.id === 'a')!.isStreaming).toBe(false)
+  })
+
+  it('after send→rekey→loadSessionMetas refresh, the session appears exactly once', async () => {
+    // 端到端锁住 rekey+刷新去重契约:done 回填真 id 后 loadSessionMetas 拉回
+    // 含该真 id 的 archive 列表,Map(真 id)与 archive(真 id)不得在 sessionList 双列。
+    const store = useChatStore()
+    // /api/sessions 返回含 real-7 的 archive(模拟 done 后落盘再刷新)
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(
+        JSON.stringify([{ thread_id: 'real-7', title: 'Persisted', updated_at: '2026-07-20T11:00:00Z', part_count: 2 }]),
+        { status: 200 },
+      ),
+    ))
+    vi.spyOn(useChatModule, 'streamChat').mockImplementation(
+      async (_body: any, onFrame: (f: Frame) => void) => {
+        onFrame({ type: 'answer_delta', session_id: 'real-7', seq: 0, text: 'hi' })
+        onFrame({ type: 'done', session_id: 'real-7', seq: 1 })
+      },
+    )
+    await store.send('go')
+    // loadSessionMetas 是 fire-and-forget,await 微任务让其 fetch 落地
+    await Promise.resolve(); await Promise.resolve()
+    const ids = store.sessionList.map((x) => x.id)
+    expect(ids.filter((i) => i === 'real-7')).toHaveLength(1)  // Map(真id)优先,archive 同 id 去重
+    expect(ids.filter((i) => i.startsWith('draft-'))).toHaveLength(0)  // 临时 id 已 rekey 删除
   })
 })
 
