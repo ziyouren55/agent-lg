@@ -371,6 +371,41 @@ describe('per-session draft & attachments', () => {
   })
 })
 
+describe('sessionList merge', () => {
+  beforeEach(() => { setActivePinia(createPinia()) })
+
+  it('merges archive metas and active map sessions, dedup by id', () => {
+    const store = useChatStore()
+    store.sessionMetas = [
+      { thread_id: 'real-1', title: 'Archived One', updated_at: '2026-07-20T10:00:00Z', part_count: 4 },
+      { thread_id: 'real-2', title: 'Archived Two', updated_at: '2026-07-20T09:00:00Z', part_count: 2 },
+    ]
+    // real-1 也在 Map 且在跑
+    const st = store.ensureSession('real-1'); st.isStreaming = true
+    // 临时新会话(未 archive)
+    const tmp = store.ensureSession('draft-9')
+    tmp.messages.push({ id: 'u1', role: 'user', text: 'brand new task here' })
+    const list = store.sessionList
+    const ids = list.map((x) => x.id)
+    expect(ids).toContain('real-1')
+    expect(ids).toContain('real-2')
+    expect(ids).toContain('draft-9')
+    // 去重:real-1 只出现一次
+    expect(ids.filter((i) => i === 'real-1')).toHaveLength(1)
+    // real-1 活跃态来自 Map
+    expect(list.find((x) => x.id === 'real-1')!.isStreaming).toBe(true)
+    // 临时会话 title 取首条 user 消息前缀
+    expect(list.find((x) => x.id === 'draft-9')!.title.length).toBeGreaterThan(0)
+  })
+
+  it('archive-only session is not marked streaming', () => {
+    const store = useChatStore()
+    store.sessionMetas = [{ thread_id: 'a', title: 'A', updated_at: '2026-07-20T10:00:00Z', part_count: 1 }]
+    const list = store.sessionList
+    expect(list.find((x) => x.id === 'a')!.isStreaming).toBe(false)
+  })
+})
+
 describe('per-session store structure', () => {
   beforeEach(() => { setActivePinia(createPinia()) })
 

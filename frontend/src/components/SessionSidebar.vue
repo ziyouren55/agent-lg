@@ -2,17 +2,20 @@
   <div class="session-sidebar">
     <div class="sidebar-header">
       <h2>Sessions</h2>
-      <button class="new-btn" @click="newSession">+ New</button>
+      <button class="new-btn" @click="store.clearSession()">+ New</button>
     </div>
     <ul class="session-list">
       <li
-        v-for="s in store.sessionMetas"
-        :key="s.thread_id"
-        :class="['session-item', { active: s.thread_id === store.currentSessionId }]"
-        @click="store.loadSession(s.thread_id)"
+        v-for="s in store.sessionList"
+        :key="s.id"
+        :class="['session-item', { active: s.id === store.currentSessionId }]"
+        @click="store.switchSession(s.id)"
       >
-        <span class="session-title">{{ s.title || s.thread_id.slice(0, 12) }}</span>
-        <span class="session-meta">{{ formatDate(s.updated_at) }}</span>
+        <span class="session-title">
+          <span v-if="s.isStreaming" class="streaming-dot" title="运行中">●</span>
+          {{ s.title }}
+        </span>
+        <span class="session-meta">{{ s.updated_at ? formatDate(s.updated_at) : '' }}</span>
       </li>
     </ul>
   </div>
@@ -27,10 +30,6 @@ const store = useChatStore()
 onMounted(() => {
   void store.loadSessionMetas()
 })
-
-function newSession(): void {
-  store.clearSession()
-}
 
 function formatDate(iso: string): string {
   try {
@@ -119,5 +118,22 @@ function formatDate(iso: string): string {
 .session-meta {
   font-size: 0.7rem;
   color: #6c7086;
+}
+
+.streaming-dot {
+  color: #a6e3a1;
+  font-size: 0.6rem;
+  margin-right: 4px;
+  animation: pulse 1.5s infinite;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
 }
 </style>

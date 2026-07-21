@@ -94,6 +94,25 @@ export const useChatStore = defineStore('chat', () => {
     return sessions.value.get(id)?.pendingAttachments ?? []
   })
 
+  const sessionList = computed<Array<{ id: string; title: string; isStreaming: boolean; isActive: boolean; updated_at?: string }>>(() => {
+    const out: Array<{ id: string; title: string; isStreaming: boolean; isActive: boolean; updated_at?: string }> = []
+    const seen = new Set<string>()
+    // 先放 Map 活跃会话(优先,含活跃态)
+    for (const [id, st] of sessions.value) {
+      const firstUser = st.messages.find((m) => m.role === 'user')
+      const meta = sessionMetas.value.find((m) => m.thread_id === id)
+      const title = meta?.title || (firstUser?.text ? firstUser.text.slice(0, 24) : '新会话')
+      out.push({ id, title, isStreaming: st.isStreaming, isActive: true, updated_at: meta?.updated_at })
+      seen.add(id)
+    }
+    // 再补 archive-only
+    for (const m of sessionMetas.value) {
+      if (seen.has(m.thread_id)) continue
+      out.push({ id: m.thread_id, title: m.title || m.thread_id.slice(0, 12), isStreaming: false, isActive: false, updated_at: m.updated_at })
+    }
+    return out
+  })
+
   function ensureSession(id: string): SessionState {
     let st = sessions.value.get(id)
     if (!st) {
@@ -428,6 +447,7 @@ export const useChatStore = defineStore('chat', () => {
     isStreaming,
     currentDraft,
     currentAttachments,
+    sessionList,
     ensureSession,
     loadSessionMetas,
     loadSession,
