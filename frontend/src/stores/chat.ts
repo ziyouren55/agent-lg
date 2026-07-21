@@ -82,6 +82,18 @@ export const useChatStore = defineStore('chat', () => {
     return sessions.value.get(id)?.isStreaming ?? false
   })
 
+  const currentDraft = computed<string>(() => {
+    const id = currentSessionId.value
+    if (id === null) return ''
+    return sessions.value.get(id)?.draft ?? ''
+  })
+
+  const currentAttachments = computed<Attachment[]>(() => {
+    const id = currentSessionId.value
+    if (id === null) return []
+    return sessions.value.get(id)?.pendingAttachments ?? []
+  })
+
   function ensureSession(id: string): SessionState {
     let st = sessions.value.get(id)
     if (!st) {
@@ -89,6 +101,32 @@ export const useChatStore = defineStore('chat', () => {
       sessions.value.set(id, st)
     }
     return st
+  }
+
+  function _ensureCurrent(): SessionState {
+    if (currentSessionId.value === null) {
+      const tempId = `draft-${++idCounter}`
+      ensureSession(tempId)
+      currentSessionId.value = tempId
+    }
+    return ensureSession(currentSessionId.value!)
+  }
+
+  function setDraft(text: string): void { _ensureCurrent().draft = text }
+
+  function addAttachments(atts: Attachment[]): void { _ensureCurrent().pendingAttachments.push(...atts) }
+
+  function removeAttachment(index: number): void {
+    const id = currentSessionId.value
+    if (id === null) return
+    sessions.value.get(id)?.pendingAttachments.splice(index, 1)
+  }
+
+  function clearAttachments(): void {
+    const id = currentSessionId.value
+    if (id === null) return
+    const st = sessions.value.get(id)
+    if (st) st.pendingAttachments = []
   }
 
   async function loadSessionMetas(): Promise<void> {
@@ -279,18 +317,19 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function send(text: string, attachments?: Attachment[]): Promise<void> {
-    // 全新会话:临时 id 占位
-    if (currentSessionId.value === null) {
-      const tempId = `draft-${++idCounter}`
-      ensureSession(tempId)
-      currentSessionId.value = tempId
-    }
-    const sid = currentSessionId.value!  // null 分支已建临时会话并赋值,此处必非 null
+    // 空输入 guard 先行:在 _ensureCurrent 之前,避免空发送建垃圾临时会话污染 Map/侧边栏
+    if (!text.trim() && (!attachments || attachments.length === 0)) return
+    // 全新会话或无当前会话:用 _ensureCurrent 建临时 id 占位
+    _ensureCurrent()
+    const sid = currentSessionId.value!  // _ensureCurrent 已保证非 null
     const st = ensureSession(sid)
-    if (st.isStreaming || (!text.trim() && (!attachments || attachments.length === 0))) return
+    if (st.isStreaming) return
     st.isStreaming = true
     // echo 用户消息(id 用自增 counter)
     st.messages.push({ id: `user-local-${++idCounter}`, role: 'user', text })
+    // 清草稿和附件
+    st.draft = ''
+    st.pendingAttachments = []
 
     const controller = new AbortController()
     st.abortController = controller
@@ -387,11 +426,17 @@ export const useChatStore = defineStore('chat', () => {
     currentSessionId,
     messages,
     isStreaming,
+    currentDraft,
+    currentAttachments,
     ensureSession,
     loadSessionMetas,
     loadSession,
     switchSession,
     send,
+    setDraft,
+    addAttachments,
+    removeAttachment,
+    clearAttachments,
     resolvePermission,
     clearSession,
     applyFrame,

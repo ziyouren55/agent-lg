@@ -102,6 +102,9 @@ describe('send with attachments', () => {
 
     // Verify streamChat was NOT called (filtered by guard)
     expect(streamChatMock).not.toHaveBeenCalled()
+    // guard 先于 _ensureCurrent:空发送不得建垃圾临时会话污染 Map/侧边栏
+    expect(store.sessions.size).toBe(0)
+    expect(store.currentSessionId).toBeNull()
   })
 
   it('rejects sending when text is whitespace-only and no attachments', async () => {
@@ -318,6 +321,53 @@ describe('multi-session behavior', () => {
     expect(store.sessions.has('arch-1')).toBe(true)
     expect(store.messages.some((m) => m.text === 'old q')).toBe(true)
     expect(store.messages.some((m) => m.markdown === 'old a')).toBe(true)
+  })
+})
+
+describe('per-session draft & attachments', () => {
+  beforeEach(() => { setActivePinia(createPinia()) })
+
+  it('draft is isolated per session and survives switching', () => {
+    const store = useChatStore()
+    store.setDraft('draft for A')          // null → 建临时会话
+    const idA = store.currentSessionId!
+    expect(store.currentDraft).toBe('draft for A')
+    // 新建 B
+    store.clearSession()
+    store.setDraft('draft for B')
+    const idB = store.currentSessionId!
+    expect(idA).not.toBe(idB)
+    expect(store.currentDraft).toBe('draft for B')
+    // 切回 A
+    store.currentSessionId = idA
+    expect(store.currentDraft).toBe('draft for A')
+  })
+
+  it('setDraft on null session creates a temp session', () => {
+    const store = useChatStore()
+    expect(store.currentSessionId).toBeNull()
+    store.setDraft('x')
+    expect(store.currentSessionId).not.toBeNull()
+    expect(store.currentSessionId!.startsWith('draft-')).toBe(true)
+  })
+
+  it('attachments are per-session', () => {
+    const store = useChatStore()
+    store.setDraft('')  // 建会话
+    const idA = store.currentSessionId!
+    store.addAttachments([{ ref: 'r1', mime: 'image/png' }])
+    expect(store.currentAttachments).toHaveLength(1)
+    store.clearSession()
+    store.setDraft('')
+    expect(store.currentAttachments).toHaveLength(0)  // B 独立
+    store.currentSessionId = idA
+    expect(store.currentAttachments).toHaveLength(1)  // A 还在
+  })
+
+  it('currentDraft is empty string when no current session', () => {
+    const store = useChatStore()
+    expect(store.currentDraft).toBe('')
+    expect(store.currentAttachments).toEqual([])
   })
 })
 

@@ -4,9 +4,9 @@
     <div class="main-panel">
       <MessageList class="message-area" />
       <div class="input-area" @dragover.prevent @drop.prevent="onDrop">
-        <div v-if="pendingAttachments.length > 0" class="attachment-list">
+        <div v-if="store.currentAttachments.length > 0" class="attachment-list">
           <span
-            v-for="(att, i) in pendingAttachments"
+            v-for="(att, i) in store.currentAttachments"
             :key="att.ref"
             class="attachment-chip"
           >
@@ -45,7 +45,7 @@
           />
           <button
             class="send-btn"
-            :disabled="store.isStreaming || (!draft.trim() && pendingAttachments.length === 0)"
+            :disabled="store.isStreaming || (!draft.trim() && store.currentAttachments.length === 0)"
             @click="submit"
           >
             {{ store.isStreaming ? '…' : 'Send' }}
@@ -57,27 +57,26 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import SessionSidebar from './components/SessionSidebar.vue'
 import MessageList from './components/MessageList.vue'
 import { useChatStore } from './stores/chat'
 import { uploadFile } from './composables/useChat'
-import type { Attachment } from './composables/useChat'
 
 const store = useChatStore()
-const draft = ref('')
+const draft = computed({
+  get: () => store.currentDraft,
+  set: (v: string) => store.setDraft(v),
+})
 const inputEl = ref<HTMLTextAreaElement | null>(null)
 const fileInputEl = ref<HTMLInputElement | null>(null)
-const pendingAttachments = ref<Attachment[]>([])
 const isUploading = ref(false)
 const uploadError = ref<string | null>(null)
 
 async function submit(): Promise<void> {
   const text = draft.value.trim()
-  if ((!text && pendingAttachments.value.length === 0) || store.isStreaming) return
-  const attachments = pendingAttachments.value.length > 0 ? [...pendingAttachments.value] : undefined
-  draft.value = ''
-  pendingAttachments.value = []
+  if ((!text && store.currentAttachments.length === 0) || store.isStreaming) return
+  const attachments = store.currentAttachments.length > 0 ? [...store.currentAttachments] : undefined
   uploadError.value = null
   resetResize()
   await store.send(text, attachments)
@@ -92,7 +91,7 @@ async function handleFiles(files: FileList | File[]): Promise<void> {
     )
     for (const r of results) {
       if (r.status === 'fulfilled') {
-        pendingAttachments.value.push(r.value)
+        store.addAttachments([r.value])
       } else {
         uploadError.value = r.reason instanceof Error ? r.reason.message : String(r.reason)
       }
@@ -118,7 +117,7 @@ function onDrop(evt: DragEvent): void {
 }
 
 function removeAttachment(index: number): void {
-  pendingAttachments.value.splice(index, 1)
+  store.removeAttachment(index)
 }
 
 function autoResize(): void {
