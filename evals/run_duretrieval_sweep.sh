@@ -4,6 +4,8 @@
 # 前置(已完成):evals/load_duretrieval.py 已 build 好 duretrieval 独立索引
 #   (RAG_QDRANT_COLLECTION=duretrieval,5000 篇子库,300 query)。
 #
+# 注意:跑 hybrid 档(⑥⑦)前,需先用 RAG_HYBRID_ENABLED=true 重 build 带 sparse 的索引。
+#
 # 用法:
 #   cd <项目根>
 #   nohup bash evals/run_duretrieval_sweep.sh > evals/runs/duretrieval-sweep.log 2>&1 &
@@ -61,9 +63,19 @@ run "⑤ multi-query + rerank(top_n=20)" \
     RAG_QUERY_REWRITE_ENABLED=true RAG_REWRITE_STRATEGY=multi_query \
     RAG_RERANK_ENABLED=true RAG_RERANK_TOP_N=20
 
+# ⑥ hybrid(向量+BM25),无 rerank —— 单独看 hybrid 召回贡献
+run "⑥ hybrid(向量+BM25)" \
+    RAG_QUERY_REWRITE_ENABLED=false RAG_RERANK_ENABLED=false RAG_HYBRID_ENABLED=true
+
+# ⑦ hybrid + rerank —— hybrid 宽候选喂 rerank(注:需先做 rerank timeout 加固,
+#    否则 LLMReranker 无超时可能 hang,见 todo.md:14)
+run "⑦ hybrid + rerank(top_n=20)" \
+    RAG_QUERY_REWRITE_ENABLED=false RAG_HYBRID_ENABLED=true \
+    RAG_RERANK_ENABLED=true RAG_RERANK_TOP_N=20
+
 echo ""
 echo "════════════════════════════════════════════════════"
 echo "✅ 全部跑完 $(date)"
-echo "结果已 append 到 evals/runs/history.jsonl(dataset=duretrieval 的 5 条)。"
+echo "结果已 append 到 evals/runs/history.jsonl(dataset=duretrieval 的 7 条)。"
 echo "把本 log 或 history.jsonl 给 Claude 解读。"
 echo "════════════════════════════════════════════════════"

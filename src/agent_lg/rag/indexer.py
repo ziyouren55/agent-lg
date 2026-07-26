@@ -22,7 +22,13 @@ from pathlib import Path
 from typing import Iterator
 
 from agent_lg.rag.metadata import path_prefixes, section_prefixes
-from agent_lg.rag.service import build_embedder, build_parser, build_splitter, build_store
+from agent_lg.rag.service import (
+    build_embedder,
+    build_parser,
+    build_splitter,
+    build_sparse_retriever,
+    build_store,
+)
 from agent_lg.rag.settings import RagSettings
 from agent_lg.rag.splitter import Chunk
 
@@ -149,6 +155,18 @@ def build_index(
         vectors = embedder.embed_documents(embed_inputs)
         metadatas = [_chunk_meta(new_chunks[i]) for i in add_ids]
         store.add(ids=add_ids, vectors=vectors, metadatas=metadatas)
+
+    # hybrid:全量喂 sparse(rank_bm25 无增量、Qdrant sparse 随 update_vectors 覆盖,
+    # 不复用 dense 的 to_add diff)。sparse 失败不阻断 build(纯增强层)。
+    sparse = build_sparse_retriever(settings)
+    if sparse is not None:
+        try:
+            all_ids = list(new_chunks.keys())
+            texts = [new_chunks[i].text for i in all_ids]
+            metadatas_all = [_chunk_meta(new_chunks[i]) for i in all_ids]
+            sparse.index(all_ids, texts, metadatas_all)
+        except Exception:  # noqa: BLE001 — sparse 索引失败不阻断 dense build
+            _logger.warning("sparse 索引构建失败,跳过(dense 已建)", exc_info=True)
 
     return BuildStats(
         added=len(to_add), deleted=len(to_delete), unchanged=len(unchanged)

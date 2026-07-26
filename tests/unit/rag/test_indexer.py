@@ -179,6 +179,88 @@ class TestBuildIndexDiff:
         assert any("bad.md" in rec.message for rec in caplog.records)
 
 
+class TestHybridSparse:
+    def test_build_index_feeds_sparse_when_hybrid(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """hybrid 开时,build_index 把全量 chunk 喂 sparse.index。"""
+        from agent_lg.rag import indexer as idx_mod
+
+        fed: dict[str, list[str]] = {}
+
+        class _FakeSparse:
+            def index(
+                self,
+                ids: list[str],
+                texts: list[str],
+                metadatas: list[dict[str, object]],
+            ) -> None:
+                fed["ids"] = list(ids)
+                fed["texts"] = list(texts)
+
+        # fake store + embedder (与其他 TestBuildIndexDiff 测试同范式)
+        store = FakeStore()
+        embedder = FakeEmbedder()
+        monkeypatch.setattr(idx_mod, "build_store", lambda settings, *, fresh: store)
+        monkeypatch.setattr(idx_mod, "build_embedder", lambda settings: embedder)
+        monkeypatch.setattr(idx_mod, "build_sparse_retriever", lambda s: _FakeSparse())
+
+        # 造一个 md 文件
+        src = tmp_path / "docs"
+        src.mkdir()
+        (src / "a.md").write_text("# Title\n\ncancel token content", encoding="utf-8")
+
+        from agent_lg.rag.settings import RagSettings
+
+        s = RagSettings(
+            embedding_base_url="http://x",
+            embedding_api_key="k",
+            hybrid_enabled=True,
+            chroma_path=tmp_path / "chroma",
+        )
+        idx_mod.build_index([src], settings=s)
+
+        assert fed.get("ids"), "sparse.index 未被调用或 ids 为空"
+        assert any(
+            "cancel token" in t for t in fed.get("texts", [])
+        ), "sparse.index 未收到预期文本"
+
+    def test_build_index_skips_sparse_when_hybrid_off(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """hybrid 关时,build_index 不调用 sparse.index。"""
+        from agent_lg.rag import indexer as idx_mod
+
+        sparse_called = {"called": False}
+
+        class _FakeSparse:
+            def index(self, ids, texts, metadatas) -> None:  # type: ignore[override]
+                sparse_called["called"] = True
+
+        store = FakeStore()
+        embedder = FakeEmbedder()
+        monkeypatch.setattr(idx_mod, "build_store", lambda settings, *, fresh: store)
+        monkeypatch.setattr(idx_mod, "build_embedder", lambda settings: embedder)
+        # hybrid 关时 build_sparse_retriever 返回 None
+        monkeypatch.setattr(idx_mod, "build_sparse_retriever", lambda s: None)
+
+        src = tmp_path / "docs"
+        src.mkdir()
+        (src / "a.md").write_text("# Title\n\nbody", encoding="utf-8")
+
+        from agent_lg.rag.settings import RagSettings
+
+        s = RagSettings(
+            embedding_base_url="http://x",
+            embedding_api_key="k",
+            hybrid_enabled=False,
+            chroma_path=tmp_path / "chroma",
+        )
+        idx_mod.build_index([src], settings=s)
+
+        assert not sparse_called["called"], "hybrid 关时不应调用 sparse.index"
+
+
 class TestEmbedTextSwitch:
     def test_default_does_not_prepend_section(
         self, tmp_path: Path, rag_settings: RagSettings, fake_store: FakeStore
