@@ -266,3 +266,73 @@ def test_same_source_section_multiple_chunks_not_collapsed() -> None:
     chunks = r.retrieve("q")
     assert len(chunks) == 3  # 3 块都保留,不折叠
     assert [c.text for c in chunks] == ["块1", "块2", "块3"]
+
+
+# ── sparse 腿 ─────────────────────────────────────────────────────────────────
+
+
+def test_sparse_leg_results_enter_fusion():
+    # 注入 fake dense + fake sparse,断言 sparse 命中进了最终结果
+    from agent_lg.rag.pipeline import Retriever
+    from agent_lg.rag.store import Hit
+
+    class _FakeEmbedder:
+        def embed_query(self, q):
+            return [0.1, 0.2]
+
+    class _FakeStore:
+        def query(self, vector, k, *, where=None):
+            return [Hit(id="d1", score=0.9,
+                        metadata={"source": "dense.md", "section": "", "text": "dense hit"})]
+
+    class _FakeSparse:
+        def query(self, query, k, *, where=None):
+            return [Hit(id="s1", score=5.0,
+                        metadata={"source": "sparse.md", "section": "", "text": "sparse hit"})]
+
+    r = Retriever(embedder=_FakeEmbedder(), store=_FakeStore(), top_k=5, sparse=_FakeSparse())
+    out = r.retrieve("q")
+    sources = {c.source for c in out}
+    assert "dense.md" in sources
+    assert "sparse.md" in sources  # sparse 腿进了融合
+
+
+def test_sparse_leg_failure_degrades_to_dense():
+    from agent_lg.rag.pipeline import Retriever
+    from agent_lg.rag.store import Hit
+
+    class _FakeEmbedder:
+        def embed_query(self, q):
+            return [0.1, 0.2]
+
+    class _FakeStore:
+        def query(self, vector, k, *, where=None):
+            return [Hit(id="d1", score=0.9,
+                        metadata={"source": "dense.md", "section": "", "text": "dense hit"})]
+
+    class _BoomSparse:
+        def query(self, query, k, *, where=None):
+            raise RuntimeError("sparse down")
+
+    r = Retriever(embedder=_FakeEmbedder(), store=_FakeStore(), top_k=5, sparse=_BoomSparse())
+    out = r.retrieve("q")  # 不崩
+    assert {c.source for c in out} == {"dense.md"}  # dense 照常
+
+
+def test_no_sparse_behaves_as_before():
+    # sparse=None 时行为与现状一致(单腿 dense 透传)
+    from agent_lg.rag.pipeline import Retriever
+    from agent_lg.rag.store import Hit
+
+    class _FakeEmbedder:
+        def embed_query(self, q):
+            return [0.1, 0.2]
+
+    class _FakeStore:
+        def query(self, vector, k, *, where=None):
+            return [Hit(id="d1", score=0.9,
+                        metadata={"source": "dense.md", "section": "", "text": "hit"})]
+
+    r = Retriever(embedder=_FakeEmbedder(), store=_FakeStore(), top_k=5)
+    out = r.retrieve("q")
+    assert [c.source for c in out] == ["dense.md"]

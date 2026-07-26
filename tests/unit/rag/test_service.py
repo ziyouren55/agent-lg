@@ -182,3 +182,67 @@ class TestBuildParserAndSplitter:
         assert isinstance(splitter, Splitter)
         assert splitter._chunk_size == 256
         assert splitter._chunk_overlap == 30
+
+
+# ── build_analyzer / build_sparse_retriever ──────────────────────────────────
+
+
+def test_build_analyzer_defaults_jieba(monkeypatch):
+    monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "http://x")
+    monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "k")
+    from agent_lg.rag.service import build_analyzer
+    from agent_lg.rag.settings import RagSettings
+    from agent_lg.rag.sparse.analyzer import JiebaAnalyzer
+
+    assert isinstance(build_analyzer(RagSettings()), JiebaAnalyzer)
+
+
+def test_build_analyzer_falls_back_when_jieba_missing(monkeypatch):
+    monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "http://x")
+    monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "k")
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *a, **kw):
+        if name == "jieba":
+            raise ImportError("no jieba")
+        return real_import(name, *a, **kw)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    from agent_lg.rag.service import build_analyzer
+    from agent_lg.rag.settings import RagSettings
+    from agent_lg.rag.sparse.analyzer import WhitespaceAnalyzer
+
+    assert isinstance(build_analyzer(RagSettings()), WhitespaceAnalyzer)
+
+
+def test_build_sparse_retriever_disabled_returns_none(monkeypatch):
+    monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "http://x")
+    monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "k")
+    from agent_lg.rag.service import build_sparse_retriever
+    from agent_lg.rag.settings import RagSettings
+
+    assert build_sparse_retriever(RagSettings(hybrid_enabled=False)) is None
+
+
+def test_build_sparse_retriever_chroma(monkeypatch, tmp_path):
+    monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "http://x")
+    monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "k")
+    from agent_lg.rag.service import build_sparse_retriever
+    from agent_lg.rag.settings import RagSettings
+    from agent_lg.rag.sparse.bm25_store import ChromaSparseRetriever
+
+    s = RagSettings(hybrid_enabled=True, store_backend="chroma", bm25_path=tmp_path / "b")
+    assert isinstance(build_sparse_retriever(s), ChromaSparseRetriever)
+
+
+def test_build_sparse_retriever_qdrant(monkeypatch, tmp_path):
+    monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "http://x")
+    monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "k")
+    from agent_lg.rag.service import build_sparse_retriever
+    from agent_lg.rag.settings import RagSettings
+    from agent_lg.rag.sparse.qdrant_sparse import QdrantSparseRetriever
+
+    s = RagSettings(hybrid_enabled=True, store_backend="qdrant", qdrant_path=tmp_path / "q")
+    assert isinstance(build_sparse_retriever(s), QdrantSparseRetriever)

@@ -15,6 +15,7 @@ from agent_lg.rag.models import RetrievedChunk
 from agent_lg.rag.rerank.base import Reranker
 from agent_lg.rag.rewrite.base import QueryRewriter
 from agent_lg.rag.rewrite.fuse import rrf_fuse
+from agent_lg.rag.sparse.base import SparseRetriever
 from agent_lg.rag.store import Hit, MetadataFilter, VectorStore
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,7 @@ class Retriever:
         self, embedder: Embedder, store: VectorStore, *, top_k: int,
         reranker: Reranker | None = None, rerank_fetch_k: int | None = None,
         rewriter: QueryRewriter | None = None,
+        sparse: SparseRetriever | None = None, sparse_top_k: int = 0,
     ) -> None:
         self._embedder = embedder
         self._store = store
@@ -50,6 +52,8 @@ class Retriever:
         # None → 不扩召回(只对 top_k 条重排,退化为窄池,rerank 提升空间有限)。
         self._rerank_fetch_k = rerank_fetch_k
         self._rewriter = rewriter
+        self._sparse = sparse
+        self._sparse_top_k = sparse_top_k
 
     def retrieve(
         self, query: str, *, top_k: int | None = None, where: MetadataFilter | None = None
@@ -77,6 +81,16 @@ class Retriever:
                 groups.append([_hit_to_chunk(h) for h in hits])
             except Exception:  # noqa: BLE001 — 单腿失败降级,剩余腿继续
                 logger.warning("multi-query 某腿检索失败,跳过", exc_info=True)
+
+        # sparse 腿(hybrid):用原 query(BM25 判词面,改写变体对词法召回无益且稀释),
+        # 作为又一个 group 平权进 rrf_fuse。失败降级:跳过 sparse,dense 腿照常。
+        if self._sparse is not None:
+            sparse_k = self._sparse_top_k or fetch_k
+            try:
+                hits = self._sparse.query(query, sparse_k, where=eff_where)
+                groups.append([_hit_to_chunk(h) for h in hits])
+            except Exception:  # noqa: BLE001 — sparse 腿失败降级,dense 腿继续
+                logger.warning("sparse 腿检索失败,跳过", exc_info=True)
 
         # 3. RRF 融合去重(单组透传),截到 fetch_k
         chunks = rrf_fuse(groups)[:fetch_k] if groups else []
