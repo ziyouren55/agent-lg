@@ -1,5 +1,8 @@
 """QdrantSparseRetriever 端到端:真 Qdrant 同 collection,dense 先建 sparse 后追加。"""
 
+import pytest
+
+from agent_lg.errors.types import ConfigError
 from agent_lg.rag.settings import RagSettings
 from agent_lg.rag.sparse.analyzer import WhitespaceAnalyzer
 from agent_lg.rag.sparse.qdrant_sparse import QdrantSparseRetriever
@@ -56,3 +59,22 @@ def test_qdrant_sparse_filter(tmp_path):
     sparse.index(ids=["c1", "c2"], texts=["token here", "token there"], metadatas=metas)
     hits = sparse.query("token", 5, where=MetadataFilter(source_prefix="docs"))
     assert [h.id for h in hits] == ["c1"]
+
+
+def test_qdrant_sparse_index_raises_config_error_when_no_sparse_config(tmp_path):
+    """collection 建于 hybrid 关时(无 sparse config),调 index 应抛 ConfigError。"""
+    s = _settings(tmp_path)
+    # with_sparse=False —— 建没有 sparse vector 配置的 collection
+    store = QdrantStore(s, fresh=True, with_sparse=False)
+    store.add(
+        ids=["c1"],
+        vectors=[[0.1, 0.2, 0.3, 0.4]],
+        metadatas=[{"source": "a.md", "section": "", "text": "hello", "source_prefixes": ["a.md"]}],
+    )
+    sparse = QdrantSparseRetriever(s, analyzer=WhitespaceAnalyzer())
+    with pytest.raises(ConfigError, match="--rebuild"):
+        sparse.index(
+            ids=["c1"],
+            texts=["hello"],
+            metadatas=[{"source": "a.md", "section": "", "text": "hello", "source_prefixes": ["a.md"]}],
+        )

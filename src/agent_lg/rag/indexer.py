@@ -31,6 +31,7 @@ from agent_lg.rag.service import (
 )
 from agent_lg.rag.settings import RagSettings
 from agent_lg.rag.splitter import Chunk
+from agent_lg.errors.types import ConfigError
 
 _logger = logging.getLogger(__name__)
 
@@ -165,6 +166,8 @@ def build_index(
             texts = [new_chunks[i].text for i in all_ids]
             metadatas_all = [_chunk_meta(new_chunks[i]) for i in all_ids]
             sparse.index(all_ids, texts, metadatas_all)
+        except ConfigError:
+            raise  # 配置错误响亮传播,要求用户 --rebuild
         except Exception:  # noqa: BLE001 — sparse 索引失败不阻断 dense build
             _logger.warning("sparse 索引构建失败,跳过(dense 已建)", exc_info=True)
 

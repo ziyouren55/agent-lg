@@ -17,6 +17,7 @@ import pickle
 from collections import Counter
 from pathlib import Path
 
+from agent_lg.errors.types import ConfigError
 from agent_lg.rag.settings import RagSettings
 from agent_lg.rag.sparse.analyzer import Analyzer
 from agent_lg.rag.sparse.vocab import Vocab, compute_idf, to_sparse_vector
@@ -106,6 +107,17 @@ class QdrantSparseRetriever:
                 )
             )
         if updates:
+            # 检测 collection 是否有 sparse vector "text" 配置——防止 collection 建于
+            # hybrid 关闭时、后来开 hybrid 但未 --rebuild 的静默失败场景。
+            sparse_cfg = (
+                self._client.get_collection(self._collection)
+                .config.params.sparse_vectors
+            )
+            if not sparse_cfg or "text" not in sparse_cfg:
+                raise ConfigError(
+                    "Qdrant collection 未配置 sparse 向量(hybrid 需要)。"
+                    "该 collection 可能建于 hybrid 关闭时。请用 --rebuild 重建索引以启用 hybrid。"
+                )
             # update_vectors 只追加 sparse,保留 dense(见 plan 现状锚点3)
             self._client.update_vectors(
                 collection_name=self._collection, points=updates
