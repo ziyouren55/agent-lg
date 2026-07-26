@@ -36,6 +36,8 @@ def test_index_then_query_ranks_term_match_first(tmp_path):
     )
     hits = r.query("cancel token", 5)
     assert hits[0].id == "c1"  # 含 cancel+token,分最高
+    # 不含 query 词的 c2(hello world,精确 0 分)不应出现在结果里
+    assert "c2" not in {h.id for h in hits}
     # score 降序
     scores = [h.score for h in hits]
     assert scores == sorted(scores, reverse=True)

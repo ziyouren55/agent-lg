@@ -79,15 +79,21 @@ class ChromaSparseRetriever:
         scores = bm25.get_scores(self._analyzer.analyze(query))
         ids, metas = data["ids"], data["metadatas"]
         # 组装 (id, score, meta),按 score 降序;filter 非空时应用层筛。
-        # 注意:rank_bm25 的 BM25Okapi IDF 对高频词可能为负(常见词在全语料中判别力低),
-        # 不做 score<=0 截断——截断会在 filter 场景把匹配文档过滤掉(两文档都含同一词
-        # → IDF 为负 → score 均为负 → 过滤后空集,filter 命中失效)。排序本身保证
-        # 相关文档排前面,调用方按 k 截取即可。
+        # BM25Okapi 分数语义:
+        #   正分  → 含 query 词且词较罕见,强命中,保留。
+        #   负分  → 含 query 词但词在全语料太普遍(IDF 为负),弱命中但仍是真命中,保留
+        #           (不用 <=0 截断——会误杀负分真命中,导致 filter 场景两文档都含同一词
+        #            时 score 均为负,过滤后空集,filter 命中失效)。
+        #   精确0 → 一个 query 词都没命中(所有词 TF=0),纯无关文档,丢弃,
+        #           否则无关文档进候选池稀释下游 RRF/rerank。
         ranked = sorted(
             zip(ids, scores, metas), key=lambda t: t[1], reverse=True
         )
         out: list[Hit] = []
         for cid, score, meta in ranked:
+            # 丢 score==0(query 词一个没命中=纯无关);留负分(含词但词太普遍的弱判别真命中)
+            if score == 0:
+                continue
             if where is not None and not where.is_empty() and not _prefixes_match(meta, where):
                 continue
             out.append(Hit(id=cid, score=float(score), metadata=dict(meta)))
