@@ -58,7 +58,7 @@ def build_store(settings: RagSettings, *, fresh: bool = False) -> VectorStore:
     if settings.store_backend == "qdrant":
         from agent_lg.rag.store import QdrantStore
 
-        return QdrantStore(settings, fresh=fresh)
+        return QdrantStore(settings, fresh=fresh, with_sparse=settings.hybrid_enabled)
     return ChromaStore(settings, fresh=fresh)
 
 

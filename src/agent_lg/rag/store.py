@@ -257,7 +257,9 @@ class QdrantStore:
     清空(在复用 client 上做,不动 path 目录、不需释放文件锁)。
     """
 
-    def __init__(self, settings: RagSettings, *, fresh: bool = False) -> None:
+    def __init__(
+        self, settings: RagSettings, *, fresh: bool = False, with_sparse: bool = False
+    ) -> None:
         from qdrant_client.models import Distance, VectorParams
 
         if settings.qdrant_url:
@@ -279,11 +281,15 @@ class QdrantStore:
             self._client.delete_collection(self._collection)
             exists = False
         if not exists:
+            from qdrant_client.models import SparseVectorParams
+
+            sparse_config = {"text": SparseVectorParams()} if with_sparse else None
             self._client.create_collection(
                 collection_name=self._collection,
                 vectors_config=VectorParams(
                     size=settings.embedding_dim, distance=Distance.COSINE
                 ),
+                sparse_vectors_config=sparse_config,
             )
             # 过滤字段建 keyword index（list payload 成员等值匹配用）。
             # 注：嵌入式/本地 Qdrant 下 index 是 no-op（会 warn "no effect in local

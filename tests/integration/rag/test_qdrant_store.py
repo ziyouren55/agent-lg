@@ -150,3 +150,25 @@ class TestCloseQdrantClients:
         assert len(hits) == 1
         assert hits[0].id == "a1b2c3d4e5f60718"
         close_qdrant_clients()  # 收尾
+
+
+def test_qdrant_store_with_sparse_creates_sparse_config(tmp_path):
+    from agent_lg.rag.settings import RagSettings
+    from agent_lg.rag.store import QdrantStore
+
+    s = RagSettings(
+        embedding_base_url="http://x", embedding_api_key="k",
+        store_backend="qdrant", qdrant_path=tmp_path / "qd",
+        qdrant_collection="t_sparse", embedding_dim=4,
+    )
+    store = QdrantStore(s, fresh=True, with_sparse=True)
+    # 建库后 dense add/query 仍正常(匿名 dense 未受影响)
+    store.add(
+        ids=["c1"], vectors=[[0.1, 0.2, 0.3, 0.4]],
+        metadatas=[{"source": "a", "section": "", "text": "hello"}],
+    )
+    hits = store.query([0.1, 0.2, 0.3, 0.4], k=5)
+    assert hits and hits[0].id == "c1"
+    # collection 含 sparse 配置
+    info = store._client.get_collection("t_sparse")
+    assert "text" in (info.config.params.sparse_vectors or {})
