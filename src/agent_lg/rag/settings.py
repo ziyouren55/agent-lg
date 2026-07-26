@@ -61,6 +61,14 @@ class RagSettings(BaseSettings):
     store_backend: str = Field(default="chroma", alias="RAG_STORE_BACKEND")
     # "chroma" | "qdrant"
 
+    # hybrid 检索(BM25 词法腿 + 向量腿 RRF 融合)。默认关:多一层索引与检索开销,
+    # 评测显式开做对照(对齐 rerank/rewrite 开关纪律)。
+    hybrid_enabled: bool = Field(default=False, alias="RAG_HYBRID_ENABLED")
+    # Chroma 侧自建 rank_bm25 旁路索引的落盘目录(Qdrant 侧不用,走同 collection sparse)
+    bm25_path: Path = Field(default=Path(".bm25"), alias="RAG_BM25_PATH")
+    # sparse 腿召回宽度;0 = 复用 dense 的 fetch_k(与向量腿同宽,喂 rerank 前对齐)
+    sparse_top_k: int = Field(default=0, alias="RAG_SPARSE_TOP_K")
+
     # Qdrant 配置(store_backend="qdrant" 时用)
     qdrant_path: Path = Field(default=Path(".qdrant"), alias="RAG_QDRANT_PATH")
     # 嵌入式本地目录
