@@ -11,7 +11,7 @@
 
 ## RAG 检索增强 backlog
 
-- [ ] **duretrieval sweep 重跑(先加超时保护)**:外部标准集(C-MTEB/DuRetrieval,300 题多答案)sweep 首跑在 rerank 档卡死——`LLMReranker` 的 LLM 调用无超时,单次 hang 卡死整评测。重跑前先给 rerank LLM 调用加 timeout(或 sweep 每档 timeout 包裹)。数据集+脚本已备(`evals/load_duretrieval.py` / `run_duretrieval_sweep.sh`)。
+- [ ] **duretrieval sweep 重跑**:外部标准集(C-MTEB/DuRetrieval,300 题多答案)sweep 首跑在 rerank 档卡死。**rerank 超时保护已加**(`RAG_RERANK_TIMEOUT_SEC`,2026-07-27,见 changelog)+ 题级并发已加,现在可低成本重跑。数据集+脚本已备(`evals/load_duretrieval.py` / `run_duretrieval_sweep.sh`;可参照新增的 `run_mydocs_sweep.sh` 加 --strategy/--concurrency)。
 - [ ] **rewrite 高级策略**:`QueryRewriter` 接口已容纳 decomposition/step-back/HyDE/self-query(加实现=加类+build 分支);`rewrite_strategy` 收敛成 enum。注:首轮 normalize/multi-query 实测边际/负收益,远不及 rerank(默认关保留)。
 - [ ] **rerank 深化**:cross-encoder 本地 reranker(公司无 rerank API/避 torch 时)、rerank API reranker(公司暴露后)、规则约束层 rerank;recall@1=0.50 精排头部诊断。build_reranker 开关已预留。
 

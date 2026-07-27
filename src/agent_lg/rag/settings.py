@@ -47,6 +47,9 @@ class RagSettings(BaseSettings):
     # 精排后收窄到 top_k。宽召回是 rerank 真正提升 recall@k 的关键(否则只在
     # top_k 条内重排,提升空间有限)。仅 rerank_enabled=True 时生效。
     rerank_top_n: int = Field(default=20, alias="RAG_RERANK_TOP_N")
+    # rerank LLM 调用的墙钟超时上界(秒)。同步 invoke 无超时,批量评测单次网关 hang
+    # 会卡死整流程;超时退回向量原序(纯优化层降级)。网关延迟不同可调。
+    rerank_timeout_sec: float = Field(default=30.0, alias="RAG_RERANK_TIMEOUT_SEC")
 
     # 实验开关:embedding 文本是否拼 section 前缀
     embed_with_section: bool = Field(default=False, alias="RAG_EMBED_WITH_SECTION")
@@ -60,6 +63,14 @@ class RagSettings(BaseSettings):
     # 向量库后端选择
     store_backend: str = Field(default="chroma", alias="RAG_STORE_BACKEND")
     # "chroma" | "qdrant"
+
+    # hybrid 检索(BM25 词法腿 + 向量腿 RRF 融合)。默认关:多一层索引与检索开销,
+    # 评测显式开做对照(对齐 rerank/rewrite 开关纪律)。
+    hybrid_enabled: bool = Field(default=False, alias="RAG_HYBRID_ENABLED")
+    # Chroma 侧自建 rank_bm25 旁路索引的落盘目录(Qdrant 侧不用,走同 collection sparse)
+    bm25_path: Path = Field(default=Path(".bm25"), alias="RAG_BM25_PATH")
+    # sparse 腿召回宽度;0 = 复用 dense 的 fetch_k(与向量腿同宽,喂 rerank 前对齐)
+    sparse_top_k: int = Field(default=0, alias="RAG_SPARSE_TOP_K")
 
     # Qdrant 配置(store_backend="qdrant" 时用)
     qdrant_path: Path = Field(default=Path(".qdrant"), alias="RAG_QDRANT_PATH")

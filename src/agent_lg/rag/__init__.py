@@ -24,6 +24,7 @@ from agent_lg.rag.indexer import BuildStats, build_index
 from agent_lg.rag.models import RetrievedChunk
 from agent_lg.rag.service import build_retriever
 from agent_lg.rag.settings import RagSettings
+from agent_lg.rag.sparse.base import SparseRetriever
 from agent_lg.rag.store import ChromaStore, Hit, VectorStore
 
 if TYPE_CHECKING:
@@ -35,6 +36,7 @@ __all__ = [
     "Hit",
     "RagSettings",
     "RetrievedChunk",
+    "SparseRetriever",
     "VectorStore",
     "build_index",
     "build_retriever",

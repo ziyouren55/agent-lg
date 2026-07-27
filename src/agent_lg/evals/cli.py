@@ -60,24 +60,32 @@ def run_retrieval_cli(
     commit: str,
     datasets_root: Path | None = None,
     search_fn=None,
+    strategy: str = "",
+    concurrency: int = 1,
 ) -> RetrievalResult:
     """A 层评测编排(可测):加载→评测→写 history+详细→打印 diff。now/commit 注入。"""
     ds = load_dataset(dataset_name, root=datasets_root)
     kwargs = {} if search_fn is None else {"search_fn": search_fn}
-    result = run_retrieval(ds, top_k=top_k, k_values=k_values, **kwargs)
+    result = run_retrieval(
+        ds, top_k=top_k, k_values=k_values, concurrency=concurrency, **kwargs
+    )
 
     entry = HistoryEntry(
         timestamp=now, git_commit=commit, layer="retrieval",
-        dataset=dataset_name, top_k=top_k, metrics=result.macro,
+        dataset=dataset_name, top_k=top_k, metrics=result.macro, strategy=strategy,
     )
-    prev = last_entry("retrieval", dataset_name, history_path=runs_dir / "history.jsonl")
+    prev = last_entry(
+        "retrieval", dataset_name, history_path=runs_dir / "history.jsonl",
+        strategy=strategy,
+    )
     append_history(entry, history_path=runs_dir / "history.jsonl")
     write_detail(
         result.model_dump(),
         path=runs_dir / f"{_ts_for_filename(now)}-retrieval-{dataset_name}.json",
     )
 
-    print(f"\n retrieval 评测 · dataset={dataset_name} · top_k={top_k} · {commit}\n")
+    label = f" · {strategy}" if strategy else ""
+    print(f"\n retrieval 评测 · dataset={dataset_name}{label} · top_k={top_k} · {commit}\n")
     print(render_diff(result.macro, prev.metrics if prev else None))
     print()
     return result
@@ -236,6 +244,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--dataset", required=True)
     r.add_argument("--top-k", type=int, default=5)
     r.add_argument("--k-values", default="1,3,5", help="逗号分隔,如 1,3,5")
+    r.add_argument("--strategy", default="", help="策略档名(sweep 用,如 baseline/hybrid)")
+    r.add_argument("--concurrency", type=int, default=1, help="题级并发线程数(默认 1 串行)")
 
     ra = sub.add_parser("ragas", help="B 层 ragas 评测")
     ra.add_argument("--dataset", required=True)
@@ -248,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
             run_retrieval_cli(
                 args.dataset, top_k=args.top_k, k_values=k_values,
                 runs_dir=_DEFAULT_RUNS, now=now_iso(), commit=git_commit(),
+                strategy=args.strategy, concurrency=args.concurrency,
             )
         finally:
             from agent_lg.rag.store import close_qdrant_clients

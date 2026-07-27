@@ -7,6 +7,7 @@ LangChain 的 Embeddings 接口要求 embed_documents / embed_query。
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import struct
 from pathlib import Path
 
@@ -216,3 +217,109 @@ class TestBuildAndSearchQdrant:
         assert second.unchanged >= 1
         assert second.added >= 1
         assert second.deleted >= 1
+
+
+# ---------------------------------------------------------------------------
+# Chroma hybrid 端到端
+# ---------------------------------------------------------------------------
+
+# jieba 缺失时走 xfail(strict=True),不许静默 skip(三条红线)。
+# 本环境已装 jieba,应正常 pass。
+_jieba_missing = importlib.util.find_spec("jieba") is None
+
+
+@pytest.mark.xfail(
+    _jieba_missing,
+    strict=True,
+    reason="需 jieba:运行 `uv add jieba` 安装后重跑",
+)
+class TestChromaHybrid:
+    """hybrid 开:术语型 query 命中纯 dense 可能漏的 chunk。真 build+search。
+
+    dense 侧 embedder 用 FakeEmbeddings(sha256 固定向量)——术语型 query 与
+    目标 chunk 的 dense 相似度取决于 hash 巧合,无法保证排前。
+    sparse 腿(真 rank_bm25 + jieba 分词)对术语精确匹配打高分,补回目标 chunk。
+    断言:hybrid on 时 search 结果包含术语精确匹配的 chunk。
+    """
+
+    def test_chroma_hybrid_recovers_term_match(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """hybrid 开:术语型 query 在 sparse 腿补回,命中目标 chunk。"""
+        # --- env ---
+        bm25_dir = tmp_path / ".bm25"
+        monkeypatch.setenv("RAG_EMBEDDING_BASE_URL", "https://x.com/v1")
+        monkeypatch.setenv("RAG_EMBEDDING_API_KEY", "sk-x")
+        monkeypatch.setenv("RAG_CHROMA_PATH", str(tmp_path / ".chroma"))
+        monkeypatch.setenv("RAG_HYBRID_ENABLED", "true")
+        monkeypatch.setenv("RAG_BM25_PATH", str(bm25_dir))
+        monkeypatch.chdir(tmp_path)
+
+        from agent_lg.rag import RagSettings, build_index
+        from agent_lg.rag import indexer as indexer_mod
+        from agent_lg.rag import service as service_mod
+        from agent_lg.rag.search import search
+        from agent_lg.rag.sparse.bm25_store import ChromaSparseRetriever
+        from agent_lg.rag.sparse.analyzer import JiebaAnalyzer
+        from agent_lg.rag.store import ChromaStore
+
+        settings = RagSettings()
+
+        # --- fake embedder(定长向量,dense 对术语 query 无强偏好) ---
+        fake = FakeEmbeddings(dim=64)
+
+        class FakeEmbedder:
+            def embed_query(self, text: str) -> list[float]:
+                return fake.embed_query(text)
+
+            def embed_documents(self, texts: list[str]) -> list[list[float]]:
+                return fake.embed_documents(texts)
+
+        # --- 真实 sparse retriever(真 rank_bm25 + jieba) ---
+        real_sparse = ChromaSparseRetriever(settings, analyzer=JiebaAnalyzer())
+
+        def _build_store(s, *, fresh: bool = False):
+            return ChromaStore(s, fresh=fresh)
+
+        def _build_embedder(s):
+            return FakeEmbedder()
+
+        def _build_sparse(s, *, analyzer=None):
+            return real_sparse
+
+        # patch indexer 模块(build 侧)
+        monkeypatch.setattr(indexer_mod, "build_store", _build_store)
+        monkeypatch.setattr(indexer_mod, "build_embedder", _build_embedder)
+        monkeypatch.setattr(indexer_mod, "build_sparse_retriever", _build_sparse)
+        # patch service 模块(search/retriever 侧)
+        monkeypatch.setattr(service_mod, "build_store", _build_store)
+        monkeypatch.setattr(service_mod, "build_embedder", _build_embedder)
+        monkeypatch.setattr(service_mod, "build_sparse_retriever", _build_sparse)
+
+        # --- 构造语料:一个术语高密 chunk,几个干扰 chunk ---
+        src = tmp_path / "docs"
+        src.mkdir()
+        # 目标 chunk:含稀有术语 "量子纠错码"
+        (src / "target.md").write_text(
+            "# 量子计算\n\n量子纠错码是容错量子计算的核心技术。", encoding="utf-8"
+        )
+        # 干扰 chunk:无该术语
+        (src / "noise1.md").write_text(
+            "# 机器学习\n\n深度学习在图像识别领域取得了重大突破。", encoding="utf-8"
+        )
+        (src / "noise2.md").write_text(
+            "# 数据库\n\n关系型数据库使用 SQL 进行查询操作。", encoding="utf-8"
+        )
+
+        # --- build(hybrid on:full pipeline) ---
+        stats = build_index([src], settings=settings)
+        assert stats.added >= 1
+
+        # --- search ---
+        results = search("量子纠错码", settings=settings, top_k=5)
+
+        # --- 断言:hybrid on 时术语匹配 chunk 在结果中 ---
+        texts = [r.text for r in results]
+        assert any(
+            "量子纠错码" in t for t in texts
+        ), f"hybrid on 时术语 query 应命中目标 chunk,实际结果: {texts}"

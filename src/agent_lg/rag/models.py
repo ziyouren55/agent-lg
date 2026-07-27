@@ -16,3 +16,6 @@ class RetrievedChunk(BaseModel):
     section: str  # 章节标题路径(可空 "")
     text: str  # 片段正文
     score: float  # 相似度,越大越近。由 store 实现保证方向(见 store.py score 契约)。
+    # 融合诊断(默认 None → 纯 dense/无融合路径完全不受影响):
+    fused_score: float | None = None  # RRF 累加分,融合后的真实排序键
+    leg_ranks: dict[str, int] | None = None  # {腿名: 该 chunk 在该腿的最佳名次(0-based)}

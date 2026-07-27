@@ -27,4 +27,21 @@ class TestRetrievedChunk:
             "section": "s",
             "text": "t",
             "score": 0.1,
+            # 融合诊断字段默认 None(纯 dense/无融合路径)
+            "fused_score": None,
+            "leg_ranks": None,
         }
+
+    def test_diagnostic_fields_default_none(self) -> None:
+        """不传诊断字段 → None(纯 dense/无融合路径行为不变)。"""
+        c = RetrievedChunk(source="a.md", section="s", text="t", score=0.1)
+        assert c.fused_score is None
+        assert c.leg_ranks is None
+
+    def test_diagnostic_fields_round_trip(self) -> None:
+        c = RetrievedChunk(
+            source="a.md", section="s", text="t", score=0.1,
+            fused_score=0.0328, leg_ranks={"dense": 2, "bm25": 0},
+        )
+        assert c.fused_score == 0.0328
+        assert c.leg_ranks == {"dense": 2, "bm25": 0}

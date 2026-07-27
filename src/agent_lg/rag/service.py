@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from agent_lg.llm.factory import create_chat_model
@@ -25,9 +26,13 @@ from agent_lg.rag.rewrite.base import QueryRewriter
 from agent_lg.rag.rewrite.multi_query import MultiQueryRewriter
 from agent_lg.rag.rewrite.normalize import NormalizeRewriter
 from agent_lg.rag.settings import RagSettings
+from agent_lg.rag.sparse.analyzer import Analyzer, JiebaAnalyzer, WhitespaceAnalyzer
+from agent_lg.rag.sparse.base import SparseRetriever
 from agent_lg.rag.split.base import Splitter
 from agent_lg.rag.split.block_aware import BlockAwareSplitter
 from agent_lg.rag.store import ChromaStore, VectorStore
+
+_logger = logging.getLogger(__name__)
 
 
 def build_embedder(settings: RagSettings) -> Embedder:
@@ -58,7 +63,7 @@ def build_store(settings: RagSettings, *, fresh: bool = False) -> VectorStore:
     if settings.store_backend == "qdrant":
         from agent_lg.rag.store import QdrantStore
 
-        return QdrantStore(settings, fresh=fresh)
+        return QdrantStore(settings, fresh=fresh, with_sparse=settings.hybrid_enabled)
     return ChromaStore(settings, fresh=fresh)
 
 
@@ -67,7 +72,7 @@ def build_reranker(settings: RagSettings) -> Reranker | None:
     if not settings.rerank_enabled:
         return None
     # 现在只 llm 一条分支;未来 cross-encoder / api reranker 加分支。
-    return LLMReranker(create_chat_model())
+    return LLMReranker(create_chat_model(), timeout_sec=settings.rerank_timeout_sec)
 
 
 def build_retriever(settings: RagSettings) -> Retriever:
@@ -82,6 +87,8 @@ def build_retriever(settings: RagSettings) -> Retriever:
         reranker=reranker,
         rerank_fetch_k=rerank_fetch_k,
         rewriter=build_query_rewriter(settings),
+        sparse=build_sparse_retriever(settings),
+        sparse_top_k=settings.sparse_top_k,
     )
 
 
@@ -93,3 +100,31 @@ def build_query_rewriter(settings: RagSettings) -> QueryRewriter | None:
         return MultiQueryRewriter(create_chat_model(), count=settings.multi_query_count)
     # 默认 normalize;未来 decomposition/step_back/hyde/self_query 加分支。
     return NormalizeRewriter(create_chat_model())
+
+
+def build_analyzer(settings: RagSettings) -> Analyzer:
+    """默认 JiebaAnalyzer;jieba 缺失记 warning 退 WhitespaceAnalyzer(降级不崩)。"""
+    try:
+        return JiebaAnalyzer()
+    except ImportError:
+        _logger.warning(
+            "jieba 未安装,sparse 分词退到 WhitespaceAnalyzer(中文召回弱)。"
+            "运行 `uv add jieba` 安装。"
+        )
+        return WhitespaceAnalyzer()
+
+
+def build_sparse_retriever(
+    settings: RagSettings, *, analyzer: Analyzer | None = None
+) -> SparseRetriever | None:
+    """按 settings 装配 sparse retriever。关(默认)→ None。换后端 = 加分支。"""
+    if not settings.hybrid_enabled:
+        return None
+    analyzer = analyzer or build_analyzer(settings)
+    if settings.store_backend == "qdrant":
+        from agent_lg.rag.sparse.qdrant_sparse import QdrantSparseRetriever
+
+        return QdrantSparseRetriever(settings, analyzer=analyzer)
+    from agent_lg.rag.sparse.bm25_store import ChromaSparseRetriever
+
+    return ChromaSparseRetriever(settings, analyzer=analyzer)

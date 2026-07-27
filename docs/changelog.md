@@ -1,5 +1,23 @@
 # 变更记录
 
+## 2026-07-27 — RAG hybrid 检索效果量化(多答案黄金集 + 七策略 sweep)+ 展示/超时/并发修复
+
+`feat/rag-hybrid-retrieval` 分支收尾:给 hybrid 补齐量化评测,并修三处支撑性问题。完整报告见 `docs/rag-hybrid-eval-2026-07-27.md`,设计见 `mydocs/specs/2026-07-27-hybrid-search-display-fix-design.md`(本地不追踪)。
+
+**核心结论**:`hybrid+rerank` 是最强组合(两个 md 集全场最高 recall@5:v1 0.882、real-v1 0.668)。反直觉发现:**纯 hybrid 在口语问法 real-v1 上负收益(-0.027)——BM25 单独引入词面噪声**;但配 rerank 把噪声滤掉、真相关救回后 hybrid+rerank 反超所有单一手段(+0.115)。hybrid 与 rerank 是流水线(补候选池+挑对的),不是替代。→ 决策:hybrid 默认关,高价值场景推荐 hybrid+rerank 双开。
+
+**hybrid CLI 展示修复**(`rag/{models,rewrite/fuse,pipeline,search}.py`):hybrid 开启时 search CLI 原显各腿原始分(dense 余弦/BM25 无上界),混列不标来源,读着像"分低的排前面"(排序 RRF rank-based 没错,错在展示口径)。RetrievedChunk 加 `fused_score`/`leg_ranks` 可选诊断字段(默认 None,纯 dense 路径不变);rrf_fuse 加 leg_names 填诊断、同模态多腿取最小 rank 合并;search 显 RRF 融合分 + 腿来源(名次 1-based),rerank 开时标注。
+
+**rerank timeout 根因修复**(`rag/rerank/llm.py` + `errors/types.py` + `rag/settings.py` + `rag/service.py`):同步 `structured.invoke` 无超时,批量评测单次网关 hang 卡死整流程(前作 duretrieval sweep 首跑即卡死,todo.md 登记)。单线程 `ThreadPoolExecutor + future.result(timeout)` 加墙钟硬上界(`RAG_RERANK_TIMEOUT_SEC` 默认 30s,手动 `shutdown(wait=False)` 不 join 阻塞),超时抛 `RerankTimeoutError` 由既有降级分支接住退回原序。未超时行为不变。
+
+**评测框架增强**(`evals/{report,cli,retrieval}.py`):HistoryEntry 加 `strategy` 字段 + `last_entry` 匹配键扩到 `(layer,dataset,strategy)`(21 档交错跑 diff 基线取同策略上一次);`run_retrieval` 加 `concurrency` 题级线程池并发 + 主线程预热 qdrant client 缓存(避免多线程抢 embedded 文件锁)——**60 题 hybrid 档串行 ~480s → 并发 ~13s(~35×)**,21 档全 sweep 从预估 1~2h 降到 ~9min。
+
+**数据集升级为多答案黄金集**(`evals/pool_and_judge.py` 新脚本 + 三集 qrels):单答案 qrels 会把"检索到另一篇同样相关文档"误判未命中,对 hybrid/rerank 不公平。pooling(hybrid 宽召回建候选池)+ LLM relevance judgment(判定每候选相关性)+ g2-only 收口 + 原真值保底,三集统一。均相关/题:v1 2.47、real 3.82、mixed 1.44。`evals/run_mydocs_sweep.sh` 新脚本三集×7档,hybrid 档前校验 sparse config。
+
+**测试**:rerank 超时(_SlowStructured 验墙钟超时退原序,不 mock 被测层)、strategy 字段 round-trip/last_entry 区分/CLI 透传、concurrency 保序等价串行,均补单测。rag+evals 全量绿,全量 1871 passed。
+
+**涉及文件**:`src/agent_lg/rag/{models,rewrite/fuse,pipeline,search,settings,service,rerank/llm}.py`、`src/agent_lg/errors/types.py`、`src/agent_lg/evals/{report,cli,retrieval}.py`、`evals/{pool_and_judge.py,run_mydocs_sweep.sh}`、`docs/rag-hybrid-eval-2026-07-27.md`、对应单测。
+
 ## 2026-07-21 — web 前端多会话改造(切会话不断流 + 输入框解耦)
 
 `feat/web-multi-session` 分支(从 main `0fbf5c1` 起,5 task 全流程 SDD,每 task spec+质量双 review,全分支 opus 终审 READY)。闭环手测暴露的两个 web 体验问题:①任务执行时输入框全局锁死不能预写下一轮;②切会话会中断/丢失正在跑的流。设计见 `mydocs/specs/2026-07-20-web-multi-session-design.md`(本地不追踪)。**后端零改动**——后端本就 per-request channel + `create_task(drive_turn)` + ContextVar per-session 隔离,支持多会话并发,瓶颈纯在前端"单当前会话"状态模型。

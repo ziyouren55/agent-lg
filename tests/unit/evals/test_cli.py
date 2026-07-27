@@ -88,6 +88,21 @@ def test_cli_second_run_shows_diff(tmp_path: Path, capsys) -> None:
     assert "-1.0000" in out
 
 
+def test_cli_strategy_written_to_history(tmp_path: Path) -> None:
+    """run_retrieval_cli 的 strategy 参数透传进 history entry。"""
+    datasets_root = tmp_path / "datasets"
+    _seed_dataset(datasets_root)
+    runs_dir = tmp_path / "runs"
+
+    run_retrieval_cli(
+        "ds1", top_k=5, k_values=[1], runs_dir=runs_dir,
+        datasets_root=datasets_root, now="2026-07-27T10:00:00",
+        commit="abc", search_fn=_fake_search, strategy="hybrid",
+    )
+    entry = json.loads((runs_dir / "history.jsonl").read_text().splitlines()[0])
+    assert entry["strategy"] == "hybrid"
+
+
 async def test_ragas_cli_writes_history_layer_ragas(tmp_path: Path, capsys) -> None:
     from agent_lg.evals.cli import run_ragas_cli
 
@@ -149,7 +164,8 @@ def test_main_retrieval_argparse_dispatch(
 
     from agent_lg.evals.cli import main
 
-    ret = main(["retrieval", "--dataset", "_smoke", "--top-k", "3", "--k-values", "1,3"])
+    ret = main(["retrieval", "--dataset", "_smoke", "--top-k", "3", "--k-values", "1,3",
+                "--strategy", "hybrid"])
     assert ret == 0, "main() 应返回 0"
 
     out = capsys.readouterr().out
@@ -165,6 +181,7 @@ def test_main_retrieval_argparse_dispatch(
     entry = json.loads(history.read_text().splitlines()[0])
     assert entry["layer"] == "retrieval"
     assert entry["dataset"] == "_smoke"
+    assert entry["strategy"] == "hybrid"  # --strategy 透传进 history
 
     # 仓库真实 evals/runs 目录不应有新文件(无污染)
     real_runs = Path("evals/runs")

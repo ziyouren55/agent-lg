@@ -1,5 +1,5 @@
 {
   "name": "mydocs-v1",
   "match_mode": "source",
-  "note": "LLM 合成候选，待人工精修。source=采样到的文档路径。"
+  "note": "多答案黄金集(pooling+judge, g2-only 收口 + 原单答案保底)。source=相关文档路径。"
 }
