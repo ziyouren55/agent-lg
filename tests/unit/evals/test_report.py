@@ -50,6 +50,54 @@ class TestHistory:
         assert json.loads(lines[0])["git_commit"] == "c1"
 
 
+class TestStrategyField:
+    def test_entry_without_strategy_round_trips(self) -> None:
+        """旧 history 行(无 strategy 字段)仍可 parse,默认空串(向后兼容)。"""
+        raw = json.dumps({
+            "timestamp": "t", "git_commit": "c", "layer": "retrieval",
+            "dataset": "ds1", "top_k": 5, "metrics": {"recall@5": 0.8},
+        })
+        e = HistoryEntry.model_validate_json(raw)
+        assert e.strategy == ""
+
+    def test_entry_with_strategy_round_trips(self) -> None:
+        e = HistoryEntry(
+            timestamp="t", git_commit="c", layer="retrieval", dataset="ds1",
+            top_k=5, metrics={"recall@5": 0.8}, strategy="hybrid",
+        )
+        assert HistoryEntry.model_validate_json(e.model_dump_json()).strategy == "hybrid"
+
+    def test_last_entry_distinguishes_by_strategy(self, tmp_path: Path) -> None:
+        """同 (layer,dataset) 不同 strategy 的档互不覆盖,各取自己最后一条。
+
+        关键:交错跑 21 档时,render_diff 的基线必须是同策略上一次,而非任意上一条。
+        """
+        hp = tmp_path / "history.jsonl"
+        base = dict(timestamp="t", top_k=5)
+        append_history(HistoryEntry(
+            **base, git_commit="c1", layer="retrieval", dataset="ds1",
+            metrics={"recall@5": 0.5}, strategy="baseline",
+        ), history_path=hp)
+        append_history(HistoryEntry(
+            **base, git_commit="c2", layer="retrieval", dataset="ds1",
+            metrics={"recall@5": 0.7}, strategy="hybrid",
+        ), history_path=hp)
+        # 取 hybrid 档 → c2(不被 baseline 覆盖)
+        got = last_entry("retrieval", "ds1", history_path=hp, strategy="hybrid")
+        assert got is not None and got.git_commit == "c2"
+        assert got.metrics["recall@5"] == 0.7
+        # 取 baseline 档 → c1(不被 hybrid 覆盖)
+        got_base = last_entry("retrieval", "ds1", history_path=hp, strategy="baseline")
+        assert got_base is not None and got_base.git_commit == "c1"
+
+    def test_last_entry_default_strategy_matches_empty(self, tmp_path: Path) -> None:
+        """不传 strategy → 匹配 strategy='' 的条目(旧调用/旧数据兼容)。"""
+        hp = tmp_path / "history.jsonl"
+        append_history(_entry("c1", "retrieval", "ds1", {"recall@5": 0.8}), history_path=hp)
+        got = last_entry("retrieval", "ds1", history_path=hp)
+        assert got is not None and got.git_commit == "c1"
+
+
 class TestWriteDetail:
     def test_writes_json(self, tmp_path: Path) -> None:
         p = tmp_path / "detail.json"

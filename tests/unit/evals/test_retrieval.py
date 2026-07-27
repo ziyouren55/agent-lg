@@ -94,3 +94,38 @@ def test_dedup_preserve_order() -> None:
     assert _dedup_preserve_order(["a", "a", "b", "a", "c"]) == ["a", "b", "c"]
     assert _dedup_preserve_order([]) == []
     assert _dedup_preserve_order(["x"]) == ["x"]
+
+
+def test_concurrency_preserves_per_query_order_and_results() -> None:
+    """concurrency>1 题级并发:per_query 顺序与 dataset.queries 一致,结果与串行相同。
+
+    并发只加速,不改口径。fake search 按 question 返回固定结果,并发/串行必须等价。
+    """
+    queries = [Query(query_id=f"q{i}", question=f"Q{i}") for i in range(10)]
+    qrels = [Qrel(query_id=f"q{i}", source=f"{i}.md", grade=1) for i in range(10)]
+    ds = Dataset(name="t", match_mode="source", queries=queries, qrels=qrels)
+    # 每题命中自己的 {i}.md(排第 1) → recall@1=1
+    fake = _make_search({
+        f"Q{i}": [RetrievedChunk(source=f"{i}.md", section="", text="", score=0.9)]
+        for i in range(10)
+    })
+    serial = run_retrieval(ds, top_k=3, k_values=[1], search_fn=fake)
+    concurrent = run_retrieval(ds, top_k=3, k_values=[1], search_fn=fake, concurrency=4)
+
+    # per_query 顺序严格一致(executor.map 保序,不是 as_completed 乱序)
+    assert [p.query_id for p in concurrent.per_query] == [f"q{i}" for i in range(10)]
+    assert [p.query_id for p in concurrent.per_query] == [p.query_id for p in serial.per_query]
+    # 宏平均与串行完全相同
+    assert concurrent.macro == serial.macro
+
+
+def test_concurrency_default_serial() -> None:
+    """concurrency 默认 1 → 串行行为不变(回归护栏)。"""
+    ds = Dataset(
+        name="t", match_mode="source",
+        queries=[Query(query_id="q1", question="Q1")],
+        qrels=[Qrel(query_id="q1", source="a.md", grade=1)],
+    )
+    fake = _make_search({"Q1": [RetrievedChunk(source="a.md", section="", text="", score=0.9)]})
+    res = run_retrieval(ds, top_k=3, k_values=[1], search_fn=fake)
+    assert res.macro["recall@1"] == 1.0

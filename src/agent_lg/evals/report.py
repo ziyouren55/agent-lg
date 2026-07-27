@@ -18,6 +18,7 @@ class HistoryEntry(BaseModel):
     dataset: str
     top_k: int
     metrics: dict[str, float]
+    strategy: str = ""  # 策略档名(baseline/hybrid/rerank...);默认空串向后兼容旧 history 行
 
 
 def append_history(entry: HistoryEntry, *, history_path: Path) -> None:
@@ -28,9 +29,14 @@ def append_history(entry: HistoryEntry, *, history_path: Path) -> None:
 
 
 def last_entry(
-    layer: str, dataset: str, *, history_path: Path
+    layer: str, dataset: str, *, history_path: Path, strategy: str = ""
 ) -> HistoryEntry | None:
-    """返回最近一条同 (layer, dataset) 的记录;无(含文件不存在)→ None。"""
+    """返回最近一条同 (layer, dataset, strategy) 的记录;无(含文件不存在)→ None。
+
+    strategy 纳入匹配键:sweep 交错跑多策略档时,render_diff 的基线必须是同策略
+    上一次,而非任意上一条(否则箭头拿错基线,涨跌完全失真)。默认空串匹配无策略
+    标注的旧数据/旧调用。
+    """
     if not history_path.exists():
         return None
     found: HistoryEntry | None = None
@@ -38,7 +44,7 @@ def last_entry(
         if not line.strip():
             continue
         e = HistoryEntry.model_validate_json(line)
-        if e.layer == layer and e.dataset == dataset:
+        if e.layer == layer and e.dataset == dataset and e.strategy == strategy:
             found = e  # 覆盖式取到最后一条匹配
     return found
 
