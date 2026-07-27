@@ -20,20 +20,40 @@ def _key(chunk: RetrievedChunk) -> tuple[str, str, str]:
 
 
 def rrf_fuse(
-    ranked_lists: list[list[RetrievedChunk]], *, rrf_k: int = 60
+    ranked_lists: list[list[RetrievedChunk]],
+    *,
+    rrf_k: int = 60,
+    leg_names: list[str] | None = None,
 ) -> list[RetrievedChunk]:
     """按 RRF 融合多组 ranked 结果。同一 chunk 跨组累加 1/(rrf_k+rank),降序输出。
 
     单组输入等价原序透传(N=1 退化)。去重按 source+section+text(chunk 级唯一),
     保留首次遇到的 chunk。
+
+    leg_names 与 ranked_lists 等长,标注每腿语义名(如 dense/bm25);不传时用
+    leg0/leg1... 兜底,长度不匹配时按索引兜底(防御,不崩)。输出的 chunk 带
+    fused_score(RRF 累加分,真实排序键)与 leg_ranks({腿名: 该 chunk 在该腿的最佳
+    (最小)rank});同名腿(multi-query 多条 dense)天然合并成最小 rank。
     """
     scores: dict[tuple[str, str, str], float] = {}
     first_seen: dict[tuple[str, str, str], RetrievedChunk] = {}
-    for lst in ranked_lists:
+    # 每个 key 在每个腿名下的最佳(最小)rank;同名腿取 min 合并。
+    leg_ranks_acc: dict[tuple[str, str, str], dict[str, int]] = {}
+    for i, lst in enumerate(ranked_lists):
+        name = leg_names[i] if leg_names is not None and i < len(leg_names) else f"leg{i}"
         for rank, chunk in enumerate(lst):
             k = _key(chunk)
             scores[k] = scores.get(k, 0.0) + 1.0 / (rrf_k + rank)
             if k not in first_seen:
                 first_seen[k] = chunk
+            ranks = leg_ranks_acc.setdefault(k, {})
+            prev = ranks.get(name)
+            ranks[name] = rank if prev is None else min(prev, rank)
     ordered = sorted(scores, key=lambda k: scores[k], reverse=True)
-    return [first_seen[k] for k in ordered]
+    # 产出带诊断字段的新对象(不原地改 first_seen,保持 RetrievedChunk 语义清晰)。
+    return [
+        first_seen[k].model_copy(
+            update={"fused_score": scores[k], "leg_ranks": dict(leg_ranks_acc[k])}
+        )
+        for k in ordered
+    ]

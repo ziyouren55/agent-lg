@@ -56,3 +56,56 @@ def test_same_source_section_different_text_not_deduped() -> None:
 def test_empty_lists() -> None:
     assert rrf_fuse([]) == []
     assert rrf_fuse([[]]) == []
+
+
+def test_fused_score_equals_hand_computed_rrf() -> None:
+    """输出 chunk.fused_score == 手算 RRF 累加分(真实排序键)。"""
+    l1 = [_c("a"), _c("b")]  # a rank0, b rank1
+    l2 = [_c("a"), _c("c")]  # a rank0, c rank1
+    out = rrf_fuse([l1, l2])
+    by_src = {c.source: c for c in out}
+    # a 两组都 rank0 → 1/60 + 1/60
+    assert by_src["a"].fused_score == 1.0 / 60 + 1.0 / 60
+    # b 只在 l1 rank1 → 1/61
+    assert by_src["b"].fused_score == 1.0 / 61
+    # c 只在 l2 rank1 → 1/61
+    assert by_src["c"].fused_score == 1.0 / 61
+
+
+def test_leg_ranks_keyed_by_leg_name() -> None:
+    """leg_ranks 键为腿名、值为该 chunk 在该腿的名次(0-based)。"""
+    dense = [_c("a"), _c("b")]  # a dense#0, b dense#1
+    bm25 = [_c("b"), _c("a")]  # b bm25#0, a bm25#1
+    out = rrf_fuse([dense, bm25], leg_names=["dense", "bm25"])
+    by_src = {c.source: c for c in out}
+    assert by_src["a"].leg_ranks == {"dense": 0, "bm25": 1}
+    assert by_src["b"].leg_ranks == {"dense": 1, "bm25": 0}
+
+
+def test_leg_ranks_missing_leg_absent_from_dict() -> None:
+    """只命中部分腿 → leg_ranks 只含命中的腿(缺腿不出现)。"""
+    dense = [_c("a")]  # 只 dense 命中 a
+    bm25 = [_c("b")]   # 只 bm25 命中 b
+    out = rrf_fuse([dense, bm25], leg_names=["dense", "bm25"])
+    by_src = {c.source: c for c in out}
+    assert by_src["a"].leg_ranks == {"dense": 0}
+    assert by_src["b"].leg_ranks == {"bm25": 0}
+
+
+def test_same_modality_legs_take_min_rank() -> None:
+    """同名腿(multi-query 多条 dense)→ 取该 chunk 最小 rank 合并成一个 dense。"""
+    dense0 = [_c("x"), _c("a")]  # a dense0#1
+    dense1 = [_c("a"), _c("y")]  # a dense1#0
+    out = rrf_fuse([dense0, dense1], leg_names=["dense", "dense"])
+    by_src = {c.source: c for c in out}
+    assert by_src["a"].leg_ranks == {"dense": 0}  # min(1, 0)
+
+
+def test_leg_names_default_fallback() -> None:
+    """不传 leg_names → 用 leg0/leg1 兜底,不崩。"""
+    l1 = [_c("a")]
+    l2 = [_c("b")]
+    out = rrf_fuse([l1, l2])
+    by_src = {c.source: c for c in out}
+    assert by_src["a"].leg_ranks == {"leg0": 0}
+    assert by_src["b"].leg_ranks == {"leg1": 0}

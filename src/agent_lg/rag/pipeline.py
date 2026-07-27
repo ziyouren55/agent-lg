@@ -72,13 +72,17 @@ class Retriever:
             queries = [query]
             eff_where = where
 
-        # 2. 每个 query 各召回 fetch_k 条(某腿失败跳过,不整体崩)
+        # 2. 每个 query 各召回 fetch_k 条(某腿失败跳过,不整体崩)。
+        # leg_names 与 groups 一一对齐:失败腿既不 append group 也不 append name,
+        # 保持 len(groups)==len(leg_names)(rrf_fuse 按索引取腿名)。
         groups: list[list[RetrievedChunk]] = []
+        leg_names: list[str] = []
         for q in queries:
             try:
                 vector = self._embedder.embed_query(q)
                 hits = self._store.query(vector, k=fetch_k, where=eff_where)
                 groups.append([_hit_to_chunk(h) for h in hits])
+                leg_names.append("dense")
             except Exception:  # noqa: BLE001 — 单腿失败降级,剩余腿继续
                 logger.warning("multi-query 某腿检索失败,跳过", exc_info=True)
 
@@ -89,11 +93,13 @@ class Retriever:
             try:
                 hits = self._sparse.query(query, sparse_k, where=eff_where)
                 groups.append([_hit_to_chunk(h) for h in hits])
+                leg_names.append("bm25")
             except Exception:  # noqa: BLE001 — sparse 腿失败降级,dense 腿继续
                 logger.warning("sparse 腿检索失败,跳过", exc_info=True)
 
-        # 3. RRF 融合去重(单组透传),截到 fetch_k
-        chunks = rrf_fuse(groups)[:fetch_k] if groups else []
+        # 3. RRF 融合去重(单组透传),截到 fetch_k。leg_names 标注每腿语义,
+        #    融合诊断(fused_score/leg_ranks)随 chunk 产出,供 CLI 展示排查。
+        chunks = rrf_fuse(groups, leg_names=leg_names)[:fetch_k] if groups else []
 
         # 4. rerank(用原 query——判的是与用户真实意图的相关性)
         if self._reranker is not None:

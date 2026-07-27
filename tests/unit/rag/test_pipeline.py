@@ -135,10 +135,11 @@ def test_retrieve_runs_full_chain() -> None:
     assert emb.seen == ["what is alpha?"]
     # 2) 向量透传给 store.query,k 用默认 top_k,where 为 None
     assert store.queried_with == ([1.0, 2.0, 3.0], 5, None)
-    # 3) Hit → RetrievedChunk 字段映射正确
+    # 3) Hit → RetrievedChunk 字段映射正确(单腿 dense 也带融合诊断:leg_ranks/fused_score)
     assert chunks == [
         RetrievedChunk(
-            source="a.md", section="S", text="alpha body", score=0.1
+            source="a.md", section="S", text="alpha body", score=0.1,
+            fused_score=1.0 / 60, leg_ranks={"dense": 0},
         )
     ]
 
@@ -336,3 +337,48 @@ def test_no_sparse_behaves_as_before():
     r = Retriever(embedder=_FakeEmbedder(), store=_FakeStore(), top_k=5)
     out = r.retrieve("q")
     assert [c.source for c in out] == ["dense.md"]
+
+
+# ── 融合诊断字段(leg_names 由 pipeline 传入)──────────────────────────────────
+
+
+def test_diagnostics_leg_names_dense_and_bm25():
+    """dense 腿标 'dense'、sparse 腿标 'bm25' → chunk.leg_ranks 用语义腿名。"""
+    from agent_lg.rag.pipeline import Retriever
+    from agent_lg.rag.store import Hit
+
+    class _FakeEmbedder:
+        def embed_query(self, q):
+            return [0.1, 0.2]
+
+    class _FakeStore:
+        def query(self, vector, k, *, where=None):
+            return [Hit(id="d1", score=0.9,
+                        metadata={"source": "dense.md", "section": "", "text": "dense hit"})]
+
+    class _FakeSparse:
+        def query(self, query, k, *, where=None):
+            return [Hit(id="s1", score=5.0,
+                        metadata={"source": "sparse.md", "section": "", "text": "sparse hit"})]
+
+    r = Retriever(embedder=_FakeEmbedder(), store=_FakeStore(), top_k=5, sparse=_FakeSparse())
+    out = r.retrieve("q")
+    by_src = {c.source: c for c in out}
+    assert by_src["dense.md"].leg_ranks == {"dense": 0}
+    assert by_src["sparse.md"].leg_ranks == {"bm25": 0}
+    # fused_score 被填(真实排序键)
+    assert by_src["dense.md"].fused_score is not None
+
+
+def test_diagnostics_multi_query_dense_legs_named_dense():
+    """multi-query 多条 dense 腿都标 'dense' → 同 chunk 命中多腿合并成一个 dense。"""
+    g1 = [_hit("a", "a.md", "S", "ta", 0.9)]  # a dense#0
+    g2 = [_hit("x", "x.md", "S", "tx", 0.8), _hit("a", "a.md", "S", "ta", 0.7)]  # a dense#1
+    store = MultiQueryStore([g1, g2])
+    r = Retriever(
+        embedder=FakeEmbedder(), store=store, top_k=5,
+        rewriter=FakeRewriter(["q1", "q2"]),
+    )
+    out = r.retrieve("orig")
+    by_src = {c.source: c for c in out}
+    assert by_src["a.md"].leg_ranks == {"dense": 0}  # min(0, 1),合并成单个 dense

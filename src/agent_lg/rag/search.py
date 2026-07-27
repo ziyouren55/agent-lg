@@ -30,11 +30,29 @@ def search(
     return retriever.retrieve(query, top_k=top_k, where=where)
 
 
-def _format_result(index: int, chunk: RetrievedChunk) -> str:
+def _format_result(index: int, chunk: RetrievedChunk, *, reranked: bool = False) -> str:
+    """单条命中的人类可读格式。
+
+    - 融合路径(fused_score 有值):显 RRF 融合分(真实排序键)+ 腿来源(命中哪些腿、
+      各腿名次,1-based)。数字与排序一致,不再拿不可比的原始腿分误导。
+    - 纯 dense / 无融合(fused_score=None):老 (score=…) 格式,行为不变。
+
+    reranked 是命中数那行的整体标注(main 负责),单条格式不随它变——保留形参是
+    让调用方无需分支即可统一传参。
+    """
     header = f"[{index}] {chunk.source}"
     if chunk.section:
         header += f" · {chunk.section}"
-    header += f"  (score={chunk.score:.4f})"
+    if chunk.fused_score is not None:
+        header += f"  (rrf={chunk.fused_score:.4f})"
+        if chunk.leg_ranks:
+            # {dense:2, bm25:0} → "bm25 #1, dense #3"(按腿名排序,名次转 1-based)
+            legs = ", ".join(
+                f"{name} #{rank + 1}" for name, rank in sorted(chunk.leg_ranks.items())
+            )
+            header += f"  ← {legs}"
+    else:
+        header += f"  (score={chunk.score:.4f})"  # 纯 dense 老格式,不变
     body = chunk.text.strip()
     if len(body) > 300:
         body = body[:300] + "…"
@@ -56,11 +74,12 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    settings = RagSettings()
     try:
         where = MetadataFilter(
             source_prefix=args.source_prefix, section_prefix=args.section_prefix
         )
-        results = search(args.query, top_k=args.top_k, where=where)
+        results = search(args.query, top_k=args.top_k, where=where, settings=settings)
     finally:
         from agent_lg.rag.store import close_qdrant_clients
 
@@ -71,8 +90,12 @@ def main() -> int:
         return 0
 
     print(f"🔍 命中 {len(results)} 条:\n")
+    # rerank 开时最终顺序由 reranker 决定;下方 rrf/名次是喂 rerank 前的融合阶段诊断。
+    reranked = settings.rerank_enabled
+    if reranked:
+        print("⚠️ 已 rerank 重排,顺序由 reranker 决定;下方 rrf/名次为融合阶段诊断\n")
     for i, chunk in enumerate(results, 1):
-        print(_format_result(i, chunk))
+        print(_format_result(i, chunk, reranked=reranked))
         print()
     return 0
 
