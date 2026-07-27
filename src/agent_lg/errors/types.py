@@ -58,3 +58,11 @@ class MediaUnsupportedError(MediaError):
 
     投影层提前拦截,给干净降级信息,而非撞集成层 raw UnsupportedFunctionalityError。
     """
+
+
+class RerankTimeoutError(AgentError):
+    """rerank LLM 调用超过墙钟上界。
+
+    rerank 是纯优化层,捕获后退回向量原序(与既有异常降级契约一致)。
+    根因:同步 structured.invoke 无超时,批量评测时单次网关 hang 会卡死整流程。
+    """

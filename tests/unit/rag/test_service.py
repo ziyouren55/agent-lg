@@ -116,6 +116,22 @@ class TestBuildReranker:
         r = build_reranker(settings)
         assert isinstance(r, LLMReranker)
 
+    def test_build_reranker_wires_timeout_from_settings(self, monkeypatch) -> None:
+        """build_reranker 把 settings.rerank_timeout_sec 透传到 LLMReranker。"""
+        from agent_lg.rag.service import build_reranker
+
+        monkeypatch.setattr(
+            "agent_lg.rag.service.create_chat_model", lambda: object()
+        )
+        settings = RagSettings(
+            embedding_base_url="https://x.com/v1",
+            embedding_api_key="sk-x",
+            rerank_enabled=True,
+            rerank_timeout_sec=12.5,
+        )
+        r = build_reranker(settings)
+        assert r._timeout_sec == 12.5  # 超时接线正确(对齐 _rerank_fetch_k 断言风格)
+
 
 class TestBuildQueryRewriter:
     def test_disabled_returns_none(self) -> None:

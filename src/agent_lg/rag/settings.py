@@ -47,6 +47,9 @@ class RagSettings(BaseSettings):
     # 精排后收窄到 top_k。宽召回是 rerank 真正提升 recall@k 的关键(否则只在
     # top_k 条内重排,提升空间有限)。仅 rerank_enabled=True 时生效。
     rerank_top_n: int = Field(default=20, alias="RAG_RERANK_TOP_N")
+    # rerank LLM 调用的墙钟超时上界(秒)。同步 invoke 无超时,批量评测单次网关 hang
+    # 会卡死整流程;超时退回向量原序(纯优化层降级)。网关延迟不同可调。
+    rerank_timeout_sec: float = Field(default=30.0, alias="RAG_RERANK_TIMEOUT_SEC")
 
     # 实验开关:embedding 文本是否拼 section 前缀
     embed_with_section: bool = Field(default=False, alias="RAG_EMBED_WITH_SECTION")

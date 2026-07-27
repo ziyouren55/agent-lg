@@ -72,7 +72,7 @@ def build_reranker(settings: RagSettings) -> Reranker | None:
     if not settings.rerank_enabled:
         return None
     # 现在只 llm 一条分支;未来 cross-encoder / api reranker 加分支。
-    return LLMReranker(create_chat_model())
+    return LLMReranker(create_chat_model(), timeout_sec=settings.rerank_timeout_sec)
 
 
 def build_retriever(settings: RagSettings) -> Retriever:
