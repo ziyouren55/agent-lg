@@ -161,6 +161,19 @@ class Transcript:
         media_mode = protocol is not None and blob_store is not None
         transcript = self.parts
         messages: list[BaseMessage] = []
+        pending_openai_media: list[FilePart] = []
+
+        def _flush_openai_media() -> None:
+            # openai：连续 ToolMessage 段结束时，把累积的媒体统一挂一条 HumanMessage。
+            # 防媒体 HumanMessage 夹在连续 ToolMessage 之间触发 OpenAI 400。
+            if pending_openai_media:
+                messages.append(
+                    _synthetic_media_human_message(
+                        pending_openai_media, protocol, blob_store  # type: ignore[arg-type]
+                    )
+                )
+                pending_openai_media.clear()
+
         i = 0
         n = len(transcript)
         while i < n:
@@ -203,15 +216,12 @@ class Transcript:
                         status=_map_tool_status(part.status),
                     )
                     messages.append(tool_msg)
-                    # openai 分支:媒体抽出,另拼一条合成 HumanMessage 紧跟其后。
-                    # NOTE(future openai): 当前仅 anthropic 可达(openai 在 compat.prepare_messages 先报错)。
-                    # 将来接 openai 时,多 tool_call 批次里若媒体 ToolResult 不是最后一个,内联插 HumanMessage
-                    # 会打断同一 AIMessage 的 sibling ToolMessage 连续性(OpenAI 400)。届时须改为累积后统一 flush 到连续 ToolMessage 段之后。
-                    extracted = _extract_unsupported_media(part, protocol)
-                    if extracted:
-                        messages.append(
-                            _synthetic_media_human_message(extracted, protocol, blob_store)
-                        )
+                    # openai：媒体抽出累积，延到连续 ToolMessage 段结束统一 flush
+                    # （见 _flush_openai_media）。anthropic：_extract 返 []，不累积
+                    # （媒体已内联在 tool_result blocks 里）。
+                    pending_openai_media.extend(
+                        _extract_unsupported_media(part, protocol)
+                    )
                 else:
                     messages.append(ToolMessage(
                         content=part.content,
@@ -220,6 +230,9 @@ class Transcript:
                         status=_map_tool_status(part.status),
                     ))
                 i += 1
+                # 下一个 part 若不是 ToolResult，连续 tool 段结束 → flush
+                if i >= n or not isinstance(transcript[i], ToolResult):
+                    _flush_openai_media()
                 continue
             if isinstance(part, (StepStart, TurnEnd)):
                 i += 1

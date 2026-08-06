@@ -13,6 +13,7 @@ from __future__ import annotations
 from langchain_core.messages import BaseMessage
 
 from .anthropic import ensure_protocol_legal as _anthropic_prepare
+from .openai import ensure_protocol_legal as _openai_prepare
 
 
 def prepare_messages(
@@ -25,4 +26,6 @@ def prepare_messages(
     """
     if provider == "anthropic":
         return _anthropic_prepare(messages)
+    if provider == "openai":
+        return _openai_prepare(messages)
     raise ValueError(f"unsupported LLM provider: {provider!r}")

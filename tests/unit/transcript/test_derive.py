@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+
+import pytest
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
@@ -14,6 +18,7 @@ from agent_lg.transcript import (
     AssistantText,
     Cancelled,
     Compaction,
+    FilePart,
     TurnEnd,
     StepStart,
     ToolCall,
@@ -384,3 +389,100 @@ def test_cancelled_with_unknown_reason_still_translates() -> None:
     assert len(msgs) == 1
     assert isinstance(msgs[0], AIMessage)
     assert msgs[0].content == "[Request interrupted by user]"
+
+
+# =====================================================================
+# E. openai 媒体段后 flush
+# =====================================================================
+
+
+class _InMemoryBlobStore:
+    """用于测试的内存 BlobStore。满足 BlobStore Protocol (store/load/path)。"""
+
+    def __init__(self) -> None:
+        self._data: dict[str, bytes] = {}
+        self._mime: dict[str, str] = {}
+
+    def store(self, data: bytes, mime: str) -> str:
+        digest = hashlib.sha256(data).hexdigest()
+        ref = f"blob:{digest}"
+        self._data[ref] = data
+        self._mime[ref] = mime
+        return ref
+
+    def load(self, ref: str) -> bytes:
+        if ref not in self._data:
+            from agent_lg.errors import MediaError
+            raise MediaError(f"blob not found: {ref!r}")
+        return self._data[ref]
+
+    def path(self, ref: str) -> Path:
+        raise NotImplementedError("_InMemoryBlobStore.path not needed in unit tests")
+
+
+@pytest.fixture
+def fake_blob_store() -> _InMemoryBlobStore:
+    return _InMemoryBlobStore()
+
+
+def _make_image_file_part(blob_store: _InMemoryBlobStore) -> FilePart:
+    """把 1 字节 PNG 存入 blob_store，返回指向它的 FilePart。"""
+    ref = blob_store.store(b"\x89PNG", "image/png")
+    return FilePart(mime="image/png", ref=ref, filename="test.png")
+
+
+def test_openai_media_flushed_after_contiguous_tool_segment(
+    fake_blob_store: _InMemoryBlobStore,
+) -> None:
+    """openai：一个 assistant 两个 tool_call，第一个带图。
+
+    图片必须抽到段后 HumanMessage，不能夹在两条 ToolMessage 之间（OpenAI 400）。
+    断言消息序列：AI(tool_calls) → Tool → Tool → Human(media)。
+    """
+    img = _make_image_file_part(fake_blob_store)
+    parts = [
+        AssistantText(content="calling"),
+        ToolCall(tool_call_id="1", tool_name="screenshot", args={}),
+        ToolCall(tool_call_id="2", tool_name="read", args={}),
+        ToolResult(tool_call_id="1", tool_name="screenshot",
+                   content="截图已存", status="ok", attachments=[img]),
+        ToolResult(tool_call_id="2", tool_name="read", content="文本", status="ok"),
+    ]
+    msgs = Transcript.from_parts(parts).to_messages("openai", fake_blob_store)
+    kinds = [type(m).__name__ for m in msgs]
+    # 两条 ToolMessage 必须连续，media HumanMessage 在段后
+    assert kinds == ["AIMessage", "ToolMessage", "ToolMessage", "HumanMessage"], kinds
+    # 图片不在任何 ToolMessage 里
+    for m in msgs:
+        if isinstance(m, ToolMessage):
+            assert isinstance(m.content, str), f"ToolMessage.content should be str, got {type(m.content)}"
+    assert isinstance(msgs[-1], HumanMessage)
+    assert isinstance(msgs[-1].content, list)  # 含 media block
+
+
+def test_openai_single_media_tool_result_flushes_one_human(
+    fake_blob_store: _InMemoryBlobStore,
+) -> None:
+    """openai：单个带图 ToolResult → 段后一条 media HumanMessage。"""
+    img = _make_image_file_part(fake_blob_store)
+    parts = [
+        ToolCall(tool_call_id="1", tool_name="screenshot", args={}),
+        ToolResult(tool_call_id="1", tool_name="screenshot",
+                   content="截图", status="ok", attachments=[img]),
+    ]
+    msgs = Transcript.from_parts(parts).to_messages("openai", fake_blob_store)
+    assert isinstance(msgs[-2], ToolMessage)
+    assert isinstance(msgs[-2].content, str)
+    assert isinstance(msgs[-1], HumanMessage)
+
+
+def test_openai_no_media_projection_unchanged(
+    fake_blob_store: _InMemoryBlobStore,
+) -> None:
+    """openai + 无附件 ToolResult → 不生成额外 HumanMessage（零行为变化）。"""
+    parts = [
+        ToolCall(tool_call_id="1", tool_name="read", args={}),
+        ToolResult(tool_call_id="1", tool_name="read", content="文本", status="ok"),
+    ]
+    msgs = Transcript.from_parts(parts).to_messages("openai", fake_blob_store)
+    assert not any(isinstance(m, HumanMessage) for m in msgs)

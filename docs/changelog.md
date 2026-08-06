@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-08-06 — OpenAI 协议适配层补齐
+
+补齐 `client_protocol="openai"` 契约腿：GPT-5.x（直连/litellm 网关）+ Gemini/
+Perplexity（经 litellm 复用 openai 腿）可用。compat 抽 `_shared.py` 消重四步纯步骤，
+新增 `compat/openai.py`；transcript openai 媒体改段后 flush 防多工具批次 400；
+model_specs 修 Claude 4.6/4.7/4.8=1M（原被错当 200K）+ 补 gpt-5.x/gemini/sonar 窗口
++ 修 gpt-4.1 精确值。settings/factory/providers 不改（openai 已在 Literal + validator）。
+
+涉及文件：src/agent_lg/llm/compat/{_shared.py(新),openai.py(新),__init__.py,anthropic.py}、
+src/agent_lg/transcript/transcript.py、src/agent_lg/llm/model_specs.py、
+tests/unit/llm/compat/{test_shared,test_openai,test_dispatch}.py、
+tests/unit/transcript/test_derive.py、tests/unit/llm/test_model_specs.py、
+tests/e2e/llm/test_openai_protocol_e2e.py。
+
 ## 2026-07-27 — RAG hybrid 检索效果量化(多答案黄金集 + 七策略 sweep)+ 展示/超时/并发修复
 
 `feat/rag-hybrid-retrieval` 分支收尾:给 hybrid 补齐量化评测,并修三处支撑性问题。完整报告见 `docs/rag-hybrid-eval-2026-07-27.md`,设计见 `mydocs/specs/2026-07-27-hybrid-search-display-fix-design.md`(本地不追踪)。

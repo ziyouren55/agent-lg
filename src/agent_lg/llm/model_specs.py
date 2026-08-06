@@ -36,29 +36,42 @@ def _spec(model_id: str, pattern: str, context_window: int) -> ModelSpec:
 # 顺序很重要: 长前缀 / 更具体的型号写在前面 (如 "gpt-4o-mini" 在 "gpt-4o" 前)。
 # 所有正则统一带可选前缀 (.+--)? 兼容 LiteLLM 网关命名 anthropic--claude-X。
 _SPECS: list[ModelSpec] = [
-    # OpenAI - 顺序: mini 必须在 base 前
-    _spec("gpt-4.1-mini", r"^(.+--)?gpt-4\.1-mini(-.*)?$", 1_000_000),
-    _spec("gpt-4.1",      r"^(.+--)?gpt-4\.1(-.*)?$",      1_000_000),
-    _spec("gpt-4o-mini",  r"^(.+--)?gpt-4o-mini(-.*)?$",   128_000),
-    _spec("gpt-4o",       r"^(.+--)?gpt-4o(-.*)?$",        128_000),
+    # === OpenAI ===
+    # GPT-5.x（mini 在 base 前；5.5/5.4 = 1.05M，5/5-mini = 400K）
+    _spec("gpt-5.5", r"^(.+--)?gpt-5\.5(-.*)?$", 1_050_000),
+    _spec("gpt-5.4", r"^(.+--)?gpt-5\.4(-.*)?$", 1_050_000),
+    _spec("gpt-5-mini", r"^(.+--)?gpt-5-mini(-.*)?$", 400_000),
+    _spec("gpt-5", r"^(.+--)?gpt-5(-.*)?$", 400_000),
+    # GPT-4.1（mini 在 base 前；精确 1_047_576）
+    _spec("gpt-4.1-mini", r"^(.+--)?gpt-4\.1-mini(-.*)?$", 1_047_576),
+    _spec("gpt-4.1", r"^(.+--)?gpt-4\.1(-.*)?$", 1_047_576),
+    _spec("gpt-4o-mini", r"^(.+--)?gpt-4o-mini(-.*)?$", 128_000),
+    _spec("gpt-4o", r"^(.+--)?gpt-4o(-.*)?$", 128_000),
 
-    # Anthropic 官方命名: claude-(opus|sonnet|haiku)-<major>(.<minor>)?(-<date>)?
-    # 例: claude-opus-4 / claude-opus-4.5 / claude-sonnet-4-20250514
-    _spec("claude-opus-4",   r"^(.+--)?claude-opus-4(\.\d+)?(-.*)?$",   200_000),
+    # === Anthropic ===
+    # 1M 具体 pattern 必须在 200K 兜底前。Opus 4.6/4.7/4.8 + Sonnet 4.6 = 1M。
+    # 正向命名（claude-opus-4.8）
+    _spec("claude-opus-4-1m", r"^(.+--)?claude-opus-4\.(6|7|8)(-.*)?$", 1_000_000),
+    _spec("claude-sonnet-4-6-1m", r"^(.+--)?claude-sonnet-4\.6(-.*)?$", 1_000_000),
+    # 反转命名（claude-4.8-opus）
+    _spec("claude-4-opus-1m-rev", r"^(.+--)?claude-4\.(6|7|8)-opus$", 1_000_000),
+    _spec("claude-4-sonnet-1m-rev", r"^(.+--)?claude-4\.6-sonnet$", 1_000_000),
+    # 官方命名 4.x（其余 = 200K）
+    _spec("claude-opus-4", r"^(.+--)?claude-opus-4(\.\d+)?(-.*)?$", 200_000),
     _spec("claude-sonnet-4", r"^(.+--)?claude-sonnet-4(\.\d+)?(-.*)?$", 200_000),
-    _spec("claude-haiku-4",  r"^(.+--)?claude-haiku-4(\.\d+)?(-.*)?$",  200_000),
-
-    # Anthropic LiteLLM 反转命名: claude-<major>(.<minor>)?-<size>
-    # 例: anthropic--claude-4.6-sonnet / claude-4-opus / claude-4.8-haiku
-    _spec(
-        "claude-4-litellm-reversed",
-        r"^(.+--)?claude-4(\.\d+)?-(opus|sonnet|haiku)$",
-        200_000,
-    ),
-
-    # Anthropic Claude 3.5
+    _spec("claude-haiku-4", r"^(.+--)?claude-haiku-4(\.\d+)?(-.*)?$", 200_000),
+    # 反转命名 4.x 兜底（其余 = 200K）
+    _spec("claude-4-litellm-reversed", r"^(.+--)?claude-4(\.\d+)?-(opus|sonnet|haiku)$", 200_000),
+    # Claude 3.5
     _spec("claude-3-5-sonnet", r"^(.+--)?claude-3-5-sonnet(-.*)?$", 200_000),
-    _spec("claude-3-5-haiku",  r"^(.+--)?claude-3-5-haiku(-.*)?$",  200_000),
+    _spec("claude-3-5-haiku", r"^(.+--)?claude-3-5-haiku(-.*)?$", 200_000),
+
+    # === Gemini（全 1_048_576）===
+    _spec("gemini", r"^(.+--)?gemini-(2\.5|3\.1|3\.5)-(pro|flash|flash-lite)$", 1_048_576),
+
+    # === Perplexity（pro 在 base 前）===
+    _spec("sonar-pro", r"^(.+--)?sonar-pro$", 200_000),
+    _spec("sonar", r"^(.+--)?sonar$", 131_072),
 ]
 
 
