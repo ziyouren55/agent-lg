@@ -12,11 +12,15 @@ def _fake_settings() -> Settings:
     """构造一个绕过 LLM_API_KEY 必填的 Settings。测试用。
 
     使用直连 anthropic provider：无需 LLM_BASE_URL / LLM_MODEL_PROVIDER。
+    值作为构造参数传入（populate_by_name），不碰全局 os.environ——避免
+    跨测试污染进程环境（历史上 os.environ.setdefault 泄漏 LLM_API_PROVIDER=anthropic，
+    与后续测试的 LLM_MODEL_PROVIDER=openai 撞一致性 validator）。
     """
-    import os
-    os.environ.setdefault("LLM_API_KEY", "test-key")
-    os.environ.setdefault("LLM_API_PROVIDER", "anthropic")
-    return Settings(_env_file=None)  # type: ignore[call-arg]
+    return Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        LLM_API_KEY="test-key",
+        LLM_API_PROVIDER="anthropic",
+    )
 
 
 class TrackingClient:
@@ -614,10 +618,16 @@ async def test_manager_tail_logs_respects_log_dir_setting(monkeypatch, tmp_path)
     log_dir.mkdir(parents=True)
     (log_dir / "srv.log").write_text("hello\n", encoding="utf-8")
 
-    import os
-    os.environ["LLM_API_KEY"] = "test"
+    monkeypatch.setenv("LLM_API_KEY", "test")
     from agent_lg.config.settings import Settings
-    settings = Settings()  # type: ignore[call-arg]
+    # _env_file=None：不读仓库 .env（否则其 LLM_API_PROVIDER 等值会漏进来，
+    # 与这里的最小配置撞一致性 validator）。LOG_DIR 经 monkeypatch 进 os.environ，
+    # pydantic-settings 仍读得到，不受 _env_file=None 影响。
+    settings = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        LLM_API_KEY="test",
+        LLM_API_PROVIDER="anthropic",
+    )
     assert settings.log_dir == "custom-logs"
 
     manager = McpManager(settings=settings)

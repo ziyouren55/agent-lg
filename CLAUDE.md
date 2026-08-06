@@ -67,6 +67,10 @@
 2. **E2E 不许空壳 + syscall 抄近路**：E2E 的触发通路必须匹配真实用户/真实运行时行为。例：终端 Ctrl+C 空闲期走 pt raw-mode 的 `\x03` 字节（用真 pty 写），不能用 `os.kill(pid, SIGINT)` 直发信号抄近路（那是任务期通路，绕过空闲期 binding 层）。App/依赖也不能全用空壳替身。
 3. **缺环境不许静默 skip**：靠 `skipif(缺 npx/dist/key)` 静默跳过 = "写了不跑"，比断言弱更隐蔽。缺依赖时改 `xfail(strict=True)` 或专门 CI job 保证至少一处真跑，别让整条测试在常规 CI 里从不执行。
 
+### 测试禁止污染全局环境（2026-08-06 立）
+
+改环境变量只用 `monkeypatch.setenv/delenv`（用完自动回滚），**禁止 `os.environ[...] = ...` / `os.environ.setdefault(...)` 直写**——它们不回滚，会跨测试泄漏。历史踩坑：`tests/unit/mcp/test_manager.py` 模块级 `os.environ.setdefault("LLM_API_PROVIDER", "anthropic")` 泄漏进程环境，与后续测试的 `LLM_MODEL_PROVIDER=openai` 撞 `Settings` 一致性 validator，表现为顺序敏感、时灵时不灵的 `ConfigError`（40+ 测试假失败，与被测代码无关）。构造测试用 `Settings` 时优先传 `_env_file=None` + 显式字段参数（`populate_by_name`），别让仓库 `.env` 的真实值漏进来使测试结果依赖本机 `.env` 内容。
+
 
 ## 变更记录纪律
 
