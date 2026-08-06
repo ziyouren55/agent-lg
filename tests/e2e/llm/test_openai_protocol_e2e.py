@@ -52,6 +52,7 @@ def openai_e2e_settings():
     )
 
 
+@pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_openai_protocol_one_turn_text(openai_e2e_settings) -> None:
     """LLM_MODEL_PROVIDER=openai 走真实网关，一轮文本对话跑通。
