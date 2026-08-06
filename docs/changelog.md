@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-08-06 — OpenAI 协议适配层补齐
+
+补齐 `client_protocol="openai"` 契约腿：GPT-5.x（直连/litellm 网关）+ Gemini/
+Perplexity（经 litellm 复用 openai 腿）可用。compat 抽 `_shared.py` 消重四步纯步骤，
+新增 `compat/openai.py`；transcript openai 媒体改段后 flush 防多工具批次 400；
+model_specs 修 Claude 4.6/4.7/4.8=1M（原被错当 200K）+ 补 gpt-5.x/gemini/sonar 窗口
++ 修 gpt-4.1 精确值。settings/factory/providers 不改（openai 已在 Literal + validator）。
+
+涉及文件：src/agent_lg/llm/compat/{_shared.py(新),openai.py(新),__init__.py,anthropic.py}、
+src/agent_lg/transcript/transcript.py、src/agent_lg/llm/model_specs.py、
+tests/unit/llm/compat/{test_shared,test_openai,test_dispatch}.py、
+tests/unit/transcript/test_derive.py、tests/unit/llm/test_model_specs.py、
+tests/e2e/llm/test_openai_protocol_e2e.py。
+
 ## 2026-07-21 — web 前端多会话改造(切会话不断流 + 输入框解耦)
 
 `feat/web-multi-session` 分支(从 main `0fbf5c1` 起,5 task 全流程 SDD,每 task spec+质量双 review,全分支 opus 终审 READY)。闭环手测暴露的两个 web 体验问题:①任务执行时输入框全局锁死不能预写下一轮;②切会话会中断/丢失正在跑的流。设计见 `mydocs/specs/2026-07-20-web-multi-session-design.md`(本地不追踪)。**后端零改动**——后端本就 per-request channel + `create_task(drive_turn)` + ContextVar per-session 隔离,支持多会话并发,瓶颈纯在前端"单当前会话"状态模型。
