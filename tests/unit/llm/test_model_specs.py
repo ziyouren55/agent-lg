@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+import pytest
+
 from agent_lg.llm.model_specs import ModelSpec, get_model_spec
 
 
@@ -46,7 +48,7 @@ def test_longest_prefix_wins() -> None:
 def test_gpt_41_distinguished_from_gpt_4() -> None:
     spec = get_model_spec("gpt-4.1-mini-2025-04-14")
     assert spec is not None
-    assert spec.context_window == 1_000_000
+    assert spec.context_window == 1_047_576
 
 
 def test_returns_dataclass_with_model_id_and_context_window() -> None:
@@ -68,13 +70,13 @@ def test_claude_opus_4_5_matches() -> None:
 def test_claude_opus_4_8_matches() -> None:
     spec = get_model_spec("claude-opus-4.8")
     assert spec is not None
-    assert spec.context_window == 200_000
+    assert spec.context_window == 1_000_000
 
 
 def test_claude_sonnet_4_6_matches() -> None:
     spec = get_model_spec("claude-sonnet-4.6")
     assert spec is not None
-    assert spec.context_window == 200_000
+    assert spec.context_window == 1_000_000
 
 
 def test_claude_haiku_4_5_matches() -> None:
@@ -113,7 +115,7 @@ def test_litellm_reversed_naming_anthropic_claude_4_6_sonnet() -> None:
     """anthropic--claude-4.6-sonnet (LiteLLM 反转顺序: <minor>-<size>) 应命中。"""
     spec = get_model_spec("anthropic--claude-4.6-sonnet")
     assert spec is not None
-    assert spec.context_window == 200_000
+    assert spec.context_window == 1_000_000
 
 
 def test_litellm_reversed_naming_claude_4_opus() -> None:
@@ -150,3 +152,42 @@ def test_model_spec_has_pattern_field() -> None:
     spec = get_model_spec("gpt-4o-mini")
     assert spec is not None
     assert isinstance(spec.pattern, re.Pattern)
+
+
+# ---------- 新增: Task 4 - Claude 1M bug fix + 新模型补充 ----------
+
+
+@pytest.mark.parametrize("model_id,expected", [
+    # Claude 1M（现 bug：被当 200K）——反转命名 + 正向命名
+    ("anthropic--claude-4.8-opus", 1_000_000),
+    ("anthropic--claude-4.7-opus", 1_000_000),
+    ("anthropic--claude-4.6-opus", 1_000_000),
+    ("anthropic--claude-4.6-sonnet", 1_000_000),
+    ("claude-opus-4.8", 1_000_000),
+    ("claude-sonnet-4.6", 1_000_000),
+    # Claude 200K（4.5 全系保持）
+    ("anthropic--claude-4.5-opus", 200_000),
+    ("anthropic--claude-4.5-sonnet", 200_000),
+    ("anthropic--claude-4.5-haiku", 200_000),
+    # GPT-5.x
+    ("gpt-5.5", 1_050_000),
+    ("gpt-5.4", 1_050_000),
+    ("gpt-5", 400_000),
+    ("gpt-5-mini", 400_000),
+    # GPT-4.1 精确值
+    ("gpt-4.1", 1_047_576),
+    ("gpt-4.1-mini", 1_047_576),
+    # Gemini
+    ("gemini-2.5-pro", 1_048_576),
+    ("gemini-2.5-flash", 1_048_576),
+    ("gemini-2.5-flash-lite", 1_048_576),
+    ("gemini-3.1-flash-lite", 1_048_576),
+    ("gemini-3.5-flash", 1_048_576),
+    # Perplexity
+    ("sonar-pro", 200_000),
+    ("sonar", 131_072),
+])
+def test_model_spec_context_windows(model_id: str, expected: int) -> None:
+    spec = get_model_spec(model_id)
+    assert spec is not None, f"{model_id} 未命中，会走 128K fallback"
+    assert spec.context_window == expected
