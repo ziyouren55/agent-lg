@@ -26,6 +26,17 @@ def test_anthropic_dispatch_clean_input_idempotent() -> None:
     assert out == msgs
 
 
+def test_openai_dispatch_runs_legal_check() -> None:
+    """provider=openai 时走 openai.ensure_protocol_legal。
+
+    末尾 ai 的列表当探针：合法化后追加 HumanMessage。
+    """
+    msgs = [HumanMessage(content="q"), AIMessage(content="a")]
+    out = prepare_messages(msgs, provider="openai")
+    assert len(out) == 3
+    assert isinstance(out[-1], HumanMessage)
+
+
 def test_unknown_provider_raises_value_error() -> None:
     with pytest.raises(ValueError, match="unsupported LLM provider"):
         prepare_messages([], provider="gemini")
