@@ -364,28 +364,24 @@ class PanelRenderer:
             self._task_live = None
 
     def _finalize_answer_stream(self, full_text: str) -> None:
-        """answer 流落定：收尾流式正文行,清状态。
+        """answer 流落定：stop 活动区(transient 擦) + print 完整 Markdown 定稿。
 
-        追加式打字机下,流式纯文本已逐 token 打在屏上(不重叠,无法回退擦除)。
-        落定策略(方案 1 · 智能重排):
-        - full_text 为空(end content 形状与 stream 不一致,如 thinking-only)：
-          流式正文即最终态,只补换行收尾,不重排。
-        - full_text 含代码块/表格：补换行后追加一版 Markdown 高亮(会与流式纯文本
-          各出现一次——纯文本无法擦除,这是追加式的取舍)。
-        - 纯文本(无代码块/表格)：流式正文即最终态,只补换行,不重排(手感同 CC,
-          不重复)。
+        定稿正文优先用 end.content 抽出的 full_text;若为空(thinking-only 等
+        content 形状抽后为空),回退用累加的 _answer_buf(M1 契约:流过的正文不能
+        因 end.content 空而消失)。两者都空则不 print(无正文)。
+        定稿 print 进 scrollback(不 transient),故退出后可↑翻看全;活动区那份
+        transient 已擦,不翻倍。
         """
-        if self._answer_open:
-            self.console.print()  # 收尾流式正文行
-            self._answer_open = False
+        if self._answer_live is not None:
+            self._answer_live.stop()  # transient=True → 擦掉活动区最后一帧
+            self._answer_live = None
+        body_text = full_text or self._answer_buf
         self._answer_buf = ""
         self._saw_answer_delta = False
-        if not full_text or not _has_rich_block(full_text):
-            # 空 / 纯文本：流式正文即最终态,不重排
+        if not body_text:
             return
-        # 含代码块/表格：追加高亮版
         for renderable in _labeled_block(
-            f"step {self._answer_step} · answer", Markdown(full_text),
+            f"step {self._answer_step} · answer", Markdown(body_text),
         ):
             self.console.print(renderable)
 
