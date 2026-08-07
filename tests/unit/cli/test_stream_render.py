@@ -87,54 +87,93 @@ def _drive(r: PanelRenderer, ev: dict) -> str:
     return cap.get()
 
 
+def _renderable_text(obj: object) -> str:
+    """从被 print 的 renderable 提取可判定文本(尽力而为,用于数 label)。"""
+    plain = getattr(obj, "plain", None)  # rich.text.Text
+    if isinstance(plain, str):
+        return plain
+    markup = getattr(obj, "markup", None)  # rich.markdown.Markdown
+    if isinstance(markup, str):
+        return markup
+    renderable = getattr(obj, "renderable", None)  # rich.padding.Padding 包一层
+    if renderable is not None:
+        return _renderable_text(renderable)
+    return ""
+
+
+def _capture_committed_labels(
+    r: PanelRenderer, end_ev: dict, *, expect_body_contains: str | None = None
+) -> int:
+    """spy console.print,数 end 那步定稿 label("step N · answer")出现次数。
+
+    一份定稿 label 出现 1 次;翻倍(两份)出现 2 次。排除 Live stop 内部发的
+    Control/NewLine 控制码(它们不含 label 文本)。expect_body_contains 非空时
+    额外断言某份被 print 的 renderable 正文含该串(定稿正文完整性)。
+    不手动 stop 活动区——走真实 _finalize_answer_stream 全路径。
+    """
+    printed: list[object] = []
+    orig_print = r.console.print
+    r.console.print = lambda *a, **k: printed.append(a[0] if a else None)  # type: ignore[method-assign]
+    try:
+        for renderable in r._dispatch(end_ev):
+            r._emit(end_ev, renderable)
+    finally:
+        r.console.print = orig_print  # type: ignore[method-assign]
+    label_count = sum(
+        1 for o in printed if "· answer" in _renderable_text(o)
+    )
+    if expect_body_contains is not None:
+        assert any(
+            expect_body_contains in _renderable_text(o) for o in printed
+        ), f"定稿正文未含 {expect_body_contains!r}: {[_renderable_text(o) for o in printed]}"
+    return label_count
+
+
 def test_streamed_plain_answer_commits_once():
-    # 流式阶段不 capture（活动区 Live 帧混入会让 count 不可靠）。
-    # end 前先手动 stop Live（让 Live 最后一帧打到 capture 外），
-    # 再单独 capture end → 捕获纯粹是定稿 print，count 可靠。
+    # 不翻倍契约,机制层面验证(不靠 capture 字节流水账——transient 的"擦除"在
+    # 字符串层面不会真删已写字符,故 out.count 数不准)。改验两个不变式:
+    #   (1) 活动区 Live transient=True(擦除能力的根:流式那份落定被擦不留 scrollback)
+    #   (2) _finalize_answer_stream 只产生一份定稿(label 只 print 一次)
+    # 一份定稿的 label = 一个含 "step N · answer" 的 renderable;翻倍(两份)则 2 个。
+    # spy console.print 收集被打印对象,数其中 label 文本出现次数(排除 Live stop
+    # 内部发的 Control/NewLine 控制码——它们不含 label 文本)。不手动 stop,走真实
+    # _finalize_answer_stream 全路径。
     r = PanelRenderer(Console(force_terminal=True, width=60))
     for ev in (_text_chunk("使用 "), _text_chunk("`uv`")):
         for renderable in r._dispatch(ev):
             r._emit(ev, renderable)
     step_after_stream = r.step
-    # 活动区 Live 在 capture 外 stop，其最后一帧不进 capture
-    if r._answer_live is not None:
-        r._answer_live.stop()
-        r._answer_live = None
+    # (1) 流式中活动区 Live 必须 transient(否则落定不擦 → 翻倍)
+    assert r._answer_live is not None
+    assert r._answer_live.transient is True
+    # (2) 只统计 end 那步定稿 label 出现次数
     end_ev = _end_event("使用 `uv`")
-    with r.console.capture() as cap:
-        for renderable in r._dispatch(end_ev):
-            r._emit(end_ev, renderable)
-    out = cap.get()
+    labels = _capture_committed_labels(r, end_ev)
     assert r._answer_live is None
     assert r._answer_buf == ""
     assert r._saw_answer_delta is False
     assert r.step == step_after_stream          # end 不再 +1
-    assert out.count("step 1 · answer") == 1    # 定稿只一份（能测出翻倍）
-    assert "使用" in out
+    # 定稿 label 只一次;翻倍会是 2
+    assert labels == 1, f"定稿 label 出现 {labels} 次 != 1,疑似翻倍"
 
 
 def test_streamed_code_block_commits_once_no_dup():
-    # 流式阶段不 capture；end 前先手动 stop Live（让其最后一帧打到 capture 外），
-    # 再单独 capture end → 纯粹定稿输出，count 可靠。
+    # 含代码块的不翻倍契约,同 plain 版的机制验证(见其注释)。
+    # 旧追加式实现在此会 print 两份(流式纯文本一份 + 重排高亮一份)= label 出现 2 次。
     r = PanelRenderer(Console(force_terminal=True, width=60))
     full = "示例:\n```python\nprint(1)\n```"
     for ch in full:
         ev = _text_chunk(ch)
         for renderable in r._dispatch(ev):
             r._emit(ev, renderable)
-    # 活动区 Live 在 capture 外 stop，其最后一帧不进 capture
-    if r._answer_live is not None:
-        r._answer_live.stop()
-        r._answer_live = None
+    assert r._answer_live is not None
+    assert r._answer_live.transient is True
     end_ev = _end_event(full)
-    with r.console.capture() as cap:
-        for renderable in r._dispatch(end_ev):
-            r._emit(end_ev, renderable)
-    out = cap.get()
+    labels = _capture_committed_labels(r, end_ev, expect_body_contains="print(1)")
     assert r._answer_live is None
     assert r._answer_buf == ""
-    assert out.count("step 1 · answer") == 1    # 不翻倍（旧追加式这里会是 2）
-    assert "print" in out
+    # 定稿 label 只一次;翻倍(两份)会是 2
+    assert labels == 1, f"定稿 label 出现 {labels} 次 != 1,疑似翻倍"
 
 
 def test_non_streamed_end_falls_back_to_render_ai():
