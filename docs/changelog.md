@@ -1,5 +1,31 @@
 # 变更记录
 
+## 2026-08-07 — CLI 流式渲染 CC 化:活动区/定稿区模型(根治翻倍+重叠)
+
+承接下条"追加式打字机"(它修了重叠但留下代码块翻倍遗留)。本次把 `_feed_answer_delta` /
+`_finalize_answer_stream` 从追加式改成 **Claude Code 式"活动区/定稿区"(Static-commit)模型**,
+一举同时满足**不重叠 + 不翻倍 + 留 scrollback + 代码高亮**:
+
+- **流式期(活动区)**:`Live(transient=True, vertical_overflow="crop")` 原地重绘 `Markdown(buf)`
+  → 边流边高亮;`crop` 保证光标数学不越界(**不重叠**,替代出 bug 的 `visible`);超屏只显最后一屏。
+- **落定(定稿 commit)**:`on_chat_model_end` 时 `stop()` 活动区(transient **擦掉**流式那份)+
+  `console.print` **一份**完整 Markdown 定稿进 scrollback → **不翻倍**、退出后 ↑ 翻可见完整定稿。
+  正文优先 end.content,空则回退 `_answer_buf`(M1:流过的正文不因空 end 消失)。
+- 状态 `_answer_open` bool → `_answer_live: Live | None`;三处收尾(finalize/异常/task_write 互斥)
+  统一为 stop 活动区 + 清状态(不 print,半截正文不留 scrollback)。删 `_has_rich_block`/正则,
+  **全部走 Markdown**(纯文本也 Markdown 排版,对齐 CC,无特例分叉)。
+
+测试改**机制层面验证**(不靠 `console.capture()` 数字符串——capture 是字节流水账,transient 擦除不真删字符):
+断言活动区 `transient is True` + spy `console.print` 数定稿 label 次数==1(翻倍会是 2);
+反向实验(transient=False / 手动翻倍)证明能真测出回归。见
+`mydocs/specs/2026-08-07-repl-stream-render-cc-model-design.md`。
+
+调查副产:实测 Textual `inline` 退出会 `CURSOR_UP+清屏` 擦掉整块、**不留 scrollback**,故"Textual inline
+复刻 CC scrollback"不成立;scrollback 留存只能靠主屏 print(本方案即此)。全屏 Textual `agent-lg tui`
+(oc 方向,退出清屏靠 resume)是独立方向,另立项。
+
+涉及文件:src/agent_lg/cli/render.py、tests/unit/cli/test_stream_render.py。
+
 ## 2026-08-07 — CLI 流式渲染:根治超屏重叠(改追加式打字机)
 
 老 REPL 流式回答用 `Live + vertical_overflow="visible"`,内容超终端高度时光标上移越界、
