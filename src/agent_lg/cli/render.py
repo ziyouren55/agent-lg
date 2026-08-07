@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from typing import AsyncIterator, Callable, Protocol
 
 _logger = logging.getLogger(__name__)
@@ -27,18 +26,6 @@ from rich.text import Text
 _TASK_WRITE_TOOL_NAME = "task_write"
 _SEPARATOR = "─" * 60
 _TOOL_RESULT_MAX_LINES = 15
-
-# 落定重排判定：正文含代码块(``` 围栏)或 Markdown 表格(| 分隔行)时,
-# 追加一版 Markdown 高亮;纯文本则不重排(流式正文即最终态)。
-_FENCE_RE = re.compile(r"^\s*```", re.MULTILINE)
-_TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
-
-
-def _has_rich_block(text: str) -> bool:
-    """正文是否含需要 Markdown 高亮的结构(代码围栏 / 表格)。"""
-    if _FENCE_RE.search(text):
-        return True
-    return bool(_TABLE_ROW_RE.search(text))
 
 
 def _extract_text(content: object) -> str:
@@ -280,10 +267,12 @@ class PanelRenderer:
         self._cancel_event = cancel_event
         # 本轮持有的 task_write Live 句柄；finalize 后清成 None
         self._task_live: Live | None = None
-        # answer 流式：追加式(append-only)打字机——每个 delta 直接 print,
-        # 光标只往前不回退,故内容超屏也不会重叠(区别于 Live 原地刷新)。
-        # _answer_open 标记"当前有一条流式正文行未收尾"(需补换行/重排)。
-        self._answer_open: bool = False
+        # answer 流式：CC 式"活动区/定稿区"模型。
+        # 活动区 = transient Live + crop：流式期原地重绘 Markdown(边流边高亮),
+        # 超屏只显最后一屏(crop 保证光标数学不越界,不重叠)。
+        # 落定 = stop 活动区(transient 擦掉) + print 完整 Markdown 定稿进 scrollback。
+        # _answer_live 非 None 表示"当前有一段活动区流式正文在跑"。
+        self._answer_live: Live | None = None
         self._answer_buf: str = ""
         self._saw_answer_delta: bool = False
         self._answer_step: int = 0
