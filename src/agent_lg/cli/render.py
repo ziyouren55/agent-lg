@@ -332,7 +332,12 @@ class PanelRenderer:
             self._task_live = None
         if self._answer_live is not None:
             # end 事件没来就 finalize：stop 活动区(transient 擦),清状态,不 print。
-            self._answer_live.stop()
+            # stop 包 try/except:finalize 在 REPL finally 里跑,stop 若抛不该掩盖
+            # 原 turn 异常(与 render except 路径的防御一致)。
+            try:
+                self._answer_live.stop()
+            except Exception:
+                pass
             self._answer_live = None
             self._answer_buf = ""
             self._saw_answer_delta = False

@@ -207,6 +207,41 @@ def test_task_write_after_stream_closes_answer_line():
     assert r._answer_buf == ""
 
 
+def test_stream_taskwrite_resume_stream_end_interleave():
+    # 交错路径回归(最终 review Minor):流 answer → task_write 打断 → 再流 answer → end。
+    # 验:单 Live 不变式跨打断成立;第二段 answer 是新 step(1→2);末段定稿只一份;状态清空。
+    r = PanelRenderer(Console(force_terminal=True, width=60))
+    # 第一段流式(step 1)
+    ev1 = _text_chunk("先说点")
+    for renderable in r._dispatch(ev1):
+        r._emit(ev1, renderable)
+    assert r._answer_live is not None
+    assert r._answer_step == 1
+    # task_write 打断 → 活动区被互斥收尾,task_live 起
+    tw = ToolMessage(content="- [ ] 任务A", tool_call_id="t1", name="task_write")
+    tw_ev = {"event": "on_tool_end", "name": "task_write", "data": {"output": tw}}
+    for renderable in r._dispatch(tw_ev):
+        r._emit(tw_ev, renderable)
+    assert r._answer_live is None          # 活动区已让位
+    assert r._task_live is not None        # task_write Live 活着
+    assert r._answer_buf == ""
+    # 第二段流式 resume → 新活动区,step +1=2,且起活动区前 _stop_task_live 收了 task_live
+    ev2 = _text_chunk("再说点")
+    for renderable in r._dispatch(ev2):
+        r._emit(ev2, renderable)
+    assert r._answer_live is not None
+    assert r._task_live is None            # 单 Live 不变式:起活动区前 task_live 被 stop
+    assert r._answer_step == 2             # 新 step(跨打断不跳号不重复)
+    assert r._answer_buf == "再说点"
+    # end 落定第二段:定稿只一份
+    end_ev = _end_event("再说点")
+    labels = _capture_committed_labels(r, end_ev)
+    assert labels == 1
+    assert r._answer_live is None
+    assert r._answer_buf == ""
+    assert r._saw_answer_delta is False
+
+
 def test_finalize_closes_answer_line():
     r = PanelRenderer(Console(force_terminal=True, width=60))
     ev = _text_chunk("x")
