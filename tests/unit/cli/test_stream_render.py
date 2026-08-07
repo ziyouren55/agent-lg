@@ -53,23 +53,29 @@ def test_tool_param_stream_does_not_start_answer():
 
 
 def test_streamed_answer_commits_full_not_cropped():
-    # 防回归：超一屏正文落定时 print 完整全文，任意行都在定稿输出里，不丢行。
-    # 新实现：活动区 Live(transient+crop) 边流边原地重绘，
-    # 落定 stop 活动区 + console.print 完整 Markdown 进 scrollback。
+    # 防回归 T1：活动区 crop 超屏只显最后一屏,但落定 print 的定稿是完整全文。
+    # 验的是 _finalize_answer_stream 真正 print 的定稿正文(spy console.print 抓
+    # 定稿 renderable 的正文),而非 capture 字节流水账(后者会混入流式帧,可假阳性)。
     r = PanelRenderer(Console(force_terminal=True, width=40, height=10))
     lines = [f"第{i}行内容标记xyz" for i in range(30)]
     body = "\n".join(lines)
-    with r.console.capture() as cap:
-        for ch in body:
-            ev = _text_chunk(ch)
-            for renderable in r._dispatch(ev):
-                r._emit(ev, renderable)
-        end_ev = _end_event(body)
+    for ch in body:
+        ev = _text_chunk(ch)
+        for renderable in r._dispatch(ev):
+            r._emit(ev, renderable)
+    # 只 spy end 那步:定稿正文应含完整 30 行(活动区 crop 不影响 commit 完整性)
+    end_ev = _end_event(body)
+    printed: list[object] = []
+    orig_print = r.console.print
+    r.console.print = lambda *a, **k: printed.append(a[0] if a else None)  # type: ignore[method-assign]
+    try:
         for renderable in r._dispatch(end_ev):
             r._emit(end_ev, renderable)
-    out = cap.get()
+    finally:
+        r.console.print = orig_print  # type: ignore[method-assign]
+    committed_text = "\n".join(_renderable_text(o) for o in printed)
     for i in range(30):
-        assert f"第{i}行" in out, f"定稿缺第{i}行(应 commit 完整全文)"
+        assert f"第{i}行" in committed_text, f"定稿缺第{i}行(应 commit 完整全文)"
     assert r._answer_live is None
     assert r._answer_buf == ""
 
