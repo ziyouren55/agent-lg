@@ -390,25 +390,30 @@ class PanelRenderer:
             self.console.print(renderable)
 
     def _feed_answer_delta(self, text: str) -> None:
-        """正文 token 到达：追加式打印(append-only)。
+        """正文 token 到达：写进活动区 Live(transient + crop)原地重绘 Markdown。
 
-        首块:step +1、收尾 task Live、打 `step N · answer` 标签行,再打首个 token。
-        后续:直接把 token 追加到屏上(end="",不换行)。光标只前进不回退——
-        内容超屏也不会重叠(这是相对 Live 原地刷新的根本区别)。
+        首块:step +1、收尾 task Live、起活动区 Live。
+        后续:累加 buf,update(Markdown(buf))。活动区 crop → 超屏只显最后一屏,
+        光标数学不越界不重叠;transient → 落定 stop 时擦掉活动区,只留 print 的定稿。
         """
-        if not self._answer_open:
+        self._saw_answer_delta = True
+        self._answer_buf += text
+        if self._answer_live is None:
             # 首块：step 归属本条 answer,+1 一次；end 时不再 +1
             self.step += 1
             self._answer_step = self.step
             self._stop_task_live()
-            self._answer_open = True
-            self.console.print(
-                Text.from_markup(f"[dim]step {self._answer_step} · answer[/dim]")
+            self._answer_live = Live(
+                console=self.console,
+                transient=True,
+                auto_refresh=False,
+                vertical_overflow="crop",
             )
-        self._saw_answer_delta = True
-        self._answer_buf += text
-        # end="" 追加,不换行；soft_wrap 让长行按终端宽度自然折行而非硬截断。
-        self.console.print(Text(text), end="", soft_wrap=True)
+            self._answer_live.start()
+        body = _labeled_block(
+            f"step {self._answer_step} · answer", Markdown(self._answer_buf),
+        )
+        self._answer_live.update(Group(*body), refresh=True)
 
     @staticmethod
     def _is_task_write_panel(event: dict, renderable: ConsoleRenderable) -> bool:
