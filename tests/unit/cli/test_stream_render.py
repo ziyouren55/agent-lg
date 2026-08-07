@@ -88,47 +88,52 @@ def _drive(r: PanelRenderer, ev: dict) -> str:
 
 
 def test_streamed_plain_answer_commits_once():
-    # 落定后：状态清空，定稿已 print（正文在 out 里），step 不在 end 再 +1。
-    # 注意：capture() 同时含 Live 活动区帧（ANSI 序列，每 token 一帧），
-    # 所以不断言 "step 1 · answer" 出现次数（活动区帧不可靠），
-    # 只断言状态字段 + 定稿正文出现。
+    # 流式阶段不 capture（活动区 Live 帧混入会让 count 不可靠）。
+    # end 前先手动 stop Live（让 Live 最后一帧打到 capture 外），
+    # 再单独 capture end → 捕获纯粹是定稿 print，count 可靠。
     r = PanelRenderer(Console(force_terminal=True, width=60))
+    for ev in (_text_chunk("使用 "), _text_chunk("`uv`")):
+        for renderable in r._dispatch(ev):
+            r._emit(ev, renderable)
+    step_after_stream = r.step
+    # 活动区 Live 在 capture 外 stop，其最后一帧不进 capture
+    if r._answer_live is not None:
+        r._answer_live.stop()
+        r._answer_live = None
+    end_ev = _end_event("使用 `uv`")
     with r.console.capture() as cap:
-        for ev in (_text_chunk("使用 "), _text_chunk("`uv`")):
-            for renderable in r._dispatch(ev):
-                r._emit(ev, renderable)
-        step_after_stream = r.step
-        end_ev = _end_event("使用 `uv`")
         for renderable in r._dispatch(end_ev):
             r._emit(end_ev, renderable)
     out = cap.get()
     assert r._answer_live is None
     assert r._answer_buf == ""
     assert r._saw_answer_delta is False
-    assert r.step == step_after_stream
-    assert "step 1 · answer" in out  # 定稿 print 至少出现一次
+    assert r.step == step_after_stream          # end 不再 +1
+    assert out.count("step 1 · answer") == 1    # 定稿只一份（能测出翻倍）
     assert "使用" in out
 
 
 def test_streamed_code_block_commits_once_no_dup():
-    # 含代码围栏 → 落定时 print 一份完整 Markdown 定稿。
-    # 注意：capture() 含 Live 活动区帧（每 token 一帧，含 label），
-    # 不断言 label 出现次数（活动区帧不可靠）；
-    # 断言状态字段 + 定稿正文出现 + print 存在为主。
+    # 流式阶段不 capture；end 前先手动 stop Live（让其最后一帧打到 capture 外），
+    # 再单独 capture end → 纯粹定稿输出，count 可靠。
     r = PanelRenderer(Console(force_terminal=True, width=60))
     full = "示例:\n```python\nprint(1)\n```"
+    for ch in full:
+        ev = _text_chunk(ch)
+        for renderable in r._dispatch(ev):
+            r._emit(ev, renderable)
+    # 活动区 Live 在 capture 外 stop，其最后一帧不进 capture
+    if r._answer_live is not None:
+        r._answer_live.stop()
+        r._answer_live = None
+    end_ev = _end_event(full)
     with r.console.capture() as cap:
-        for ch in full:
-            ev = _text_chunk(ch)
-            for renderable in r._dispatch(ev):
-                r._emit(ev, renderable)
-        end_ev = _end_event(full)
         for renderable in r._dispatch(end_ev):
             r._emit(end_ev, renderable)
     out = cap.get()
     assert r._answer_live is None
     assert r._answer_buf == ""
-    assert "step 1 · answer" in out  # 定稿 print 至少出现一次
+    assert out.count("step 1 · answer") == 1    # 不翻倍（旧追加式这里会是 2）
     assert "print" in out
 
 
