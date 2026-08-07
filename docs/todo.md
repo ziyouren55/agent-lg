@@ -5,6 +5,7 @@
 
 ## 近期候选(下一步该做的,施工前先 brainstorm 出 spec)
 
+- [ ] **`agent-lg tui` 新入口(Textual)**:与 `agent-lg`(pt REPL)、`agent-lg web` 平级的第三入口,二选一启动(同进程只有一个 runtime,天然规避 pt↔Textual 不能共存的问题)。目标对齐 CC/oc 表现:流式打字机 + 超屏不重叠 + 代码高亮 + 面板原地更新——即根治 `mydocs/problems/2026-08-07-cli-stream-render-overlap-and-dup.md` 里老 REPL "重叠已修但代码块翻倍" 的遗留。调查已完成(Textual inline 模式/RichLog/Markdown.get_stream/复用 Rich Syntax/asyncio 原生均确认;⚠️ inline Windows 不支持;展示层已 PoC 验证)。**增量不动现有 REPL/web,零回归**;复用底层 astream_events runtime,只重写前端(输入+渲染)。**最大难点=输入层重建**:补全/历史/Ctrl+C 空闲期语义(见 `mydocs/problems/2026-07-08-pt-raw-mode-swallows-sigint.md`)要在 Textual 键盘模型里重做——立项后先攻输入层 PoC。另开分支,正经走 brainstorm → spec → plan。
 - [x] **OpenAI 协议适配层补齐**(2026-08-06 完成):compat/_shared 消重 + compat/openai 新增 + transcript openai media flush + model_specs Claude 4.6/4.7/4.8 修为 1M + gpt-5.x/gemini/sonar 窗口补齐。详见 changelog。**下一步**:人工烟测——配 `LLM_API_PROVIDER=litellm + LLM_MODEL_PROVIDER=openai + LLM_MODEL_ID=gpt-5-mini` + 网关 base_url 跑一轮文本对话验证无 `unsupported provider`；切 `anthropic--claude-4.6-sonnet` 验 `/context` 显示 1M。
 - [ ] **RAG hybrid 检索**(BM25 + 向量 RRF 融合):真实问法 baseline 召回天花板低(纯 md OFF recall@5 仅 0.50、rerank 后 0.68),BM25 补术语鸿沟预期比问题重写更有效;`rrf_fuse` 纯函数已就位可复用。路线待定(应用层 rank_bm25 vs qdrant 原生 sparse),需 brainstorm。**当前判断的第一优先**。
 - [ ] **reflect 节点去留决策**:当前"暂时切断"(2026-07-19,连线断、节点/边/state/测试全留,4 测标 xfail-strict)。`_repeated_tool_args`/`_consecutive_tool_failures` 在交互式使用下误触发已复现坐实(与审批/取消无关,规则只比 ToolCall 签名不看调用结果)。三条路:① 彻底移除(删节点/边/state/测试)② 保持切断 ③ 改按调用结果过滤 repeated 统计。

@@ -1,5 +1,22 @@
 # 变更记录
 
+## 2026-08-07 — CLI 流式渲染:根治超屏重叠(改追加式打字机)
+
+老 REPL 流式回答用 `Live + vertical_overflow="visible"`,内容超终端高度时光标上移越界、
+擦不净 + 重打全文 → **同段正文重叠堆叠多遍**(超长目录列表流式输出必现)。改 `_feed_answer_delta`
+为**追加式(append-only)打字机**:每 token 直接 `console.print(end="", soft_wrap=True)`,光标只前进
+不回退,从机制上消除"上移擦除"这个动作 → 超屏不再重叠。`_answer_live` 句柄改为 `_answer_open`
+bool 标记未收尾行;finalize/异常/task_write 互斥路径改为"补换行收尾 + 清状态"。测试从断言
+`_answer_live` 内部句柄改为断言**可观察契约**(正文可见/不重叠/状态清空),新增
+`test_long_streamed_answer_no_overlap`(30 行喂 height=10 终端,断言每行只现一次)。
+
+**已知遗留**(不再打补丁,记录于 `mydocs/problems/2026-08-07-cli-stream-render-overlap-and-dup.md`):
+追加式无法擦除已打出的纯文本,故含代码块/表格的回答落定重排 Markdown 高亮时**与流式纯文本各现一遍
+(翻倍)**;纯文本回答不受影响。"高亮+不翻倍+不重叠+流式可见"四者在 Rich 正常终端流里不可兼得,
+交给规划中的 `agent-lg tui`(Textual 新入口)从根解决。
+
+涉及文件:src/agent_lg/cli/render.py、tests/unit/cli/test_stream_render.py。
+
 ## 2026-08-06 — OpenAI 协议适配层补齐
 
 补齐 `client_protocol="openai"` 契约腿：GPT-5.x（直连/litellm 网关）+ Gemini/

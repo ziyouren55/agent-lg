@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import AsyncIterator, Callable, Protocol
 
 _logger = logging.getLogger(__name__)
@@ -26,6 +27,18 @@ from rich.text import Text
 _TASK_WRITE_TOOL_NAME = "task_write"
 _SEPARATOR = "─" * 60
 _TOOL_RESULT_MAX_LINES = 15
+
+# 落定重排判定：正文含代码块(``` 围栏)或 Markdown 表格(| 分隔行)时,
+# 追加一版 Markdown 高亮;纯文本则不重排(流式正文即最终态)。
+_FENCE_RE = re.compile(r"^\s*```", re.MULTILINE)
+_TABLE_ROW_RE = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
+
+
+def _has_rich_block(text: str) -> bool:
+    """正文是否含需要 Markdown 高亮的结构(代码围栏 / 表格)。"""
+    if _FENCE_RE.search(text):
+        return True
+    return bool(_TABLE_ROW_RE.search(text))
 
 
 def _extract_text(content: object) -> str:
@@ -267,8 +280,10 @@ class PanelRenderer:
         self._cancel_event = cancel_event
         # 本轮持有的 task_write Live 句柄；finalize 后清成 None
         self._task_live: Live | None = None
-        # answer 流式 Live：本轮正文逐 token 累加,end 落定后换 Markdown
-        self._answer_live: Live | None = None
+        # answer 流式：追加式(append-only)打字机——每个 delta 直接 print,
+        # 光标只往前不回退,故内容超屏也不会重叠(区别于 Live 原地刷新)。
+        # _answer_open 标记"当前有一条流式正文行未收尾"(需补换行/重排)。
+        self._answer_open: bool = False
         self._answer_buf: str = ""
         self._saw_answer_delta: bool = False
         self._answer_step: int = 0
@@ -309,24 +324,24 @@ class PanelRenderer:
                 except Exception:
                     pass
                 self._task_live = None
-            if self._answer_live is not None:
-                try:
-                    self._answer_live.stop()
-                except Exception:
-                    pass
-                self._answer_live = None
-                self._answer_buf = ""
-                self._saw_answer_delta = False
+            # 追加式正文：异常时若有未收尾的流式行,补个换行避免下一轮输出粘连,
+            # 再清状态。屏上已打出的正文原样保留(不重叠,无需擦除)。
+            if self._answer_open:
+                self.console.print()
+            self._answer_open = False
+            self._answer_buf = ""
+            self._saw_answer_delta = False
             raise
 
     async def finalize(self) -> None:
-        """一轮结束的视觉收束：stop Live（保留最终态在屏幕上），打分隔线。"""
+        """一轮结束的视觉收束：stop task Live,收尾未完的流式正文,打分隔线。"""
         if self._task_live is not None:
             self._task_live.stop()
             self._task_live = None
-        if self._answer_live is not None:
-            self._answer_live.stop()
-            self._answer_live = None
+        if self._answer_open:
+            # 有未收尾的流式正文行(end 事件没来就 finalize)：补换行,清状态。
+            self.console.print()
+            self._answer_open = False
             self._answer_buf = ""
             self._saw_answer_delta = False
         self.console.print(_SEPARATOR, style="dim")
@@ -334,10 +349,10 @@ class PanelRenderer:
     def _emit(self, event: dict, renderable: ConsoleRenderable) -> None:
         """task_write panel → Live update / start；其他 → console.print。"""
         if self._is_task_write_panel(event, renderable):
-            # 互斥：起 task_write Live 前先 stop answer Live（若活）
-            if self._answer_live is not None:
-                self._answer_live.stop()
-                self._answer_live = None
+            # 互斥：起 task_write Live 前先收尾未完的流式正文行
+            if self._answer_open:
+                self.console.print()
+                self._answer_open = False
                 self._answer_buf = ""
                 self._saw_answer_delta = False
             if self._task_live is None:
@@ -353,57 +368,58 @@ class PanelRenderer:
             return
         self.console.print(renderable)
 
-    def _ensure_no_other_live(self) -> None:
-        """同一时刻至多一个 Live：start answer Live 前先 stop task_write Live。"""
+    def _stop_task_live(self) -> None:
+        """同一时刻至多一个 Live：起流式正文前先 stop task_write Live。"""
         if self._task_live is not None:
             self._task_live.stop()
             self._task_live = None
 
     def _finalize_answer_stream(self, full_text: str) -> None:
-        """answer 流落定：stop Live,清状态,console 打 Markdown 高亮最终版。
+        """answer 流落定：收尾流式正文行,清状态。
 
-        full_text 为空（end content 形状与 stream 不一致）时，不擦除流式正文、
-        不打空 Markdown —— 用流式 buf 兜底，避免答案视觉消失。
+        追加式打字机下,流式纯文本已逐 token 打在屏上(不重叠,无法回退擦除)。
+        落定策略(方案 1 · 智能重排):
+        - full_text 为空(end content 形状与 stream 不一致,如 thinking-only)：
+          流式正文即最终态,只补换行收尾,不重排。
+        - full_text 含代码块/表格：补换行后追加一版 Markdown 高亮(会与流式纯文本
+          各出现一次——纯文本无法擦除,这是追加式的取舍)。
+        - 纯文本(无代码块/表格)：流式正文即最终态,只补换行,不重排(手感同 CC,
+          不重复)。
         """
-        if self._answer_live is not None:
-            if full_text:
-                # 有落定文本才擦旧帧（下方 Markdown 重打）；否则保留流式帧不擦
-                self._answer_live.update(Text(""), refresh=False)
-            self._answer_live.stop()
-            self._answer_live = None
+        if self._answer_open:
+            self.console.print()  # 收尾流式正文行
+            self._answer_open = False
         self._answer_buf = ""
         self._saw_answer_delta = False
-        if not full_text:
-            # 流式正文已在屏上（Live 未擦），不再重复 print，避免 double
+        if not full_text or not _has_rich_block(full_text):
+            # 空 / 纯文本：流式正文即最终态,不重排
             return
+        # 含代码块/表格：追加高亮版
         for renderable in _labeled_block(
             f"step {self._answer_step} · answer", Markdown(full_text),
         ):
             self.console.print(renderable)
 
     def _feed_answer_delta(self, text: str) -> None:
-        """正文 token 到达：首块起 answer Live,每块累加并刷新。纯 Text,不 Markdown。"""
-        if not self._answer_buf:
+        """正文 token 到达：追加式打印(append-only)。
+
+        首块:step +1、收尾 task Live、打 `step N · answer` 标签行,再打首个 token。
+        后续:直接把 token 追加到屏上(end="",不换行)。光标只前进不回退——
+        内容超屏也不会重叠(这是相对 Live 原地刷新的根本区别)。
+        """
+        if not self._answer_open:
             # 首块：step 归属本条 answer,+1 一次；end 时不再 +1
             self.step += 1
             self._answer_step = self.step
-            self._ensure_no_other_live()
+            self._stop_task_live()
+            self._answer_open = True
+            self.console.print(
+                Text.from_markup(f"[dim]step {self._answer_step} · answer[/dim]")
+            )
         self._saw_answer_delta = True
         self._answer_buf += text
-        renderable = Group(*_labeled_block(
-            f"step {self._answer_step} · answer", Text(self._answer_buf),
-        ))
-        if self._answer_live is None:
-            self._answer_live = Live(
-                renderable,
-                console=self.console,
-                transient=False,
-                auto_refresh=False,
-                vertical_overflow="visible",
-            )
-            self._answer_live.start()
-        else:
-            self._answer_live.update(renderable, refresh=True)
+        # end="" 追加,不换行；soft_wrap 让长行按终端宽度自然折行而非硬截断。
+        self.console.print(Text(text), end="", soft_wrap=True)
 
     @staticmethod
     def _is_task_write_panel(event: dict, renderable: ConsoleRenderable) -> bool:
