@@ -313,11 +313,14 @@ class PanelRenderer:
                 except Exception:
                     pass
                 self._task_live = None
-            # 追加式正文：异常时若有未收尾的流式行,补个换行避免下一轮输出粘连,
-            # 再清状态。屏上已打出的正文原样保留(不重叠,无需擦除)。
-            if self._answer_open:
-                self.console.print()
-            self._answer_open = False
+            # 活动区正文：异常时 stop 活动区 Live(transient 擦掉半截正文),清状态。
+            # 不 print 定稿——半截正文不当定稿留 scrollback。
+            if self._answer_live is not None:
+                try:
+                    self._answer_live.stop()
+                except Exception:
+                    pass
+                self._answer_live = None
             self._answer_buf = ""
             self._saw_answer_delta = False
             raise
@@ -327,10 +330,10 @@ class PanelRenderer:
         if self._task_live is not None:
             self._task_live.stop()
             self._task_live = None
-        if self._answer_open:
-            # 有未收尾的流式正文行(end 事件没来就 finalize)：补换行,清状态。
-            self.console.print()
-            self._answer_open = False
+        if self._answer_live is not None:
+            # end 事件没来就 finalize：stop 活动区(transient 擦),清状态,不 print。
+            self._answer_live.stop()
+            self._answer_live = None
             self._answer_buf = ""
             self._saw_answer_delta = False
         self.console.print(_SEPARATOR, style="dim")
@@ -338,10 +341,10 @@ class PanelRenderer:
     def _emit(self, event: dict, renderable: ConsoleRenderable) -> None:
         """task_write panel → Live update / start；其他 → console.print。"""
         if self._is_task_write_panel(event, renderable):
-            # 互斥：起 task_write Live 前先收尾未完的流式正文行
-            if self._answer_open:
-                self.console.print()
-                self._answer_open = False
+            # 互斥：起 task_write Live 前先 stop 活动区 Live(单 Live 不变式)
+            if self._answer_live is not None:
+                self._answer_live.stop()
+                self._answer_live = None
                 self._answer_buf = ""
                 self._saw_answer_delta = False
             if self._task_live is None:
