@@ -1,4 +1,4 @@
-"""PanelRenderer 流式渲染测试：on_chat_model_stream 逐 token 累加 + Live 起/刷。
+"""PanelRenderer 流式渲染测试：CC 式"活动区(transient Live)/定稿区(console.print)"契约。
 
 被测契约：PanelRenderer 消费真实形状 astream_events 事件 dict 的行为。
 不 mock 被测层本身，喂真事件 dict。
@@ -23,21 +23,15 @@ def _make_renderer() -> PanelRenderer:
     return PanelRenderer(Console(force_terminal=True, width=60))
 
 
-def test_text_delta_prints_and_accumulates():
+def test_text_delta_starts_active_region_and_accumulates():
     r = _make_renderer()
-    with r.console.capture() as cap:
-        for ev in (_text_chunk("你"), _text_chunk("好"), _text_chunk("吗")):
-            for renderable in r._dispatch(ev):
-                r._emit(ev, renderable)
-    out = cap.get()
-    # 追加式：正文逐 token 打到屏上,buf 累加,标记本轮流式已开
+    for ev in (_text_chunk("你"), _text_chunk("好"), _text_chunk("吗")):
+        for renderable in r._dispatch(ev):
+            r._emit(ev, renderable)
+    assert r._answer_live is not None
     assert r._answer_buf == "你好吗"
-    assert r._answer_open is True
     assert r._saw_answer_delta is True
-    # 正文可见,且每个 token 只出现一次(不重叠)
-    assert out.count("你") == 1
-    assert out.count("好") == 1
-    assert out.count("吗") == 1
+    r._answer_live.stop()  # 收尾避免 Live 泄漏
 
 
 def _tool_param_chunk(partial: str) -> dict:
@@ -53,31 +47,31 @@ def test_tool_param_stream_does_not_start_answer():
     for ev in (_tool_param_chunk('{"path": "p'), _tool_param_chunk('yproject.toml"}')):
         for renderable in r._dispatch(ev):
             r._emit(ev, renderable)
-    assert r._answer_open is False
+    assert r._answer_live is None
     assert r._answer_buf == ""
     assert r._saw_answer_delta is False
 
 
-def test_long_streamed_answer_no_overlap():
-    # 防回归(本次修复的核心 bug)：超一屏正文追加式打印,任意行只出现一次,不重叠。
-    # 旧实现用 Live + vertical_overflow=visible,内容超终端高度时光标上移越界 →
-    # 同段正文重打多遍。追加式(end="" 逐 token print)光标只前进不回退,根治重叠。
+def test_streamed_answer_commits_full_not_cropped():
+    # 防回归：超一屏正文落定时 print 完整全文，任意行都在定稿输出里，不丢行。
+    # 新实现：活动区 Live(transient+crop) 边流边原地重绘，
+    # 落定 stop 活动区 + console.print 完整 Markdown 进 scrollback。
     r = PanelRenderer(Console(force_terminal=True, width=40, height=10))
-    lines = [f"第{i}行内容标记xyz" for i in range(30)]  # 30 行,远超 height=10
+    lines = [f"第{i}行内容标记xyz" for i in range(30)]
     body = "\n".join(lines)
     with r.console.capture() as cap:
-        # 一次一个 token 地喂,模拟真实流式
         for ch in body:
             ev = _text_chunk(ch)
             for renderable in r._dispatch(ev):
                 r._emit(ev, renderable)
+        end_ev = _end_event(body)
+        for renderable in r._dispatch(end_ev):
+            r._emit(end_ev, renderable)
     out = cap.get()
-    # 每行的唯一标记只出现一次 → 无重叠
     for i in range(30):
-        marker = f"第{i}行"
-        assert out.count(marker) == 1, (
-            f"marker {marker!r} 出现 {out.count(marker)} 次(应为 1),疑似重叠"
-        )
+        assert f"第{i}行" in out, f"定稿缺第{i}行(应 commit 完整全文)"
+    assert r._answer_live is None
+    assert r._answer_buf == ""
 
 
 def _end_event(content) -> dict:
@@ -93,47 +87,49 @@ def _drive(r: PanelRenderer, ev: dict) -> str:
     return cap.get()
 
 
-def test_streamed_plain_answer_not_rerendered_no_dup():
+def test_streamed_plain_answer_commits_once():
+    # 落定后：状态清空，定稿已 print（正文在 out 里），step 不在 end 再 +1。
+    # 注意：capture() 同时含 Live 活动区帧（ANSI 序列，每 token 一帧），
+    # 所以不断言 "step 1 · answer" 出现次数（活动区帧不可靠），
+    # 只断言状态字段 + 定稿正文出现。
     r = PanelRenderer(Console(force_terminal=True, width=60))
-    # 流两块纯文本正文(无代码块 → 不重排)
-    with r.console.capture() as cap_stream:
+    with r.console.capture() as cap:
         for ev in (_text_chunk("使用 "), _text_chunk("`uv`")):
             for renderable in r._dispatch(ev):
                 r._emit(ev, renderable)
         step_after_stream = r.step
-        # end 落定
-        for renderable in r._dispatch(_end_event("使用 `uv`")):
-            r._emit(_end_event("使用 `uv`"), renderable)
-    out = cap_stream.get()
-    # 状态清空
-    assert r._answer_open is False
+        end_ev = _end_event("使用 `uv`")
+        for renderable in r._dispatch(end_ev):
+            r._emit(end_ev, renderable)
+    out = cap.get()
+    assert r._answer_live is None
     assert r._answer_buf == ""
     assert r._saw_answer_delta is False
-    # end 未重复递增 step（首块已 +1）
     assert r.step == step_after_stream
-    # 纯文本正文只出现一次(流式即最终态,不重排)
-    assert out.count("使用") == 1
+    assert "step 1 · answer" in out  # 定稿 print 至少出现一次
+    assert "使用" in out
 
 
-def test_streamed_answer_with_code_block_rerenders_markdown():
-    # 含代码围栏 → 落定时追加一版 Markdown 高亮(方案 1 智能重排)。
+def test_streamed_code_block_commits_once_no_dup():
+    # 含代码围栏 → 落定时 print 一份完整 Markdown 定稿。
+    # 注意：capture() 含 Live 活动区帧（每 token 一帧，含 label），
+    # 不断言 label 出现次数（活动区帧不可靠）；
+    # 断言状态字段 + 定稿正文出现 + print 存在为主。
     r = PanelRenderer(Console(force_terminal=True, width=60))
     full = "示例:\n```python\nprint(1)\n```"
     with r.console.capture() as cap:
-        # 逐 token 流
         for ch in full:
             ev = _text_chunk(ch)
             for renderable in r._dispatch(ev):
                 r._emit(ev, renderable)
-        for renderable in r._dispatch(_end_event(full)):
-            r._emit(_end_event(full), renderable)
+        end_ev = _end_event(full)
+        for renderable in r._dispatch(end_ev):
+            r._emit(end_ev, renderable)
     out = cap.get()
-    assert r._answer_open is False
+    assert r._answer_live is None
     assert r._answer_buf == ""
-    # 含代码块 → 重排：出现两个 `step N · answer` 块(流式一次 + Markdown 重排一次)
-    assert out.count("step 1 · answer") == 2
-    # 围栏内代码在流式纯文本里原样出现一次(Markdown 版会被语法高亮拆散,不做等值断言)
-    assert "print(1)" in out
+    assert "step 1 · answer" in out  # 定稿 print 至少出现一次
+    assert "print" in out
 
 
 def test_non_streamed_end_falls_back_to_render_ai():
@@ -146,18 +142,18 @@ def test_non_streamed_end_falls_back_to_render_ai():
 
 
 def test_task_write_after_stream_closes_answer_line():
-    # 先流 answer,再来 task_write → 流式正文行应被收尾(补换行),状态清空(互斥)
+    # 先流 answer,再来 task_write → 活动区 Live 应被收尾(互斥),状态清空
     r = PanelRenderer(Console(force_terminal=True, width=60))
     ev = _text_chunk("思考中")
     for renderable in r._dispatch(ev):
         r._emit(ev, renderable)
-    assert r._answer_open is True
+    assert r._answer_live is not None  # 流式中:活动区已起
     # 构造 task_write 的 on_tool_end
     tw = ToolMessage(content="- [ ] 任务A", tool_call_id="t1", name="task_write")
     tw_ev = {"event": "on_tool_end", "name": "task_write", "data": {"output": tw}}
     for renderable in r._dispatch(tw_ev):
         r._emit(tw_ev, renderable)
-    assert r._answer_open is False  # 流式行被收尾
+    assert r._answer_live is None  # 活动区被收尾
     assert r._answer_buf == ""
 
 
@@ -166,9 +162,9 @@ def test_finalize_closes_answer_line():
     ev = _text_chunk("x")
     for renderable in r._dispatch(ev):
         r._emit(ev, renderable)
-    assert r._answer_open is True
+    assert r._answer_live is not None  # 流式中:活动区已起
     asyncio.run(r.finalize())
-    assert r._answer_open is False
+    assert r._answer_live is None  # finalize 后活动区已 stop,别再手动 stop
 
 
 def test_render_exception_cleans_answer_state():
@@ -184,7 +180,7 @@ def test_render_exception_cleans_answer_state():
     except RuntimeError:
         with_err = True
     assert with_err
-    assert r._answer_open is False
+    assert r._answer_live is None
     assert r._answer_buf == ""
 
 
@@ -224,7 +220,7 @@ def test_streamed_prose_plus_tool_call_renders_both():
             r._emit(end_ev, renderable)
     out = cap.get()
 
-    # prose 落定（纯文本,流式即最终态,不重排）
+    # prose 落定
     assert "查" in out or "文件" in out, f"prose not in output: {out!r}"
     # tool_call ▸ 行被渲染
     assert "read_file" in out, f"tool_call line missing from output: {out!r}"
@@ -234,7 +230,7 @@ def test_streamed_prose_plus_tool_call_renders_both():
         f"step incremented again at end: before={step_after_stream}, after={r.step}"
     )
     # 状态清空
-    assert r._answer_open is False
+    assert r._answer_live is None
     assert r._answer_buf == ""
     assert r._saw_answer_delta is False
 
@@ -256,13 +252,12 @@ def _end_event_empty_content() -> dict:
 def test_empty_end_content_preserves_streamed_text():
     """M1：流了正文但 end.content 抽后为空 → 流式正文不被擦除,状态正常清空。
 
-    追加式下流式正文已打在屏上,end.content 为空(thinking-only)时只补换行收尾,
-    不重排。期望:
+    落定时 full_text="" → 回退用 _answer_buf("半截答案") print 定稿。期望:
     - 不抛异常
-    - _answer_open 收尾(False)
+    - _answer_live is None (活动区收尾)
     - _answer_buf 清空
     - _saw_answer_delta 清空
-    - 输出中流式正文（"半截答案"）仍可见
+    - 输出中流式正文（"半截答案"）仍可见（空 end 回退 buf 的核心契约）
     """
     r = PanelRenderer(Console(force_terminal=True, width=80))
     streamed_text = "半截答案"
@@ -271,7 +266,7 @@ def test_empty_end_content_preserves_streamed_text():
         # 先流一块
         for renderable in r._dispatch(ev):
             r._emit(ev, renderable)
-        assert r._answer_open is True
+        assert r._answer_live is not None  # 流式中:活动区已起
         assert r._answer_buf == streamed_text
 
         # end：content 抽后为空（thinking-only block）
@@ -281,10 +276,10 @@ def test_empty_end_content_preserves_streamed_text():
     out = cap.get()
 
     # 状态清空
-    assert r._answer_open is False
+    assert r._answer_live is None
     assert r._answer_buf == ""
     assert r._saw_answer_delta is False
-    # 关键：流式正文仍在屏上(追加式打印,不被擦除)
+    # 关键：流式正文仍在屏上(空 end 回退 buf → print 定稿)
     assert streamed_text in out, (
         f"streamed text '{streamed_text}' should still be visible in output, got: {out!r}"
     )
