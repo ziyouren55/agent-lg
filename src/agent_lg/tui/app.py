@@ -495,7 +495,26 @@ async def run_tui(args: argparse.Namespace) -> None:
                 sys.exit(1)
 
         # ── 装配 runtime（传入已 start 的 mcp_manager）──────────────────────
-        runtime = await build_tui_runtime(settings, mcp_manager=mcp_manager)
+        # holder 模式：与 repl 对称——app 在下面才构造，snapshot sink 需在
+        # build_tui_runtime 时注入。闭包读 app_holder，App 赋值后自然生效。
+        app_holder: dict[str, "AgentTuiApp | None"] = {"app": None}
+
+        def _call_snapshot_sink(msgs: list) -> None:
+            a = app_holder["app"]
+            if a is not None:
+                a._last_call_snapshot = list(msgs)
+
+        def _reply_snapshot_sink(reply: object) -> None:
+            a = app_holder["app"]
+            if a is not None:
+                a._last_reply_snapshot = reply
+
+        runtime = await build_tui_runtime(
+            settings,
+            mcp_manager=mcp_manager,
+            on_call_snapshot=_call_snapshot_sink,
+            on_reply_snapshot=_reply_snapshot_sink,
+        )
 
         # ── resume 灌 checkpointer（runtime.app 已装配）─────────────────────
         if resume_loaded is not None:
@@ -506,6 +525,8 @@ async def run_tui(args: argparse.Namespace) -> None:
             runtime = dataclasses.replace(runtime, thread_id=resume_loaded.thread_id)
 
         app = AgentTuiApp(runtime)
+        # holder 指向已构造的 App，使 snapshot sink 闭包写入正确实例
+        app_holder["app"] = app
 
         # ── resume banner：App 起来后在会话区展示 ───────────────────────────
         # Textual on_mount 里显示 resume banner（via _resume_banner 字段）

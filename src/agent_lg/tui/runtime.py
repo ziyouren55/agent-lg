@@ -8,6 +8,7 @@ mcp_manager 由 run_tui 构造 + start 后传入，生命周期归 App（Task 4�
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any, Callable
 from uuid import uuid4
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -55,8 +56,14 @@ async def build_tui_runtime(
     *,
     llm: BaseChatModel | None = None,
     mcp_manager: McpManager | None = None,
+    on_call_snapshot: Callable[[list[Any]], None] | None = None,
+    on_reply_snapshot: Callable[[Any], None] | None = None,
 ) -> TuiRuntime:
-    """全装配。mcp_manager 由 run_tui 构造+start 后传入(生命周期归 App)。"""
+    """全装配。mcp_manager 由 run_tui 构造+start 后传入(生命周期归 App)。
+
+    on_call_snapshot / on_reply_snapshot：可选快照 sink，与 repl 的 holder 模式对称。
+    run_tui 通过 holder dict + 闭包传入，App 构造后写入 holder 使快照写入 AgentTuiApp。
+    """
     chat_model = llm if llm is not None else create_chat_model()
     blob_store = FileBlobStore(resolve_archive_dir(settings))
     agent_rt = await build_agent_runtime(
@@ -65,6 +72,8 @@ async def build_tui_runtime(
         blob_store,
         mcp_manager=mcp_manager,
         checkpointer=InMemorySaver(serde=make_repl_serde()),
+        on_call_snapshot=on_call_snapshot,
+        on_reply_snapshot=on_reply_snapshot,
     )
     return TuiRuntime(
         app=agent_rt.app,

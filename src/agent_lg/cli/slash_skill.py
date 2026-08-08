@@ -69,13 +69,21 @@ async def _cmd_skill(repl: "Repl", args: list[str]) -> bool:
 async def _inject_and_run(repl: "Repl", text: str) -> None:
     """把 text 作为一轮用户输入触发 run_turn。
 
-    Repl._run_turn(prompt, token) 是驱动一轮的接口（repl.py:332）。
-    token 来源：主循环每轮新建 CancellationToken 赋给 self._current_token
-    （repl.py:274），turn 结束后置 None（repl.py:316）。
-    slash 在 turn 之外 dispatch（主循环 run 里 dispatch 之后不建 token），
-    故 _current_token 此刻为 None；用 CancellationToken() 新建一个，
-    与主循环每轮建 token 的方式对齐（每轮独立 token，不复用）。
+    两种前端桥：
+    - tui（AgentTuiApp）：暴露 run_turn_text(text)，它启动一个 @work worker。
+      @work 方法在 Textual worker 里只能同步触发（返回 Worker），不能再 await，
+      所以用该桥而非直接调 _run_turn。
+    - repl（Repl）：_run_turn(prompt, token) 是 2-arg 协程，直接 await。
+
+    判断依据：hasattr(ctx, "run_turn_text")——tui 专属桥方法；
+    repl 没有该方法，走 _run_turn(text, token) 旧路径。
     """
+    if hasattr(repl, "run_turn_text"):
+        # tui 路径：run_turn_text 起 @work worker，内部调 _run_turn(text)
+        await repl.run_turn_text(text)  # type: ignore[union-attr]
+        return
+
+    # repl 路径：_run_turn(prompt, token) 是 2-arg 协程
     from agent_lg.runtime import CancellationToken
 
     # slash dispatch 时 _current_token 为 None（turn 外），新建一个与主循环对齐
