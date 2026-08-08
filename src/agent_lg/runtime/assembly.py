@@ -15,14 +15,14 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 
 from agent_lg.config.settings import Settings
-from agent_lg.graphs import build_react_graph
+from agent_lg.graphs import build_react_graph as _default_build_react_graph
 from agent_lg.media.blob import BlobStore
 from agent_lg.memory.assembly import MemoryComponents, build_memory_components
 from agent_lg.mcp import McpManager
 from agent_lg.prompts import DEFAULT_REACT_SYSTEM_PROMPT
 from agent_lg.runtime.checkpoint import make_repl_serde
 from agent_lg.compaction.estimate import build_tools_schema_text
-from agent_lg.tools.assembly import assemble_tools
+from agent_lg.tools.assembly import assemble_tools as _default_assemble_tools
 from agent_lg.tools.registry import ToolRegistry
 from agent_lg.tools.wrap import wrap_tool
 from agent_lg.runtime.subagent_assembly import assemble_subagent_tool
@@ -53,8 +53,17 @@ async def build_agent_runtime(
     checkpointer: BaseCheckpointSaver | None = None,
     on_call_snapshot: Callable[[list[Any]], None] | None = None,
     on_reply_snapshot: Callable[[Any], None] | None = None,
+    _assemble_tools_fn: Any = None,
+    _build_graph_fn: Any = None,
 ) -> AgentRuntime:
-    """前端无关全装配。mcp_manager 由调用方 start;None 时不装 MCP。"""
+    """前端无关全装配。mcp_manager 由调用方 start;None 时不装 MCP。
+
+    _assemble_tools_fn / _build_graph_fn: 测试专用注入口（保留 monkeypatch 缝）。
+    生产代码传 None → 走默认实现。
+    """
+    assemble_tools = _assemble_tools_fn if _assemble_tools_fn is not None else _default_assemble_tools
+    build_react_graph = _build_graph_fn if _build_graph_fn is not None else _default_build_react_graph
+
     memory_components = build_memory_components(settings, llm=llm)
 
     tools, registry, skill_registry = await assemble_tools(

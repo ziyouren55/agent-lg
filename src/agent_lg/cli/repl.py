@@ -639,76 +639,40 @@ async def run_repl(args: argparse.Namespace) -> None:
         # 媒体 blob 是多模态功能存储, 不受 archive_enabled 管, 始终 FileBlobStore。
         blob_store = FileBlobStore(resolve_archive_dir(settings))
 
-        # B6: 记忆子系统四件套 — 单一构造点。
-        # memory_enabled=False → None (全路径 no-op，逐字等价原行为)。
-        from agent_lg.memory.assembly import build_memory_components
-        from agent_lg.tools.wrap import wrap_tool as _wrap_tool
-        memory_components = build_memory_components(settings, llm=llm)
-
-        # 走 assemble_tools（保持模块级名字可 monkeypatch）。
-        # 注意:remember 必须在 assemble_subagent_tool 之后追加——
-        # spec §2.9 + CC 对齐:subagent 不蒸馏记忆，不得收到 remember 工具。
-        # assemble_subagent_tool 的 main_tools 参数是"装配前列表"，
-        # 必须不含 remember，否则 executor 的 child_tools 过滤会把 remember
-        # 漏给子 agent。
-        tools, registry, skill_registry = await assemble_tools(settings, blob_store, mcp_manager=mcp_manager)
-        console.print(
-            f"[dim]loaded {len(tools)} tools from {len(registry)} sources[/dim]"
-        )
-
-        # ===== 装配 subagent (Phase 2B, 与 oneshot.py 同款) =====
-        # 装配契约(spec §2.9):assemble_subagent_tool 收到的 main_tools 是
-        # assemble_tools 的装配前列表(不含 spawn_subagent, 不含 remember),
-        # 共享实现见 src/agent_lg/cli/subagent_assembly.py。
-        tools_with_spawn = assemble_subagent_tool(settings, tools, llm, timeout=settings.subagent_timeout_default_sec)
-
-        # remember 追加在 subagent 装配之后：只注入到主 agent，subagent 看不到。
-        # memory_remember_tool_enabled=False → 主 agent 不拿 remember(路1 消失)，
-        # 但路2 后台提炼独立于工具表照跑(用于隔离测路2 / 只想后台自动记的生产姿态)。
-        tools_for_main_agent = tools_with_spawn
-        if (
-            memory_components is not None
-            and settings.memory_enabled
-            and settings.memory_remember_tool_enabled
-        ):
-            tools_for_main_agent = tools_with_spawn + [_wrap_tool(
-                memory_components.remember_tool,
-                timeout=settings.tool_timeout_default_sec,
-            )]
-
         # forward reference: repl 在下面才构造,但 snapshot sink 需要在 build_react_graph
         # 时注入。用 dict 占位,sink lambda 闭包读 repl_holder,REPL 赋值后自然生效。
         repl_holder: dict[str, "Repl | None"] = {"repl": None}
 
         def _call_snapshot_sink(msgs: list[Any]) -> None:
-            repl = repl_holder["repl"]
-            if repl is not None:
-                repl._last_call_snapshot = list(msgs)
+            r = repl_holder["repl"]
+            if r is not None:
+                r._last_call_snapshot = list(msgs)
 
         def _reply_snapshot_sink(reply: Any) -> None:
-            repl = repl_holder["repl"]
-            if repl is not None:
-                repl._last_reply_snapshot = reply
+            r = repl_holder["repl"]
+            if r is not None:
+                r._last_reply_snapshot = reply
 
-        app = build_react_graph(
-            llm=llm,
-            tools=tools_for_main_agent,
+        from agent_lg.runtime.assembly import build_agent_runtime
+        agent_rt = await build_agent_runtime(
+            llm, settings, blob_store,
+            mcp_manager=mcp_manager,
             checkpointer=InMemorySaver(serde=make_repl_serde()),
-            blob_store=blob_store,
             on_call_snapshot=_call_snapshot_sink,
             on_reply_snapshot=_reply_snapshot_sink,
-            # B6 (A5): memory_components 非 None 时注入 system_prompt_provider。
-            # graphs/ 不直接 import memory/；通过 Callable 解耦。
-            system_prompt_provider=(
-                memory_components.system_prompt_provider
-                if memory_components is not None else None
-            ),
-            # A6 修复:召回正文走投影层动态注入(不进 transcript/archive)。
-            # run_turn_with_memory turn 前写 holder,recall_provider 每 call_llm 读它。
-            recall_provider=(
-                memory_components.recall_provider
-                if memory_components is not None else None
-            ),
+            # 保留 monkeypatch 缝：测试通过 repl_mod.assemble_tools / build_react_graph
+            # 来拦截调用（如 test_run_repl_starts_manager_before_assemble）。
+            # 生产路径两者均为 None，走 assembly.py 内默认实现。
+            _assemble_tools_fn=assemble_tools,
+            _build_graph_fn=build_react_graph,
+        )
+        app = agent_rt.app
+        tools_for_main_agent = agent_rt.tools
+        memory_components = agent_rt.memory_components
+        skill_registry = agent_rt.skill_registry
+        registry = agent_rt.registry
+        console.print(
+            f"[dim]loaded {len(tools_for_main_agent)} tools from {len(registry)} sources[/dim]"
         )
         loop = asyncio.get_running_loop()
 
