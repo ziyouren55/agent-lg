@@ -318,8 +318,13 @@ class AgentTuiApp(App):
                 except (asyncio.CancelledError, Exception):  # noqa: BLE001
                     pass
             self._token = None
-            # 刷新状态栏（失败容忍，不影响流清理逻辑）
-            await self._refresh_status()
+            # 刷新状态栏。用 BaseException 兜底：ESC-cancel 路径下 aget_state
+            # 可抛 CancelledError（BaseException 子类，except Exception 漏捕），
+            # 不能让它从 finally 逃出去（会掩盖原始异常上下文）。
+            try:
+                await self._refresh_status()
+            except BaseException:  # noqa: BLE001 — CancelledError must not escape finally
+                pass
 
     async def _mount_error(self, msg: str) -> None:
         log = self.query_one("#log", VerticalScroll)

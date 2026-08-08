@@ -139,51 +139,49 @@ async def test_status_bar_shows_token_percent(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_overlay_open_up_arrow_navigates_candidates(monkeypatch):
-    """overlay 展开时 up 键不触发历史：history_idx 保持 None。
+    """overlay 展开时 up 键不触发历史。
 
-    验证：先提交一条消息；再输入 '/he' 触发补全候选；按 up 不召回历史。
-
-    检测机制：AutoCompleteList.is_on_screen == True 时历史动作不接管。
+    检测机制：_is_autocomplete_open() 返回 True 时 action_history_prev 提前 return。
+    用 monkeypatch 强制 _is_autocomplete_open → True，确保无论候选是否真的渲染
+    都能确定性地验证该分支（避免依赖环境中 /he 候选存在，消除条件逃跑路径）。
     """
     monkeypatch.setattr("agent_lg.tui.app.run_turn", _fake_run_turn)
     from langchain_core.language_models.fake_chat_models import FakeListChatModel
-    from textual_autocomplete import AutoCompleteList
 
     rt = await build_tui_runtime(_settings(), llm=FakeListChatModel(responses=["x"]))
     app = AgentTuiApp(rt)
     async with app.run_test() as pilot:
-        # First, submit a message so history has something
+        # Submit a message so history has an entry
         app.query_one("#prompt").value = "first msg"
         await pilot.press("enter")
         await pilot.pause()
         assert app._history == ["first msg"]
+        assert app._history_idx is None
 
-        # Now type '/he' to trigger autocomplete overlay
+        # Force overlay-open state deterministically
+        monkeypatch.setattr(app, "_is_autocomplete_open", lambda: True)
+
+        # Set a recognisable value in the prompt so we can detect if history fires
         app.query_one("#prompt").focus()
-        await pilot.press(*"/he")
+        app.query_one("#prompt").value = "current text"
+
+        # Call action directly — overlay is "open", so history must NOT trigger
+        app.action_history_prev()
         await pilot.pause()
 
-        acl_list = app.query(AutoCompleteList)
-        if acl_list:
-            acl = acl_list.first()
-            overlay_open = acl.is_on_screen
-        else:
-            overlay_open = False
+        # _history_idx must still be None (history not triggered)
+        assert app._history_idx is None, (
+            f"history was triggered while overlay was open: _history_idx={app._history_idx}"
+        )
+        # Input value must NOT have changed to the history entry
+        assert app.query_one("#prompt").value == "current text", (
+            "history incorrectly recalled while overlay was 'open'"
+        )
 
-        if overlay_open:
-            # Press up — should NOT recall history (overlay handles it)
-            await pilot.press("up")
-            await pilot.pause()
-            # History index should still be None (history not triggered)
-            assert app._history_idx is None, (
-                f"history was triggered while overlay was open: _history_idx={app._history_idx}"
-            )
-            # Input value should NOT be "first msg" (overlay navigated, not history)
-            assert app.query_one("#prompt").value != "first msg", (
-                "history was incorrectly recalled while overlay was open"
-            )
-        else:
-            # If overlay didn't open (no /he candidates), skip overlay assertion
-            # but verify the mechanism is implemented
-            assert hasattr(app, "_history"), "app should have _history attribute"
-            assert hasattr(app, "_history_idx"), "app should have _history_idx attribute"
+        # Sanity: with overlay closed, action_history_prev DOES recall history
+        monkeypatch.setattr(app, "_is_autocomplete_open", lambda: False)
+        app.action_history_prev()
+        await pilot.pause()
+        assert app.query_one("#prompt").value == "first msg", (
+            "history not recalled when overlay is closed"
+        )
