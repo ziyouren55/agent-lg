@@ -5,6 +5,12 @@
 
 from __future__ import annotations
 
+from textual.containers import VerticalScroll
+from textual.widgets import Markdown, Static
+from textual.widgets.markdown import MarkdownStream
+
+from agent_lg.tui.widgets import ToolCallLine
+
 
 def _extract_text_delta(content: object) -> str:
     """归一 chunk content（str | list[block dict]）→ 正文文本。
@@ -24,3 +30,68 @@ def _extract_text_delta(content: object) -> str:
         if block.get("type") == "text":
             parts.append(block.get("text", ""))
     return "".join(parts)
+
+
+class TuiEventSink:
+    """消费 astream_events dict → 驱动会话区 widget（tui 渲染契约）。
+
+    全走 Textual widget（Markdown 流式 + Static 提示行），不碰 rich Console/Live。
+    """
+
+    def __init__(self, container: VerticalScroll) -> None:
+        self._container = container
+        self._stream: MarkdownStream | None = None
+        self._current_md: Markdown | None = None
+
+    async def handle(self, event: dict) -> None:
+        kind = event.get("event")
+        if kind == "on_chat_model_start":
+            await self._start_stream()
+        elif kind == "on_chat_model_stream":
+            await self._write_delta(event)
+        elif kind == "on_chat_model_end":
+            await self._stop_stream()
+        elif kind == "on_tool_end":
+            await self._mount_tool_line(event)
+        elif kind == "on_cancelled":
+            await self._stop_stream()
+            await self._mount_notice("[yellow]⋯ 已取消[/yellow]")
+        elif kind == "on_recursion_limit":
+            await self._stop_stream()
+            content = str(event.get("data", {}).get("content", "已达最大推理步数，本轮中止。"))
+            await self._mount_notice(f"[red]{content}[/red]")
+        # 其他 event 忽略
+
+    async def _start_stream(self) -> None:
+        md = Markdown()
+        await self._container.mount(md)
+        self._container.anchor()  # 自动贴底
+        self._current_md = md
+        self._stream = Markdown.get_stream(md)
+
+    async def _write_delta(self, event: dict) -> None:
+        chunk = event.get("data", {}).get("chunk")
+        content = getattr(chunk, "content", "") if chunk is not None else ""
+        delta = _extract_text_delta(content)
+        if delta and self._stream is not None:
+            await self._stream.write(delta)
+
+    async def _stop_stream(self) -> None:
+        if self._stream is not None:
+            await self._stream.stop()
+        self._stream = None
+        self._current_md = None
+
+    async def _mount_tool_line(self, event: dict) -> None:
+        name = str(event.get("name", "tool"))
+        output = event.get("data", {}).get("output")
+        summary = ""
+        raw = getattr(output, "content", output)
+        if isinstance(raw, str):
+            summary = raw.replace("\n", " ")[:80]
+        await self._container.mount(ToolCallLine(name, summary))
+        self._container.anchor()
+
+    async def _mount_notice(self, markup: str) -> None:
+        await self._container.mount(Static(markup))
+        self._container.anchor()
