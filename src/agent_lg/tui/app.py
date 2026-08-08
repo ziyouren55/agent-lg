@@ -505,8 +505,9 @@ async def run_tui(args: argparse.Namespace) -> None:
     from agent_lg.permissions.context import set_permission_context
 
     settings = get_settings()
-    # MVP 无审批 UI：非交互权限上下文，避免审批挂起无人应答（spec §7）。
-    set_permission_context(interactive=False)
+    # 审批 UI 已就绪（ApprovalModal）：交互式权限上下文，敏感工具挂起弹模态等人。
+    # 会话 Ruleset 走 context.py 惰性 current_ruleset()（对齐 repl，不显式传）。
+    set_permission_context(interactive=True)
 
     # ── MCP 生命周期：构造 + start（在 build_tui_runtime 之前）─────────────
     mcp_manager: McpManager | None = None
