@@ -19,11 +19,10 @@ from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.widgets import Footer, Input, Static
 from textual.worker import Worker
-from textual_autocomplete import AutoComplete
 
 from agent_lg.errors import AgentError
 from agent_lg.runtime import CancellationToken, run_turn
-from agent_lg.tui.completion import make_tui_candidates
+from agent_lg.tui.completion import TuiAutoComplete, make_tui_candidates
 from agent_lg.tui.event_sink import TuiEventSink
 from agent_lg.tui.runtime import TuiRuntime, build_tui_runtime
 from agent_lg.tui.slash_bridge import _TuiSlashConsole
@@ -40,9 +39,10 @@ class AgentTuiApp(App):
         Binding("escape", "abort_turn", "中止"),
     ]
 
-    def __init__(self, runtime: TuiRuntime) -> None:
+    def __init__(self, runtime: TuiRuntime, autocomplete_root: Path | None = None) -> None:
         super().__init__()
         self._runtime = runtime
+        self._autocomplete_root: Path = autocomplete_root if autocomplete_root is not None else Path.cwd()
         self._sink: TuiEventSink | None = None
         self._turn_worker: Worker | None = None
         self._token: CancellationToken | None = None
@@ -108,9 +108,9 @@ class AgentTuiApp(App):
     def compose(self) -> ComposeResult:
         yield VerticalScroll(id="log")
         yield Input(id="prompt", placeholder="输入消息，回车发送")
-        yield AutoComplete(
+        yield TuiAutoComplete(
             target="#prompt",
-            candidates=make_tui_candidates(Path.cwd()),
+            candidates=make_tui_candidates(self._autocomplete_root),
             prevent_default_enter=False,  # Enter 始终提交 Input；Tab 用于选补全项
         )
         yield Footer()
