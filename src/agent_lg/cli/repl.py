@@ -36,16 +36,13 @@ from agent_lg.cli.input_source import InputSource
 from agent_lg.cli.render import Renderer, RendererFactory, default_renderer_factory
 from agent_lg.cli.slash import dispatch
 from agent_lg.cli.stdin_source import StdinInputSource
-from agent_lg.runtime.subagent_assembly import assemble_subagent_tool
 from agent_lg.config.settings import Settings
 from agent_lg.errors import AgentError
-from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model
 from agent_lg.llm.client import DefaultLLMClient
 from agent_lg.llm.factory import resolve_client_protocol
 from agent_lg.runtime import CancellationToken, run_turn
 from agent_lg.mcp import McpManager
-from agent_lg.tools.assembly import assemble_tools
 from agent_lg.compaction import compact_transcript
 from agent_lg.compaction.estimate import build_tools_schema_text, estimate_tokens
 from langchain_core.tools import BaseTool
@@ -660,11 +657,6 @@ async def run_repl(args: argparse.Namespace) -> None:
             checkpointer=InMemorySaver(serde=make_repl_serde()),
             on_call_snapshot=_call_snapshot_sink,
             on_reply_snapshot=_reply_snapshot_sink,
-            # 保留 monkeypatch 缝：测试通过 repl_mod.assemble_tools / build_react_graph
-            # 来拦截调用（如 test_run_repl_starts_manager_before_assemble）。
-            # 生产路径两者均为 None，走 assembly.py 内默认实现。
-            _assemble_tools_fn=assemble_tools,
-            _build_graph_fn=build_react_graph,
         )
         app = agent_rt.app
         tools_for_main_agent = agent_rt.tools

@@ -634,9 +634,9 @@ async def test_run_repl_starts_manager_before_assemble(
         async def close(self) -> None: ...
 
     monkeypatch.setattr(repl_mod_local, "McpManager", lambda *a, **kw: fake_mgr)
-    monkeypatch.setattr(repl_mod_local, "assemble_tools", _fake_assemble)
+    monkeypatch.setattr("agent_lg.runtime.assembly.assemble_tools", _fake_assemble)
     monkeypatch.setattr(repl_mod_local, "create_chat_model", _fake_create_chat_model)
-    monkeypatch.setattr(repl_mod_local, "build_react_graph", _fake_build_react_graph)
+    monkeypatch.setattr("agent_lg.runtime.assembly.build_react_graph", _fake_build_react_graph)
     monkeypatch.setattr(repl_mod_local, "StdinInputSource", _FakeStdinSource)
     monkeypatch.setattr(repl_mod_local, "load_dotenv", lambda: None)
     # Patch get_settings via the local import inside run_repl
@@ -888,9 +888,9 @@ async def test_run_repl_archive_disabled_skips_resume(
 
     resolve_by_picker_calls: list[str] = []
 
-    monkeypatch.setattr(repl_mod_local, "assemble_tools", _fake_assemble)
+    monkeypatch.setattr("agent_lg.runtime.assembly.assemble_tools", _fake_assemble)
     monkeypatch.setattr(repl_mod_local, "create_chat_model", _fake_create_chat_model)
-    monkeypatch.setattr(repl_mod_local, "build_react_graph", _fake_build_react_graph)
+    monkeypatch.setattr("agent_lg.runtime.assembly.build_react_graph", _fake_build_react_graph)
     monkeypatch.setattr(repl_mod_local, "StdinInputSource", _FakeStdinSource)
     monkeypatch.setattr(repl_mod_local, "load_dotenv", lambda: None)
     import agent_lg.config.settings as settings_mod
