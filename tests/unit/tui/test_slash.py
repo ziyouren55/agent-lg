@@ -30,6 +30,21 @@ async def test_slash_help_outputs_to_log():
 
 
 @pytest.mark.asyncio
+async def test_slash_debug_on_intercepted():
+    """/debug on (and /debug off) must show "不支持" notice, NOT an AttributeError."""
+    rt = await build_tui_runtime(_settings(), llm=FakeListChatModel(responses=["x"]))
+    app = AgentTuiApp(rt)
+    async with app.run_test() as pilot:
+        app.query_one("#prompt").value = "/debug on"
+        await pilot.press("enter")
+        await pilot.pause()
+        log = app.query_one("#log", VerticalScroll)
+        texts = " ".join(str(w.render()) for w in log.query(Static))
+        assert "不支持" in texts, f"expected '不支持' in log, got: {texts!r}"
+        assert "AttributeError" not in texts, f"unexpected AttributeError in log: {texts!r}"
+
+
+@pytest.mark.asyncio
 async def test_slash_clear_empties_log():
     rt = await build_tui_runtime(_settings(), llm=FakeListChatModel(responses=["x"]))
     app = AgentTuiApp(rt)

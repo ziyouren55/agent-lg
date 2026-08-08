@@ -125,8 +125,8 @@ class AgentTuiApp(App):
 
         # ── slash 路径 ────────────────────────────────────────────────────────
         if text.startswith("/"):
-            # /debug：tui 无 renderer，拦截自理
-            if text == "/debug":
+            # /debug：tui 无 renderer，拦截自理（含 /debug on / /debug off）
+            if text.split()[0] == "/debug":
                 assert self.console is not None
                 self.console.print("[yellow]tui 暂不支持 /debug 面板(后续)[/yellow]")
                 return
