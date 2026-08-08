@@ -49,20 +49,23 @@
 | `runtime/`           | 前端无关的运行时。`turn.py::run_turn` 单轮调度（CLI oneshot + REPL 共用）；`cancellation.py::CancellationToken` ContextVar 注入 + sentinel 兜底；`checkpoint.py` checkpoint 序列化 helper |
 | `tools/`             | 工具层。`registry.py` `ToolSource` Protocol + `ToolRegistry` + `BuiltinSource` + `RagSource`；`wrap.py::wrap_tools` 入口 token 检查 + timeout + 审批关口；`assembly.py::assemble_tools` 共享装配；`doc_search.py` / `filesystem.py`（read_file/write_file/glob_search/ls）/ `edit.py`（edit_file/multi_edit，old/new 字面替换 + 原子批量，共享 `_apply_edit` 引擎）/ `grep.py`（grep_search，rg 优先 + Python 回退）/ `shell.py`（run_shell）/ `task_write.py` / `web_search.py` 内置工具 |
 | `transcript/`        | 消息流分层（事实层）。`parts.py` 6 种 Part 类型（`UserText` / `AssistantText` / `ToolCall` / `ToolResult` / `StepStart` / `StepFinish` / `Compaction`）；`transcript.py::derive_for_llm`（含 `ensure_protocol_legal` 孤儿 tool_calls 修补）+ `derive_for_reflect` + `parts_to_messages`；`emit.py::messages_to_parts` 反向（cancel 兜底）；`_internal.py` 私有 helper |
+| `tui/`               | Textual 全屏入口壳层（第三入口平级 cli/web）。`app.py` AgentTuiApp 本体 + `run_tui` 启动；`runtime.py` build_tui_runtime 最小装配（builtin tools only，无 MCP/memory/subagent）；`event_sink.py` TuiEventSink astream_events→widget 渲染契约 + `_extract_text_delta`；`widgets.py` UserMessage / ToolCallLine 会话区 widget |
 | `utils/`             | 通用工具。`event_log.py` 调试用事件日志 helper                                                                |
 
 ### 子包间依赖方向
 
 ```
 cli/ → runtime/ → graphs/ → {transcript/, llm/, tools/, compaction/, context/}
-                      ↑
-                  prompts/, errors/, config/
-                      ↓
-                  archive/ （旁路，只 listen，不影响主流）
-                  rag/ （独立内核，tools/ 通过 RagSource 按需挂载）
-                  memory/ （长期记忆，通过 Callable provider 注入 graphs/；assembly 层接 cli/）
-                  evals/ （消费 rag/，不被核心层依赖）
+web/                             ↑
+tui/                         prompts/, errors/, config/
+                                 ↓
+                             archive/ （旁路，只 listen，不影响主流）
+                             rag/ （独立内核，tools/ 通过 RagSource 按需挂载）
+                             memory/ （长期记忆，通过 Callable provider 注入 graphs/；assembly 层接 cli/）
+                             evals/ （消费 rag/，不被核心层依赖）
 ```
+
+**入口壳层**：`cli/`（pt REPL）/ `web/`（FastAPI）/ `tui/`（Textual 全屏）三个平级，各自管自己的启动和事件循环，最小装配到 runtime.run_turn / runtime.run_agent_stream，复用同一份 graphs/ 核心。
 
 **红线**：`graphs/` 不能 import 具体工具（工具通过 `tools` 参数注入）；`tools/` 不能 import `graphs/` 或 `cli/`；`rag/` 内核不依赖 `tools/`，被 `tools/registry.py::RagSource` 反向消费。
 

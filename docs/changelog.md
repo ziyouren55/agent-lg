@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-08-08 — agent-lg tui MVP 完成记录 + 结构/todo 更新
+
+新增第三入口 `agent-lg tui`（Textual 全屏）平级于 `agent-lg`(pt REPL) 和 `agent-lg web`。MVP 方案 B 最小装配（无 MCP / 无 memory / 无 subagent），repl.py 零改动，仅 cli/main.py 新增一个分支。Textual 原生 MarkdownStream 流式高亮 + 自动滚屏 + `Ctrl+C` 直接退出 / `ESC` 中止当前 turn，权限模型 `interactive=False`（审批 MVP 不做）。新增 `src/agent_lg/tui/` 子包（`app.py` AgentTuiApp + run_tui / `runtime.py` build_tui_runtime 最小装配 / `event_sink.py` TuiEventSink 事件→widget 渲染契约 / `widgets.py` UserMessage/ToolCallLine 会话区 widget）+ 对应单元/集成/E2E 测。全套 1925 passed / 14 skipped / 4 xfailed，ruff clean。非目标（后续 spec）：补全 / 历史 / resume / 审批弹窗 / MCP / memory / subagent / 附件 / slash / compact UI；已留架构债(extract shared build_agent_runtime helper)。
+
+涉及文件：`src/agent_lg/tui/*`、`src/agent_lg/cli/main.py`、`tests/unit/tui/*`、`tests/integration/tui/*`、`tests/e2e/tui/*`。
+
 ## 2026-08-08 — CLI 流式渲染:放弃 rich 流式正文,改 spinner + 落定完整 Markdown
 
 承接下条"追加式打字机"及其后续尝试。想在 rich `Live` 里复刻 Claude Code 的"超屏流式
