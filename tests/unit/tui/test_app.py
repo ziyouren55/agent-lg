@@ -8,14 +8,43 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent_lg.archive.store import NullSessionStore
+from agent_lg.config.settings import Settings
+from agent_lg.media.blob import FileBlobStore
+from agent_lg.runtime.recursion import RuntimeRecursionConfig
 from agent_lg.tui.app import AgentTuiApp
 from agent_lg.tui.runtime import TuiRuntime
 from agent_lg.tui.widgets import UserMessage
 
 
+def _fake_settings() -> Settings:
+    return Settings(
+        _env_file=None,
+        llm_api_key="k",
+        llm_model_id="fake",
+        llm_api_provider="openai",
+        mcp_enabled=False,
+        archive_enabled=False,
+    )
+
+
 def _fake_runtime() -> TuiRuntime:
-    # app 只需能被 run_turn 桩接受；这里给个占位对象，run_turn 被 monkeypatch。
-    return TuiRuntime(app=SimpleNamespace(), thread_id="tid-test")
+    """TuiRuntime 占位——run_turn 被 monkeypatch，字段只需存在即可。"""
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+    from pathlib import Path
+
+    settings = _fake_settings()
+    return TuiRuntime(
+        app=SimpleNamespace(),
+        thread_id="tid-test",
+        settings=settings,
+        blob_store=FileBlobStore(Path("/tmp/agent-lg-test")),
+        llm=FakeListChatModel(responses=["hi"]),
+        session_store=NullSessionStore(),
+        recursion_config=RuntimeRecursionConfig.from_settings(settings),
+        system_prompt_text="(test)",
+        tools_schema_text=None,
+    )
 
 
 @pytest.mark.asyncio

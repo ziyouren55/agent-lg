@@ -34,3 +34,16 @@ async def test_build_tui_runtime_returns_compiled_app():
     # graph 可查 state（编译成功的信号）
     state = rt.app.get_state({"configurable": {"thread_id": rt.thread_id}})
     assert state is not None
+
+
+@pytest.mark.asyncio
+async def test_build_tui_runtime_full_assembly_fields():
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+    rt = await build_tui_runtime(_settings(), llm=FakeListChatModel(responses=["hi"]))
+    # 全装配后字段齐备(供 slash / 状态栏 / resume 用)
+    assert rt.settings is not None
+    assert rt.blob_store is not None
+    assert rt.session_store is not None
+    assert rt.recursion_config is not None
+    assert rt.system_prompt_text
+    assert rt.mcp_manager is None  # mcp_enabled=False
