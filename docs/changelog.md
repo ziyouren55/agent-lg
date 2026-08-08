@@ -1,5 +1,29 @@
 # 变更记录
 
+## 2026-08-08 — tui 能力迁移完成（共享装配 + slash + 补全 + 附件 + 历史 + 状态栏 + resume）
+
+`feat/agent-lg-tui-mvp` 分支后半段（接 tui MVP）将 REPL 全部能力迁移到 Textual tui：
+
+**共享 build_agent_runtime（架构债还清）**：抽 `runtime/assembly.py::build_agent_runtime` 前端无关全装配 helper（MCP/memory/subagent/archive 全接），repl.py 改调同一 helper，tui `build_tui_runtime` 同样通过它完成全装配；`cli/subagent_assembly.py` 成 shim（`runtime/subagent_assembly.py` 是真实现）。
+
+**slash 系统接入 tui**：抽 `SlashContext` Protocol（`cli/slash_context.py`）解耦 Repl 类型依赖；`tui/slash_bridge.py` 实现 `_TuiSlashConsole` 适配器将 slash handler 的 rich 输出转为 Textual widget；全部 12 条 slash 命令路由完毕——`/clear` / `/debug` / `/resume` 在 app 内拦截自理；`/skill` 通过 worker 桥起任务；`/debug` 显示"tui 暂不支持"提示；其余命令等价 repl。
+
+**输入补全**：新增 `tui/completion.py`，`TuiAutoComplete`（继承 `textual-autocomplete` 的 `AutoComplete`，重写 `get_search_string` 修正 `/` 与 `@` 匹配子串），候选来自 slash 命令列表 + `@` 文件路径（图/PDF）。依赖 `textual-autocomplete` 已加入 pyproject.toml。
+
+**附件**：`_run_turn` 解析 `@图/PDF` 路径并传入 agent，session_store 存档，与 repl 路径等价。
+
+**输入历史**：上下方向键翻历史；有 autocomplete overlay 展开时让位（`AutoCompleteList.is_on_screen` 判断）。
+
+**上下文/token 状态栏**：底部状态栏实时显示已用 token 百分比（last_input_tokens / context_window）。
+
+**resume**：`agent-lg tui -c` / `--resume` 启动时读 archive 恢复会话；in-session `/resume` 留 notice（待后续全实现）。MCP 生命周期在 `run_tui` 里 start/stop（finally 保 stop）。
+
+**仍为 `interactive=False`**：审批弹窗（Textual modal + `interactive=True` 翻转）是独立后续 spec，不在本轮。
+
+全套 ~1951 passed / skipped / xfailed，ruff clean。
+
+涉及文件：`src/agent_lg/runtime/assembly.py`（新）、`src/agent_lg/runtime/subagent_assembly.py`（从 cli/ 迁移）、`src/agent_lg/cli/subagent_assembly.py`（shim）、`src/agent_lg/cli/slash_context.py`（新）、`src/agent_lg/tui/app.py`、`src/agent_lg/tui/runtime.py`、`src/agent_lg/tui/slash_bridge.py`（新）、`src/agent_lg/tui/completion.py`（新）、`src/agent_lg/cli/repl.py`、`tests/e2e/tui/test_tui_migration_e2e.py`（新）。
+
 ## 2026-08-08 — agent-lg tui MVP 完成记录 + 结构/todo 更新
 
 新增第三入口 `agent-lg tui`（Textual 全屏）平级于 `agent-lg`(pt REPL) 和 `agent-lg web`。MVP 方案 B 最小装配（无 MCP / 无 memory / 无 subagent），repl.py 零改动，仅 cli/main.py 新增一个分支。Textual 原生 MarkdownStream 流式高亮 + 自动滚屏 + `Ctrl+C` 直接退出 / `ESC` 中止当前 turn，权限模型 `interactive=False`（审批 MVP 不做）。新增 `src/agent_lg/tui/` 子包（`app.py` AgentTuiApp + run_tui / `runtime.py` build_tui_runtime 最小装配 / `event_sink.py` TuiEventSink 事件→widget 渲染契约 / `widgets.py` UserMessage/ToolCallLine 会话区 widget）+ 对应单元/集成/E2E 测。全套 1925 passed / 14 skipped / 4 xfailed，ruff clean。非目标（后续 spec）：补全 / 历史 / resume / 审批弹窗 / MCP / memory / subagent / 附件 / slash / compact UI；已留架构债(extract shared build_agent_runtime helper)。
