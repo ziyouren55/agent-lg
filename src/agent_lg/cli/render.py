@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from typing import AsyncIterator, Callable, Protocol
 
 _logger = logging.getLogger(__name__)
@@ -22,36 +21,12 @@ from rich.live import Live
 from rich.markdown import Markdown
 from rich.markup import escape as markup_escape
 from rich.padding import Padding
+from rich.spinner import Spinner
 from rich.text import Text
 
 _TASK_WRITE_TOOL_NAME = "task_write"
 _SEPARATOR = "─" * 60
 _TOOL_RESULT_MAX_LINES = 15
-
-# 流式 answer 的"块切分"(复刻 CC 的 <Static> 块 commit 语义):把已累积正文切成
-# "可 commit 的完整前缀块" + "保留在活动区的未定稿尾部块"。已 commit 的块 print 进
-# scrollback 永久留存、不再重绘;活动区只重绘尾部块(永远 < 一屏,故不撞 Live 超屏擦除墙)。
-_FENCE_RE = re.compile(r"(?m)^\s*```")
-
-
-def _split_committable(buf: str) -> tuple[str, str]:
-    """把流式正文 buf 切成 (可 commit 的完整前缀, 保留活动区的尾部)。
-
-    规则(不全解析 markdown,只靠围栏奇偶 + 空行):
-    - 未闭合代码围栏(``` 出现奇数次):从最后一个开围栏起全部保留活动区
-      (代码块必须闭合后才作为完整块 commit,否则高亮不完整);之前的可 commit。
-    - 无未闭合围栏(``` 偶数次):按最后一个空行(\\n\\n)切——之前的完整块 commit,
-      最后一段(正在写的块)保留活动区。无空行则整个 buf 都是"正在写的块",不 commit。
-    """
-    fences = [m.start() for m in _FENCE_RE.finditer(buf)]
-    if len(fences) % 2 == 1:
-        # 有未闭合围栏:从最后一个开围栏(行首)起保留
-        cut = fences[-1]
-        return buf[:cut], buf[cut:]
-    idx = buf.rfind("\n\n")
-    if idx == -1:
-        return "", buf
-    return buf[: idx + 2], buf[idx + 2 :]
 
 
 def _extract_text(content: object) -> str:
@@ -293,16 +268,14 @@ class PanelRenderer:
         self._cancel_event = cancel_event
         # 本轮持有的 task_write Live 句柄；finalize 后清成 None
         self._task_live: Live | None = None
-        # answer 流式：真·CC "块 commit + 短活动尾部"模型(v2)。
-        # _answer_buf 累积全文;已定稿的完整块逐块 console.print 进 scrollback(永久,
-        # 不再重绘),_committed_len 记已 commit 的字符数;活动区 Live 只重绘未 commit
-        # 的尾部 buf[_committed_len:](永远 < 一屏,故不撞 Live 超屏擦除墙 → 不翻倍不闪)。
-        # 落定把尾部也 commit,不再 print 完整定稿(那是 v1 翻倍根源)。
-        self._answer_live: Live | None = None
-        self._answer_buf: str = ""
-        self._committed_len: int = 0
+        # answer 渲染(v3):放弃 rich Live 流式正文渲染(rich 主屏做不了 CC 的超屏流式,
+        # 详见 spec v3)。改为:on_chat_model_start 起单行 spinner「思考中」,首个正文
+        # token 到达切「生成中」(不渲染正文),on_chat_model_end 走 _render_ai 一次性
+        # print 完整 Markdown 高亮。spinner 单行 → 永不超屏 → 不撞 Live 擦除墙。
+        # _thinking_live 是 spinner 的 Live 句柄;_saw_answer_delta 记"是否已有正文
+        # token"(用于把 spinner 文案从思考切生成)。
+        self._thinking_live: Live | None = None
         self._saw_answer_delta: bool = False
-        self._answer_step: int = 0
 
     async def render(self, events: AsyncIterator[dict]) -> None:
         try:
@@ -340,15 +313,9 @@ class PanelRenderer:
                 except Exception:
                     pass
                 self._task_live = None
-            # 活动区正文：异常时 stop 活动区 Live,清状态。已 commit 的完整块天然
-            # 留在 scrollback(不受影响);未 commit 尾部**丢弃**——异常时尾部可能半截,
-            # 不当有效正文 commit。
-            if self._answer_live is not None:
-                try:
-                    self._answer_live.stop()
-                except Exception:
-                    pass
-            self._reset_answer_state()
+            # spinner：异常时停 spinner(单行,transient 擦掉),清状态。已 print 的
+            # 正文(若 end 已到)天然留 scrollback;spinner 只是进度指示,停掉即可。
+            self._stop_thinking()
             raise
 
     async def finalize(self) -> None:
@@ -356,30 +323,15 @@ class PanelRenderer:
         if self._task_live is not None:
             self._task_live.stop()
             self._task_live = None
-        if self._answer_live is not None:
-            # end 事件没来就 finalize(回合正常收束)：未 commit 尾部是有效正文,
-            # commit 进 scrollback,再 stop 活动区。stop 包 try/except:finalize 在
-            # REPL finally 里跑,stop 若抛不该掩盖原 turn 异常。
-            try:
-                self._commit_answer_tail()
-            except Exception:
-                _logger.warning("finalize commit answer tail failed", exc_info=True)
-            try:
-                self._answer_live.stop()
-            except Exception:
-                pass
-            self._reset_answer_state()
+        # spinner 兜底停(正常路径 on_chat_model_end 已停;end 没来就 finalize 时收尾)
+        self._stop_thinking()
         self.console.print(_SEPARATOR, style="dim")
 
     def _emit(self, event: dict, renderable: ConsoleRenderable) -> None:
         """task_write panel → Live update / start；其他 → console.print。"""
         if self._is_task_write_panel(event, renderable):
-            # 互斥：起 task_write Live 前先收尾活动区(单 Live 不变式)。answer 让位给
-            # task 面板,但已写的是有效正文——commit 未 commit 尾部进 scrollback,再 stop。
-            if self._answer_live is not None:
-                self._commit_answer_tail()
-                self._answer_live.stop()
-                self._reset_answer_state()
+            # 互斥：起 task_write Live 前先停 spinner(单 Live 不变式)
+            self._stop_thinking()
             if self._task_live is None:
                 self._task_live = Live(
                     renderable,
@@ -399,121 +351,35 @@ class PanelRenderer:
             self._task_live.stop()
             self._task_live = None
 
-    def _commit_answer_prefix(self) -> None:
-        """把 buf 未 commit 尾部里"可 commit 的完整块前缀"print 进 scrollback。
+    def _start_thinking(self, label: str) -> None:
+        """起单行 spinner Live 显示进度(思考中/生成中)。已有则只更新文案。
 
-        _split_committable 在未 commit 尾部 buf[_committed_len:] 上算前缀;非空则
-        console.print(Markdown(前缀))(永久留 scrollback、高亮、不再重绘),推进
-        _committed_len。活动区随后只重绘剩下的未 commit 尾部。
+        spinner 是单行 renderable(永不超屏),transient=True(停时擦掉,不留 scrollback
+        残迹)。起 spinner 前先 stop task_write Live(单 Live 不变式)。
         """
-        pending = self._answer_buf[self._committed_len :]
-        commit, _tail = _split_committable(pending)
-        if not commit:
-            return
-        # 去掉两端多余空行,让 scrollback 里块间距自然(块本身可能以 \n\n 结尾)
-        block = commit.strip("\n")
-        if block:
-            self.console.print(Markdown(block))
-        self._committed_len += len(commit)
-
-    def _flush_overflow_lines(self) -> None:
-        """未 commit 尾部仍超屏时,强制把顶部完整行 push 进 scrollback(不靠块边界)。
-
-        块 commit 只在块边界发生;但一个未闭合的长块(如正在写、还没闭合的代码块)
-        在闭合前没有边界可 commit,尾部会一直涨到超屏 → 撞 rich Live 超屏擦除墙
-        (crop 增量重绘光标越界 → 闪、不下滚、超屏部分看不到)。
-
-        兜底:尾部渲染行数超 (屏高-余量) 时,按 \\n 保留最后 keep 行,之前的整行
-        强制 commit 进 scrollback(console.print 纯文本行,永久)。活动区因此永远
-        < 一屏 → crop 不越界 → 不闪。视觉即 CC 的"滚出屏幕即定稿、屏内尾部在写"。
-        滚出行按当前累积文本渲染(未闭合块的行,逐行代码高亮基本无差)。
-        """
-        height = self.console.size.height
-        # 留 4 行余量:markdown 代码块渲染会加围栏边框行,比纯行数多几行;留够避免
-        # 折行/边框把活动区推到贴屏(贴屏 → crop 越界 → 闪)。
-        keep = max(1, height - 4)
-        pending = self._answer_buf[self._committed_len :]
-        lines = pending.split("\n")
-        # 只在"行数就超"时才动(渲染折行可能更多,但按行数是保守且稳定的上界判断)
-        if len(lines) <= keep:
-            return
-        n_flush = len(lines) - keep
-        flush_lines = lines[:n_flush]
-        # 强制 flush 的整行 print 进 scrollback(纯文本,忠实原字符;含 +1 换行)
-        flush_text = "\n".join(flush_lines)
-        self.console.print(Text(flush_text))
-        self._committed_len += len(flush_text) + 1  # +1 = flush 段与保留段之间的 \n
-
-    def _commit_answer_tail(self) -> None:
-        """把剩余未 commit 尾部(正在写的最后一块)也 commit 进 scrollback。
-
-        落定 / finalize / task_write 让位时调:此时尾部是有效正文,print 一份进
-        scrollback。stop 活动区在调用方做。
-        """
-        tail = self._answer_buf[self._committed_len :].strip("\n")
-        if tail:
-            self.console.print(Markdown(tail))
-        self._committed_len = len(self._answer_buf)
-
-    def _reset_answer_state(self) -> None:
-        """清空一段 answer 的所有流式状态(不含 step,step 下段首块重设)。"""
-        self._answer_live = None
-        self._answer_buf = ""
-        self._committed_len = 0
-        self._saw_answer_delta = False
-
-    def _finalize_answer_stream(self, full_text: str) -> None:
-        """answer 流落定：commit 剩余尾部块进 scrollback + stop 活动区,不 print 完整定稿。
-
-        v2 真·CC 机制:正文已随流式逐块 commit 进 scrollback(_commit_answer_prefix),
-        落定只需把最后一个未 commit 尾部块也 commit(_commit_answer_tail),再 stop
-        活动区。**不再 print 完整定稿**——那是 v1 超屏翻倍的根源(Live stop 强制
-        visible 重绘完整帧擦不净 + 完整定稿叠加)。
-        full_text 参数保留(签名兼容 dispatch),但 v2 正文权威是 _answer_buf(流式逐块
-        commit 的源);full_text 仅在 buf 为空时作兜底补一次(极少数只发 end 不发 stream
-        却又 _saw_answer_delta 的路径,理论不达,防御)。
-        """
-        if not self._answer_buf and full_text:
-            # 防御:未流过 buf 但有 end 正文(理论不达,因 _saw_answer_delta 门控)
-            self._answer_buf = full_text
-        self._commit_answer_tail()
-        if self._answer_live is not None:
-            self._answer_live.stop()
-        self._reset_answer_state()
-
-    def _feed_answer_delta(self, text: str) -> None:
-        """正文 token 到达：累加 buf → commit 完整块前缀 → 活动区只重绘未 commit 尾部。
-
-        首块:step +1、收尾 task Live、print `step N · answer` label 行进 scrollback
-        (label 随第一块留在 scrollback 顶部)、起活动区 Live。
-        每块:_commit_answer_prefix 把完整块 print 进 scrollback(永久),活动区 Live
-        只 update 未 commit 尾部 Markdown(buf[_committed_len:])。尾部永远 < 一屏
-        (超屏部分已被块 commit 逼走),故不撞 Live 超屏擦除墙 → 不翻倍不闪。
-        """
-        self._saw_answer_delta = True
-        self._answer_buf += text
-        if self._answer_live is None:
-            # 首块：step 归属本条 answer,+1 一次；end 时不再 +1
-            self.step += 1
-            self._answer_step = self.step
+        renderable = Spinner("dots", text=Text(label, style="dim"), style="dim")
+        if self._thinking_live is None:
             self._stop_task_live()
-            # label 行 print 进 scrollback(随后的 commit 块跟在它下面)
-            self.console.print(
-                Text.from_markup(f"[dim]step {self._answer_step} · answer[/dim]")
-            )
-            self._answer_live = Live(
+            self._thinking_live = Live(
+                renderable,
                 console=self.console,
                 transient=True,
-                auto_refresh=False,
-                vertical_overflow="crop",
+                refresh_per_second=10,
             )
-            self._answer_live.start()
-        # 先 commit 已完整的块前缀进 scrollback,再对仍超屏的尾部强制行 flush,
-        # 保证活动区永远 < 一屏(不撞 Live 超屏擦除墙),最后活动区只渲染剩余尾部
-        self._commit_answer_prefix()
-        self._flush_overflow_lines()
-        tail = self._answer_buf[self._committed_len :]
-        self._answer_live.update(Markdown(tail) if tail else Text(""), refresh=True)
+            self._thinking_live.start()
+        else:
+            self._thinking_live.update(renderable, refresh=True)
+
+    def _stop_thinking(self) -> None:
+        """停 spinner Live(transient 擦掉),清 answer 进度状态。幂等。"""
+        if self._thinking_live is not None:
+            try:
+                self._thinking_live.stop()
+            except Exception:
+                pass
+            self._thinking_live = None
+        self._saw_answer_delta = False
+
 
     @staticmethod
     def _is_task_write_panel(event: dict, renderable: ConsoleRenderable) -> bool:
@@ -549,23 +415,23 @@ class PanelRenderer:
             return [prefix, *sub_renderables]
 
         kind = event.get("event")
+        if kind == "on_chat_model_start":
+            # LLM 开始:起 spinner「思考中」(回车后立即反馈)。正文不流式渲染(v3)。
+            self._start_thinking("思考中…")
+            return []
         if kind == "on_chat_model_stream":
+            # v3:不渲染正文流。首个正文 token 到达时把 spinner 切「生成中」,
+            # 区分"LLM 在思考" vs "已开始吐正文",给用户更早的进度感。
             chunk = event.get("data", {}).get("chunk")
             text = _extract_text(getattr(chunk, "content", "")) if chunk is not None else ""
-            if text:
-                self._feed_answer_delta(text)
+            if text and not self._saw_answer_delta:
+                self._saw_answer_delta = True
+                self._start_thinking("生成中…")
             return []
         if kind == "on_chat_model_end":
+            # 停 spinner,一次性 print 完整 Markdown 高亮(走非流式 _render_ai)。
             output = event["data"]["output"]
-            if self._saw_answer_delta:
-                # 流式前言落定换 Markdown（step 不再 +1，首块已加）
-                self._finalize_answer_stream(_extract_text(getattr(output, "content", "")))
-                # 同条消息可能同时带 tool_call（Anthropic 前言+工具）：前言已渲染，
-                # tool_call 行仍需补渲染，否则 tool_result 凭空出现。
-                tool_lines = self._render_tool_call_lines(output)
-                for r in tool_lines:
-                    self.console.print(r)
-                return []
+            self._stop_thinking()
             self.step += 1
             return self._render_ai(output)
         if kind == "on_tool_end":
