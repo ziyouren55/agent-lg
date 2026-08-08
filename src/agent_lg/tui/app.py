@@ -52,8 +52,11 @@ class AgentTuiApp(App):
         self._turn_worker: Worker | None = None
         self._token: CancellationToken | None = None
         # 本轮已发未应答的审批 request_id（cancel 清理用）。
-        # 正常路径同一时刻只有一个（gate 逐个 park）；用 set 防御边缘并发。
+        # ToolNode 并发工具调用可在同一 AI 消息里触发多个 permission_asked 事件；
+        # _approval_queue 序列化展示（一次只显示一个模态），rid 仍全部进 set。
         self._pending_approval_ids: set[str] = set()
+        # 待展示的审批请求队列（当前已有模态展示时后续入队，dismiss 后逐个弹出）。
+        self._approval_queue: list = []  # list[ApprovalRequest]
 
         # ── 输入历史 ─────────────────────────────────────────────────────────
         self._history: list[str] = []
@@ -311,6 +314,7 @@ class AgentTuiApp(App):
             await self._mount_error(f"附件错误：{type(exc).__name__}: {exc}")
             return
         self._pending_approval_ids.clear()
+        self._approval_queue.clear()
         self._token = CancellationToken()
         try:
             async for ev in run_turn(
@@ -355,16 +359,18 @@ class AgentTuiApp(App):
             # 审批清理：turn 结束/被 cancel 时清未应答 pending + 拆孤儿模态 Screen。
             # discard 幂等（已 resolve 的无副作用）。gate 的 await fut finally 也会
             # discard（双保险）；tui 侧独有职责是拆 Screen（gate 不知道 tui 有 Screen）。
+            # 队列里的 rid 已在收到事件时加入 _pending_approval_ids，随集合一同清理。
             from agent_lg.permissions.pending import get_pending
             for _rid in list(self._pending_approval_ids):
                 get_pending().discard(_rid)
             self._pending_approval_ids.clear()
+            self._approval_queue.clear()
             from agent_lg.tui.approval_modal import ApprovalModal
-            if isinstance(self.screen, ApprovalModal):
+            while isinstance(self.screen, ApprovalModal):
                 try:
                     self.pop_screen()
                 except Exception:  # noqa: BLE001 — screen stack 边缘态容忍
-                    pass
+                    break
 
     async def _mount_error(self, msg: str) -> None:
         log = self.query_one("#log", VerticalScroll)
@@ -376,19 +382,29 @@ class AgentTuiApp(App):
 
         reply 是 ApprovalReply（模态 dismiss 传出）。resolve 已有 future.done()
         守卫，重复/已 cancel 的静默丢弃。discard 无条件执行（无论 resolve 是否成功）。
+        dismiss 后从队列弹出下一个待审批请求（序列化展示，防止模态堆叠）。
         """
         from agent_lg.permissions.models import ApprovalReply
         from agent_lg.permissions.pending import get_pending
+        from agent_lg.tui.approval_modal import ApprovalModal
         if isinstance(reply, ApprovalReply):
             get_pending().resolve(request_id, reply)
         self._pending_approval_ids.discard(request_id)
+        # 队列里还有待展示的请求 → 弹出并推屏（dismiss 已完成，screen stack 腾出）。
+        if self._approval_queue:
+            next_req = self._approval_queue.pop(0)
+
+            def _next_cb(next_reply: object) -> None:
+                self._on_approval_reply(next_req.request_id, next_reply)
+
+            self.push_screen(ApprovalModal(next_req), callback=_next_cb)
 
     def _handle_permission_asked(self, ev: dict) -> None:
         """permission_asked 事件 → 弹审批模态；字段缺失则 fail-safe deny。
 
-        push_screen 立即返回不阻塞事件循环（gate 此刻 park 在 Future 上，
-        async for 无新事件流回直到 resolve）。模态 dismiss → _on_approval_reply
-        → resolve Future → graph 继续。
+        ToolNode 并发工具调用可在同一 AI 消息里触发多个 permission_asked 事件。
+        若当前已有模态展示，新请求入队而非二次 push_screen（防止模态堆叠）。
+        dismiss 回调 _on_approval_reply 负责逐个弹出队列。
         """
         from agent_lg.permissions.models import ApprovalReply, ApprovalRequest
         from agent_lg.permissions.pending import get_pending
@@ -405,6 +421,11 @@ class AgentTuiApp(App):
             return
 
         self._pending_approval_ids.add(req.request_id)
+
+        if isinstance(self.screen, ApprovalModal):
+            # 已有模态展示 → 入队，等当前模态 dismiss 后由 _on_approval_reply 弹出。
+            self._approval_queue.append(req)
+            return
 
         def _cb(reply: object) -> None:
             self._on_approval_reply(req.request_id, reply)

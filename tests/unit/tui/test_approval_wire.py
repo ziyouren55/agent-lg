@@ -131,3 +131,90 @@ async def test_cancel_tears_down_modal_and_discards(monkeypatch):
         assert not isinstance(app.screen, ApprovalModal)
         # 未应答 rid 被 discard（pending 里查不到）
         assert rid not in get_pending()._pending
+
+
+@pytest.mark.asyncio
+async def test_concurrent_tool_calls_serialized_not_stacked(monkeypatch):
+    """ToolNode 并发触发两个 permission_asked：一次只展示一个模态，串行应答。"""
+    rid1, rid2 = "rid-conc-1", "rid-conc-2"
+    futs: dict = {}
+
+    async def _fake_run_turn(app, text, **kwargs):
+        loop = asyncio.get_running_loop()
+        fut1 = loop.create_future()
+        fut2 = loop.create_future()
+        get_pending()._pending[rid1] = fut1
+        get_pending()._pending[rid2] = fut2
+        futs["f1"] = fut1
+        futs["f2"] = fut2
+        # 模拟 ToolNode asyncio.gather → 两个事件背靠背到达
+        yield _asked_event(rid1)
+        yield _asked_event(rid2)
+        # 等两个 future 都 resolve 后结束（模拟 gather 完成）
+        await fut1
+        await fut2
+
+    monkeypatch.setattr("agent_lg.tui.app.run_turn", _fake_run_turn)
+    app = AgentTuiApp(_fake_runtime())
+    async with app.run_test() as pilot:
+        await pilot.press(*"go")
+        await pilot.press("enter")
+        await pilot.pause()
+        # 第一个模态展示，第二个在队列里，不堆叠
+        assert isinstance(app.screen, ApprovalModal)
+        assert len(app._approval_queue) == 1
+
+        # 回答第一个（allow once）
+        await pilot.press("1")
+        await pilot.pause()
+        # 第一个 future resolved
+        assert futs["f1"].done()
+        assert futs["f1"].result() == ApprovalReply(decision="allow", scope="once")
+        # 第二个模态自动弹出
+        assert isinstance(app.screen, ApprovalModal)
+        assert len(app._approval_queue) == 0
+
+        # 回答第二个（deny）
+        await pilot.press("3")
+        await pilot.pause()
+        assert futs["f2"].done()
+        assert futs["f2"].result() == ApprovalReply(decision="deny")
+        # 队列空，无模态
+        assert not isinstance(app.screen, ApprovalModal)
+        assert len(app._approval_queue) == 0
+
+
+@pytest.mark.asyncio
+async def test_cancel_with_two_pending_clears_all(monkeypatch):
+    """两个并发请求（一个展示、一个入队），cancel → 两个模态全拆、两个 rid 全 discard。"""
+    rid1, rid2 = "rid-multi-1", "rid-multi-2"
+
+    async def _fake_run_turn(app, text, **kwargs):
+        loop = asyncio.get_running_loop()
+        fut1 = loop.create_future()
+        fut2 = loop.create_future()
+        get_pending()._pending[rid1] = fut1
+        get_pending()._pending[rid2] = fut2
+        yield _asked_event(rid1)
+        yield _asked_event(rid2)
+        await asyncio.gather(fut1, fut2)  # 卡住直到 cancel
+
+    monkeypatch.setattr("agent_lg.tui.app.run_turn", _fake_run_turn)
+    app = AgentTuiApp(_fake_runtime())
+    async with app.run_test() as pilot:
+        await pilot.press(*"go")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, ApprovalModal)
+        assert len(app._approval_queue) == 1
+
+        app._turn_worker.cancel()
+        await pilot.pause()
+        await pilot.pause()
+        # 无模态残留
+        assert not isinstance(app.screen, ApprovalModal)
+        # 两个 rid 全部 discard
+        assert rid1 not in get_pending()._pending
+        assert rid2 not in get_pending()._pending
+        # 队列清空
+        assert len(app._approval_queue) == 0
