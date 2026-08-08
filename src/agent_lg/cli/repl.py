@@ -36,7 +36,7 @@ from agent_lg.cli.input_source import InputSource
 from agent_lg.cli.render import Renderer, RendererFactory, default_renderer_factory
 from agent_lg.cli.slash import dispatch
 from agent_lg.cli.stdin_source import StdinInputSource
-from agent_lg.cli.subagent_assembly import assemble_subagent_tool
+from agent_lg.runtime.subagent_assembly import assemble_subagent_tool
 from agent_lg.config.settings import Settings
 from agent_lg.errors import AgentError
 from agent_lg.graphs import build_react_graph

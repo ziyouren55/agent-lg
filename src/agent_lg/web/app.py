@@ -11,7 +11,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from agent_lg.archive.paths import resolve_archive_dir
 from agent_lg.archive.store import JsonlSessionStore, NullSessionStore
-from agent_lg.cli.subagent_assembly import assemble_subagent_tool
+from agent_lg.runtime.subagent_assembly import assemble_subagent_tool
 from agent_lg.config.settings import Settings, get_settings
 from agent_lg.graphs import build_react_graph
 from agent_lg.llm import create_chat_model

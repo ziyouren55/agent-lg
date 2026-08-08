@@ -11,7 +11,7 @@ from langgraph.graph.state import CompiledStateGraph
 from rich.console import Console
 
 from agent_lg.cli.render import PanelRenderer, Renderer
-from agent_lg.cli.subagent_assembly import assemble_subagent_tool
+from agent_lg.runtime.subagent_assembly import assemble_subagent_tool
 from agent_lg.config.settings import Settings, get_settings
 from agent_lg.mcp import McpManager
 from agent_lg.media.blob import BlobStore, FileBlobStore
