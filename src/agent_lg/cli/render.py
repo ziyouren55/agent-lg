@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import AsyncIterator, Callable, Protocol
 
 _logger = logging.getLogger(__name__)
@@ -26,6 +27,31 @@ from rich.text import Text
 _TASK_WRITE_TOOL_NAME = "task_write"
 _SEPARATOR = "─" * 60
 _TOOL_RESULT_MAX_LINES = 15
+
+# 流式 answer 的"块切分"(复刻 CC 的 <Static> 块 commit 语义):把已累积正文切成
+# "可 commit 的完整前缀块" + "保留在活动区的未定稿尾部块"。已 commit 的块 print 进
+# scrollback 永久留存、不再重绘;活动区只重绘尾部块(永远 < 一屏,故不撞 Live 超屏擦除墙)。
+_FENCE_RE = re.compile(r"(?m)^\s*```")
+
+
+def _split_committable(buf: str) -> tuple[str, str]:
+    """把流式正文 buf 切成 (可 commit 的完整前缀, 保留活动区的尾部)。
+
+    规则(不全解析 markdown,只靠围栏奇偶 + 空行):
+    - 未闭合代码围栏(``` 出现奇数次):从最后一个开围栏起全部保留活动区
+      (代码块必须闭合后才作为完整块 commit,否则高亮不完整);之前的可 commit。
+    - 无未闭合围栏(``` 偶数次):按最后一个空行(\\n\\n)切——之前的完整块 commit,
+      最后一段(正在写的块)保留活动区。无空行则整个 buf 都是"正在写的块",不 commit。
+    """
+    fences = [m.start() for m in _FENCE_RE.finditer(buf)]
+    if len(fences) % 2 == 1:
+        # 有未闭合围栏:从最后一个开围栏(行首)起保留
+        cut = fences[-1]
+        return buf[:cut], buf[cut:]
+    idx = buf.rfind("\n\n")
+    if idx == -1:
+        return "", buf
+    return buf[: idx + 2], buf[idx + 2 :]
 
 
 def _extract_text(content: object) -> str:
@@ -267,13 +293,14 @@ class PanelRenderer:
         self._cancel_event = cancel_event
         # 本轮持有的 task_write Live 句柄；finalize 后清成 None
         self._task_live: Live | None = None
-        # answer 流式：CC 式"活动区/定稿区"模型。
-        # 活动区 = transient Live + crop：流式期原地重绘 Markdown(边流边高亮),
-        # 超屏只显最后一屏(crop 保证光标数学不越界,不重叠)。
-        # 落定 = stop 活动区(transient 擦掉) + print 完整 Markdown 定稿进 scrollback。
-        # _answer_live 非 None 表示"当前有一段活动区流式正文在跑"。
+        # answer 流式：真·CC "块 commit + 短活动尾部"模型(v2)。
+        # _answer_buf 累积全文;已定稿的完整块逐块 console.print 进 scrollback(永久,
+        # 不再重绘),_committed_len 记已 commit 的字符数;活动区 Live 只重绘未 commit
+        # 的尾部 buf[_committed_len:](永远 < 一屏,故不撞 Live 超屏擦除墙 → 不翻倍不闪)。
+        # 落定把尾部也 commit,不再 print 完整定稿(那是 v1 翻倍根源)。
         self._answer_live: Live | None = None
         self._answer_buf: str = ""
+        self._committed_len: int = 0
         self._saw_answer_delta: bool = False
         self._answer_step: int = 0
 
@@ -313,16 +340,15 @@ class PanelRenderer:
                 except Exception:
                     pass
                 self._task_live = None
-            # 活动区正文：异常时 stop 活动区 Live(transient 擦掉半截正文),清状态。
-            # 不 print 定稿——半截正文不当定稿留 scrollback。
+            # 活动区正文：异常时 stop 活动区 Live,清状态。已 commit 的完整块天然
+            # 留在 scrollback(不受影响);未 commit 尾部**丢弃**——异常时尾部可能半截,
+            # 不当有效正文 commit。
             if self._answer_live is not None:
                 try:
                     self._answer_live.stop()
                 except Exception:
                     pass
-                self._answer_live = None
-            self._answer_buf = ""
-            self._saw_answer_delta = False
+            self._reset_answer_state()
             raise
 
     async def finalize(self) -> None:
@@ -331,27 +357,29 @@ class PanelRenderer:
             self._task_live.stop()
             self._task_live = None
         if self._answer_live is not None:
-            # end 事件没来就 finalize：stop 活动区(transient 擦),清状态,不 print。
-            # stop 包 try/except:finalize 在 REPL finally 里跑,stop 若抛不该掩盖
-            # 原 turn 异常(与 render except 路径的防御一致)。
+            # end 事件没来就 finalize(回合正常收束)：未 commit 尾部是有效正文,
+            # commit 进 scrollback,再 stop 活动区。stop 包 try/except:finalize 在
+            # REPL finally 里跑,stop 若抛不该掩盖原 turn 异常。
+            try:
+                self._commit_answer_tail()
+            except Exception:
+                _logger.warning("finalize commit answer tail failed", exc_info=True)
             try:
                 self._answer_live.stop()
             except Exception:
                 pass
-            self._answer_live = None
-            self._answer_buf = ""
-            self._saw_answer_delta = False
+            self._reset_answer_state()
         self.console.print(_SEPARATOR, style="dim")
 
     def _emit(self, event: dict, renderable: ConsoleRenderable) -> None:
         """task_write panel → Live update / start；其他 → console.print。"""
         if self._is_task_write_panel(event, renderable):
-            # 互斥：起 task_write Live 前先 stop 活动区 Live(单 Live 不变式)
+            # 互斥：起 task_write Live 前先收尾活动区(单 Live 不变式)。answer 让位给
+            # task 面板,但已写的是有效正文——commit 未 commit 尾部进 scrollback,再 stop。
             if self._answer_live is not None:
+                self._commit_answer_tail()
                 self._answer_live.stop()
-                self._answer_live = None
-                self._answer_buf = ""
-                self._saw_answer_delta = False
+                self._reset_answer_state()
             if self._task_live is None:
                 self._task_live = Live(
                     renderable,
@@ -371,34 +399,68 @@ class PanelRenderer:
             self._task_live.stop()
             self._task_live = None
 
-    def _finalize_answer_stream(self, full_text: str) -> None:
-        """answer 流落定：stop 活动区(transient 擦) + print 完整 Markdown 定稿。
+    def _commit_answer_prefix(self) -> None:
+        """把 buf 未 commit 尾部里"可 commit 的完整块前缀"print 进 scrollback。
 
-        定稿正文优先用 end.content 抽出的 full_text;若为空(thinking-only 等
-        content 形状抽后为空),回退用累加的 _answer_buf(M1 契约:流过的正文不能
-        因 end.content 空而消失)。两者都空则不 print(无正文)。
-        定稿 print 进 scrollback(不 transient),故退出后可↑翻看全;活动区那份
-        transient 已擦,不翻倍。
+        _split_committable 在未 commit 尾部 buf[_committed_len:] 上算前缀;非空则
+        console.print(Markdown(前缀))(永久留 scrollback、高亮、不再重绘),推进
+        _committed_len。活动区随后只重绘剩下的未 commit 尾部。
         """
-        if self._answer_live is not None:
-            self._answer_live.stop()  # transient=True → 擦掉活动区最后一帧
-            self._answer_live = None
-        body_text = full_text or self._answer_buf
-        self._answer_buf = ""
-        self._saw_answer_delta = False
-        if not body_text:
+        pending = self._answer_buf[self._committed_len :]
+        commit, _tail = _split_committable(pending)
+        if not commit:
             return
-        for renderable in _labeled_block(
-            f"step {self._answer_step} · answer", Markdown(body_text),
-        ):
-            self.console.print(renderable)
+        # 去掉两端多余空行,让 scrollback 里块间距自然(块本身可能以 \n\n 结尾)
+        block = commit.strip("\n")
+        if block:
+            self.console.print(Markdown(block))
+        self._committed_len += len(commit)
+
+    def _commit_answer_tail(self) -> None:
+        """把剩余未 commit 尾部(正在写的最后一块)也 commit 进 scrollback。
+
+        落定 / finalize / task_write 让位时调:此时尾部是有效正文,print 一份进
+        scrollback。stop 活动区在调用方做。
+        """
+        tail = self._answer_buf[self._committed_len :].strip("\n")
+        if tail:
+            self.console.print(Markdown(tail))
+        self._committed_len = len(self._answer_buf)
+
+    def _reset_answer_state(self) -> None:
+        """清空一段 answer 的所有流式状态(不含 step,step 下段首块重设)。"""
+        self._answer_live = None
+        self._answer_buf = ""
+        self._committed_len = 0
+        self._saw_answer_delta = False
+
+    def _finalize_answer_stream(self, full_text: str) -> None:
+        """answer 流落定：commit 剩余尾部块进 scrollback + stop 活动区,不 print 完整定稿。
+
+        v2 真·CC 机制:正文已随流式逐块 commit 进 scrollback(_commit_answer_prefix),
+        落定只需把最后一个未 commit 尾部块也 commit(_commit_answer_tail),再 stop
+        活动区。**不再 print 完整定稿**——那是 v1 超屏翻倍的根源(Live stop 强制
+        visible 重绘完整帧擦不净 + 完整定稿叠加)。
+        full_text 参数保留(签名兼容 dispatch),但 v2 正文权威是 _answer_buf(流式逐块
+        commit 的源);full_text 仅在 buf 为空时作兜底补一次(极少数只发 end 不发 stream
+        却又 _saw_answer_delta 的路径,理论不达,防御)。
+        """
+        if not self._answer_buf and full_text:
+            # 防御:未流过 buf 但有 end 正文(理论不达,因 _saw_answer_delta 门控)
+            self._answer_buf = full_text
+        self._commit_answer_tail()
+        if self._answer_live is not None:
+            self._answer_live.stop()
+        self._reset_answer_state()
 
     def _feed_answer_delta(self, text: str) -> None:
-        """正文 token 到达：写进活动区 Live(transient + crop)原地重绘 Markdown。
+        """正文 token 到达：累加 buf → commit 完整块前缀 → 活动区只重绘未 commit 尾部。
 
-        首块:step +1、收尾 task Live、起活动区 Live。
-        后续:累加 buf,update(Markdown(buf))。活动区 crop → 超屏只显最后一屏,
-        光标数学不越界不重叠;transient → 落定 stop 时擦掉活动区,只留 print 的定稿。
+        首块:step +1、收尾 task Live、print `step N · answer` label 行进 scrollback
+        (label 随第一块留在 scrollback 顶部)、起活动区 Live。
+        每块:_commit_answer_prefix 把完整块 print 进 scrollback(永久),活动区 Live
+        只 update 未 commit 尾部 Markdown(buf[_committed_len:])。尾部永远 < 一屏
+        (超屏部分已被块 commit 逼走),故不撞 Live 超屏擦除墙 → 不翻倍不闪。
         """
         self._saw_answer_delta = True
         self._answer_buf += text
@@ -407,6 +469,10 @@ class PanelRenderer:
             self.step += 1
             self._answer_step = self.step
             self._stop_task_live()
+            # label 行 print 进 scrollback(随后的 commit 块跟在它下面)
+            self.console.print(
+                Text.from_markup(f"[dim]step {self._answer_step} · answer[/dim]")
+            )
             self._answer_live = Live(
                 console=self.console,
                 transient=True,
@@ -414,10 +480,10 @@ class PanelRenderer:
                 vertical_overflow="crop",
             )
             self._answer_live.start()
-        body = _labeled_block(
-            f"step {self._answer_step} · answer", Markdown(self._answer_buf),
-        )
-        self._answer_live.update(Group(*body), refresh=True)
+        # 先 commit 已完整的块前缀进 scrollback,再让活动区只渲染剩余尾部
+        self._commit_answer_prefix()
+        tail = self._answer_buf[self._committed_len :]
+        self._answer_live.update(Markdown(tail) if tail else Text(""), refresh=True)
 
     @staticmethod
     def _is_task_write_panel(event: dict, renderable: ConsoleRenderable) -> bool:
