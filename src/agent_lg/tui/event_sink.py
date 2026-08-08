@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from langchain_core.messages import ToolMessage
 from textual.containers import VerticalScroll
 from textual.widgets import Markdown, Static
 from textual.widgets.markdown import MarkdownStream
@@ -95,10 +96,17 @@ class TuiEventSink:
         self._current_md = None
 
     async def _mount_tool_line(self, event: dict) -> None:
-        name = str(event.get("name", "tool"))
+        # wrap_tool._runner 调内层 t.ainvoke 时会产生第 2 个 on_tool_end，
+        # 其 output 是原始工具返回的 str，而非 ToolMessage（无 tool_call_id）。
+        # 只处理 output 为 ToolMessage 的外层事件（对应真实逻辑工具调用），
+        # 丢弃内层事件——这是消除双发双显的结构性辨别键。
+        # 参见 mydocs/problems/2026-07-09-wrap-tool-double-emit-in-subagent.md。
         output = event.get("data", {}).get("output")
+        if not isinstance(output, ToolMessage):
+            return
+        name = str(event.get("name", "tool"))
         summary = ""
-        raw = getattr(output, "content", output)
+        raw = output.content
         if isinstance(raw, str):
             summary = raw.replace("\n", " ")[:80]
         await self._container.mount(ToolCallLine(name, summary))
