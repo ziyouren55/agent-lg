@@ -259,6 +259,15 @@ class AgentTuiApp(App):
     @work(exclusive=True, exit_on_error=False)
     async def _run_turn(self, text: str) -> None:
         assert self._sink is not None
+        # ── 附件解析：@图/PDF → FilePart 列表，清理后文本 ────────────────────
+        from agent_lg.cli.attachments import parse_attachments
+        from agent_lg.errors import MediaError
+        attachments: list = []
+        try:
+            text, attachments = parse_attachments(text, self._runtime.blob_store)
+        except MediaError as exc:
+            await self._mount_error(f"附件错误：{type(exc).__name__}: {exc}")
+            return
         self._token = CancellationToken()
         try:
             async for ev in run_turn(
@@ -266,6 +275,8 @@ class AgentTuiApp(App):
                 text,
                 thread_id=self.thread_id,
                 token=self._token,
+                attachments=attachments or None,
+                session_store=self._runtime.session_store,
             ):
                 await self._sink.handle(ev)
         except AgentError as exc:
