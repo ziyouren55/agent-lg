@@ -310,6 +310,7 @@ class AgentTuiApp(App):
         except MediaError as exc:
             await self._mount_error(f"附件错误：{type(exc).__name__}: {exc}")
             return
+        self._pending_approval_ids.clear()
         self._token = CancellationToken()
         try:
             async for ev in run_turn(
@@ -374,7 +375,7 @@ class AgentTuiApp(App):
         """模态 dismiss 回调：resolve gate 的 Future（幂等由 pending 守卫）。
 
         reply 是 ApprovalReply（模态 dismiss 传出）。resolve 已有 future.done()
-        守卫，重复/已 cancel 的静默丢弃。resolve 后从跟踪集移除。
+        守卫，重复/已 cancel 的静默丢弃。discard 无条件执行（无论 resolve 是否成功）。
         """
         from agent_lg.permissions.models import ApprovalReply
         from agent_lg.permissions.pending import get_pending
