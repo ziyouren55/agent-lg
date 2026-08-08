@@ -33,20 +33,118 @@ def _end() -> dict:
     return {"event": "on_chat_model_end", "data": {"output": AIMessage(content="ok")}}
 
 
-def _tool_end(name: str, content: str, tool_call_id: str = "t1") -> dict:
-    """外层 on_tool_end（wrap_tool 包装层）：output 是 ToolMessage。"""
+# ---------------------------------------------------------------------------
+# Realistic event builders mirroring actual astream_events shapes
+#
+# Real graph structure (from empirical repro):
+#   on_tool_start  outer: parent_ids=[graph_id, tools_id]          run_id=outer_id
+#   on_tool_start  inner: parent_ids=[graph_id, tools_id, outer_id] run_id=inner_id
+#   on_tool_end    inner: parent_ids=[graph_id, tools_id, outer_id] run_id=inner_id
+#   on_tool_end    outer: parent_ids=[graph_id, tools_id]           run_id=outer_id
+#
+# For plain tools (read_file): inner output=str, outer output=ToolMessage
+# For InjectedToolCallId tools (spawn_subagent): inner output=ToolMessage, outer=ToolMessage
+# ---------------------------------------------------------------------------
+
+_GRAPH_ID = "graph-run-00"
+_TOOLS_ID = "tools-node-00"
+
+
+def _tool_start_outer(name: str, run_id: str) -> dict:
+    """外层 on_tool_start（wrap 层，ToolNode 直接子节点）。"""
+    return {
+        "event": "on_tool_start",
+        "name": name,
+        "run_id": run_id,
+        "parent_ids": [_GRAPH_ID, _TOOLS_ID],
+        "data": {},
+    }
+
+
+def _tool_start_inner(name: str, run_id: str, outer_run_id: str) -> dict:
+    """内层 on_tool_start（t.ainvoke 触发的原始工具层，嵌套在外层下）。"""
+    return {
+        "event": "on_tool_start",
+        "name": name,
+        "run_id": run_id,
+        "parent_ids": [_GRAPH_ID, _TOOLS_ID, outer_run_id],
+        "data": {},
+    }
+
+
+def _tool_end_outer_plain(name: str, content: str, run_id: str, tool_call_id: str) -> dict:
+    """外层 on_tool_end（plain tool，output=ToolMessage）。"""
+    tm = ToolMessage(content=content, tool_call_id=tool_call_id, name=name)
+    return {
+        "event": "on_tool_end",
+        "name": name,
+        "run_id": run_id,
+        "parent_ids": [_GRAPH_ID, _TOOLS_ID],
+        "data": {"output": tm},
+    }
+
+
+def _tool_end_inner_plain(name: str, content: str, run_id: str, outer_run_id: str) -> dict:
+    """内层 on_tool_end（plain tool，output=str —— 原始工具返回值）。"""
+    return {
+        "event": "on_tool_end",
+        "name": name,
+        "run_id": run_id,
+        "parent_ids": [_GRAPH_ID, _TOOLS_ID, outer_run_id],
+        "data": {"output": content},
+    }
+
+
+def _tool_end_outer_injected(name: str, content: str, run_id: str, tool_call_id: str) -> dict:
+    """外层 on_tool_end（InjectedToolCallId tool，output=ToolMessage）。"""
+    tm = ToolMessage(content=content, tool_call_id=tool_call_id, name=name)
+    return {
+        "event": "on_tool_end",
+        "name": name,
+        "run_id": run_id,
+        "parent_ids": [_GRAPH_ID, _TOOLS_ID],
+        "data": {"output": tm},
+    }
+
+
+def _tool_end_inner_injected(
+    name: str, content: str, run_id: str, outer_run_id: str, tool_call_id: str
+) -> dict:
+    """内层 on_tool_end（InjectedToolCallId tool，output=ToolMessage —— spawn_subagent 形态）。
+
+    这是 isinstance(output, ToolMessage) 过滤器会放行的内层事件：
+    InjectedToolCallId 工具的内层事件 output 也是 ToolMessage（与外层相同类型），
+    只有 parent_ids 能区分。
+    """
+    tm = ToolMessage(content=content, tool_call_id=tool_call_id, name=name)
+    return {
+        "event": "on_tool_end",
+        "name": name,
+        "run_id": run_id,
+        "parent_ids": [_GRAPH_ID, _TOOLS_ID, outer_run_id],
+        "data": {"output": tm},
+    }
+
+
+# ---------------------------------------------------------------------------
+# Fallback-path helpers (no on_tool_start — exercises isinstance fallback)
+# ---------------------------------------------------------------------------
+
+
+def _tool_end_no_start(name: str, content: str, tool_call_id: str = "t1") -> dict:
+    """on_tool_end without preceding on_tool_start (exercises fallback path)."""
     tm = ToolMessage(content=content, tool_call_id=tool_call_id, name=name)
     return {"event": "on_tool_end", "name": name, "data": {"output": tm}}
 
 
-def _tool_end_inner(name: str, content: str) -> dict:
-    """内层 on_tool_end（wrap_tool 内 t.ainvoke 触发的原始工具运行）。
-
-    wrap_tool._runner 调 t.ainvoke → 产生第 2 个 on_tool_end，output 为 str
-    而非 ToolMessage（无 tool_call_id）。这是 TUI 应过滤掉的双发事件。
-    实际观测 run_id 与外层不同，output 是 str 类型。
-    """
+def _tool_end_inner_str_no_start(name: str, content: str) -> dict:
+    """内层 on_tool_end (str output)，无 on_tool_start 前驱（fallback path）。"""
     return {"event": "on_tool_end", "name": name, "data": {"output": content}}
+
+
+# ===========================================================================
+# Core stream tests (unchanged)
+# ===========================================================================
 
 
 @pytest.mark.asyncio
@@ -69,15 +167,15 @@ async def test_stream_mounts_markdown_and_stops():
 
 @pytest.mark.asyncio
 async def test_tool_end_mounts_tool_call_line():
+    """无 on_tool_start 前驱时走 fallback path，ToolMessage output → 挂一行。"""
     app = _Harness()
     async with app.run_test() as pilot:
         log = app.query_one("#log", VerticalScroll)
         sink = TuiEventSink(log)
-        await sink.handle(_tool_end("read_file", "file contents here"))
+        await sink.handle(_tool_end_no_start("read_file", "file contents here"))
         await pilot.pause()
         lines = log.query(ToolCallLine)
         assert len(lines) == 1
-        # CORRECTION: Static has no .renderable; use str(w.render()) instead
         assert "read_file" in str(lines.first().render())
 
 
@@ -92,79 +190,195 @@ async def test_cancelled_stops_stream_and_shows_notice():
         await sink.handle({"event": "on_cancelled", "data": {"reason": "user_interrupt"}})
         await pilot.pause()
         assert sink._stream is None
-        # 会话区出现了"取消"提示（任一 widget 文本含"取消"）
-        # CORRECTION: Static has no .renderable attribute; use str(w.render()) instead.
-        # hasattr(w, "render") guards against widgets that don't implement render().
         texts = " ".join(
             str(w.render()) for w in log.children if hasattr(w, "render")
         )
         assert "取消" in texts
 
 
-# ---------------------------------------------------------------------------
-# wrap_tool 双发去重测试
-# ---------------------------------------------------------------------------
-# wrap_tool._runner 内调 t.ainvoke 会产生第 2 个 on_tool_end（output 为 str）。
-# sink 应只对 output 为 ToolMessage（有 tool_call_id）的事件挂 ToolCallLine。
-# 详情见 mydocs/problems/2026-07-09-wrap-tool-double-emit-in-subagent.md。
+# ===========================================================================
+# wrap_tool 双发去重测试（parent_ids 路径）
+#
+# 实测验证（详见 .superpowers/sdd/tui-tool-double-render-fix-report.md）：
+#   - plain tool  (read_file): 内层 output=str, 外层 output=ToolMessage
+#   - injected id (spawn_subagent): 内层 output=ToolMessage, 外层 output=ToolMessage
+#     → isinstance(output, ToolMessage) 两者都通过 → 旧 isinstance 修复漏掉此类工具
+#   universal 不变量: 外层 on_tool_start parent_ids_len < 内层 parent_ids_len
+#                     内层 parent_ids[-1] == 外层 run_id
+# ===========================================================================
 
 
 @pytest.mark.asyncio
-async def test_double_emit_only_renders_once():
-    """同一逻辑工具调用产生两条 on_tool_end（wrap_tool 双发）→ 只挂一个 ToolCallLine。
-
-    内层事件（_tool_end_inner）output 为 str，无 tool_call_id；
-    外层事件（_tool_end）output 为 ToolMessage，有 tool_call_id。
-    只有外层才应触发 ToolCallLine 挂载。
-    """
+async def test_plain_tool_double_emit_renders_once():
+    """plain tool（read_file）双发去重：inner output=str，outer output=ToolMessage → 1 行。"""
+    outer_id = "outer-rf-001"
+    inner_id = "inner-rf-001"
     app = _Harness()
     async with app.run_test() as pilot:
         log = app.query_one("#log", VerticalScroll)
         sink = TuiEventSink(log)
-        # 内层事件先到（实际观测顺序），外层后到
-        await sink.handle(_tool_end_inner("read_file", "Contents of /tmp/a.txt"))
-        await sink.handle(_tool_end("read_file", "Contents of /tmp/a.txt", tool_call_id="call_001"))
+        await sink.handle(_start())
+        # 实际顺序：outer start → inner start → inner end → outer end
+        await sink.handle(_tool_start_outer("read_file", outer_id))
+        await sink.handle(_tool_start_inner("read_file", inner_id, outer_id))
+        await sink.handle(_tool_end_inner_plain("read_file", "file body", inner_id, outer_id))
+        await sink.handle(_tool_end_outer_plain("read_file", "file body", outer_id, "call_001"))
         await pilot.pause()
         lines = log.query(ToolCallLine)
         assert len(lines) == 1, (
-            f"期望 1 个 ToolCallLine（双发去重），实际得到 {len(lines)} 个"
+            f"plain tool 双发去重：期望 1 行，实际 {len(lines)} 行"
         )
         assert "read_file" in str(lines.first().render())
 
 
 @pytest.mark.asyncio
-async def test_two_different_tool_calls_render_separately():
-    """同一轮内两个不同工具调用 → 各自挂一个 ToolCallLine（去重不过度压缩）。"""
+async def test_injected_tool_call_id_double_emit_renders_once():
+    """spawn_subagent（InjectedToolCallId）双发去重：内外层 output 均为 ToolMessage → 1 行。
+
+    这是旧 isinstance(output, ToolMessage) 修复**无法处理**的场景：
+    内层 on_tool_end 的 output 也是 ToolMessage（因为 InjectedToolCallId），
+    旧实现会对两者都挂 ToolCallLine。
+    parent_ids 方案正确区分两者。
+    """
+    outer_id = "outer-sa-001"
+    inner_id = "inner-sa-001"
     app = _Harness()
     async with app.run_test() as pilot:
         log = app.query_one("#log", VerticalScroll)
         sink = TuiEventSink(log)
-        # read_file：内层 + 外层
-        await sink.handle(_tool_end_inner("read_file", "Contents of /tmp/a.txt"))
-        await sink.handle(_tool_end("read_file", "Contents of /tmp/a.txt", tool_call_id="call_001"))
-        # write_file：内层 + 外层
-        await sink.handle(_tool_end_inner("write_file", "ok"))
-        await sink.handle(_tool_end("write_file", "ok", tool_call_id="call_002"))
+        await sink.handle(_start())
+        await sink.handle(_tool_start_outer("spawn_subagent", outer_id))
+        await sink.handle(_tool_start_inner("spawn_subagent", inner_id, outer_id))
+        # 内外层 output 都是 ToolMessage（InjectedToolCallId 工具的特征）
+        await sink.handle(
+            _tool_end_inner_injected("spawn_subagent", "result", inner_id, outer_id, "call_sa")
+        )
+        await sink.handle(
+            _tool_end_outer_injected("spawn_subagent", "result", outer_id, "call_sa")
+        )
+        await pilot.pause()
+        lines = log.query(ToolCallLine)
+        assert len(lines) == 1, (
+            f"InjectedToolCallId 工具双发去重：期望 1 行，实际 {len(lines)} 行\n"
+            f"（isinstance 修复无法处理此场景，必须用 parent_ids）"
+        )
+        assert "spawn_subagent" in str(lines.first().render())
+
+
+@pytest.mark.asyncio
+async def test_two_different_tool_calls_render_separately():
+    """同一轮内两个不同工具调用 → 各自挂一个 ToolCallLine（去重不过度压缩）。"""
+    outer_rf = "outer-rf-001"
+    inner_rf = "inner-rf-001"
+    outer_sa = "outer-sa-001"
+    inner_sa = "inner-sa-001"
+    app = _Harness()
+    async with app.run_test() as pilot:
+        log = app.query_one("#log", VerticalScroll)
+        sink = TuiEventSink(log)
+        await sink.handle(_start())
+        # read_file：outer start → inner start → inner end → outer end
+        await sink.handle(_tool_start_outer("read_file", outer_rf))
+        await sink.handle(_tool_start_inner("read_file", inner_rf, outer_rf))
+        await sink.handle(_tool_end_inner_plain("read_file", "body", inner_rf, outer_rf))
+        await sink.handle(_tool_end_outer_plain("read_file", "body", outer_rf, "call_001"))
+        # spawn_subagent：同上
+        await sink.handle(_tool_start_outer("spawn_subagent", outer_sa))
+        await sink.handle(_tool_start_inner("spawn_subagent", inner_sa, outer_sa))
+        await sink.handle(
+            _tool_end_inner_injected("spawn_subagent", "done", inner_sa, outer_sa, "call_002")
+        )
+        await sink.handle(
+            _tool_end_outer_injected("spawn_subagent", "done", outer_sa, "call_002")
+        )
         await pilot.pause()
         lines = log.query(ToolCallLine)
         assert len(lines) == 2, (
-            f"期望 2 个 ToolCallLine（两次不同工具调用），实际得到 {len(lines)} 个"
+            f"期望 2 行（两个不同工具调用），实际 {len(lines)} 行"
         )
         rendered = [str(w.render()) for w in lines]
         assert any("read_file" in r for r in rendered)
-        assert any("write_file" in r for r in rendered)
+        assert any("spawn_subagent" in r for r in rendered)
+
+
+@pytest.mark.asyncio
+async def test_same_tool_called_twice_renders_twice():
+    """同一工具在同一轮被调用两次 → 两个 ToolCallLine（去重不合并不同调用）。"""
+    outer_1 = "outer-rf-001"
+    inner_1 = "inner-rf-001"
+    outer_2 = "outer-rf-002"
+    inner_2 = "inner-rf-002"
+    app = _Harness()
+    async with app.run_test() as pilot:
+        log = app.query_one("#log", VerticalScroll)
+        sink = TuiEventSink(log)
+        await sink.handle(_start())
+        # 第一次 read_file
+        await sink.handle(_tool_start_outer("read_file", outer_1))
+        await sink.handle(_tool_start_inner("read_file", inner_1, outer_1))
+        await sink.handle(_tool_end_inner_plain("read_file", "body a", inner_1, outer_1))
+        await sink.handle(_tool_end_outer_plain("read_file", "body a", outer_1, "call_001"))
+        # 第二次 read_file（不同参数、不同 tool_call_id）
+        await sink.handle(_tool_start_outer("read_file", outer_2))
+        await sink.handle(_tool_start_inner("read_file", inner_2, outer_2))
+        await sink.handle(_tool_end_inner_plain("read_file", "body b", inner_2, outer_2))
+        await sink.handle(_tool_end_outer_plain("read_file", "body b", outer_2, "call_002"))
+        await pilot.pause()
+        lines = log.query(ToolCallLine)
+        assert len(lines) == 2, (
+            f"同一工具两次调用应各自显示：期望 2 行，实际 {len(lines)} 行"
+        )
 
 
 @pytest.mark.asyncio
 async def test_inner_only_event_produces_no_line():
-    """若只收到内层 on_tool_end（output 为 str），不挂任何 ToolCallLine。"""
+    """只收到内层 on_tool_end（str output，有 on_tool_start 前驱）→ 0 行。"""
+    outer_id = "outer-rf-001"
+    inner_id = "inner-rf-001"
     app = _Harness()
     async with app.run_test() as pilot:
         log = app.query_one("#log", VerticalScroll)
         sink = TuiEventSink(log)
-        await sink.handle(_tool_end_inner("read_file", "raw string output"))
+        await sink.handle(_start())
+        await sink.handle(_tool_start_outer("read_file", outer_id))
+        await sink.handle(_tool_start_inner("read_file", inner_id, outer_id))
+        # 只发内层 end，不发外层 end
+        await sink.handle(_tool_end_inner_plain("read_file", "raw", inner_id, outer_id))
         await pilot.pause()
         lines = log.query(ToolCallLine)
         assert len(lines) == 0, (
             f"内层事件不应挂 ToolCallLine，实际得到 {len(lines)} 个"
+        )
+
+
+# ===========================================================================
+# Fallback path tests (no on_tool_start, exercises isinstance guard)
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_fallback_no_start_tool_message_renders():
+    """无 on_tool_start 前驱（fallback path）：output=ToolMessage → 挂 1 行。"""
+    app = _Harness()
+    async with app.run_test() as pilot:
+        log = app.query_one("#log", VerticalScroll)
+        sink = TuiEventSink(log)
+        await sink.handle(_tool_end_no_start("read_file", "some content", "call_001"))
+        await pilot.pause()
+        lines = log.query(ToolCallLine)
+        assert len(lines) == 1
+
+
+@pytest.mark.asyncio
+async def test_fallback_no_start_str_output_no_line():
+    """无 on_tool_start 前驱（fallback path）：output=str（内层特征）→ 0 行。"""
+    app = _Harness()
+    async with app.run_test() as pilot:
+        log = app.query_one("#log", VerticalScroll)
+        sink = TuiEventSink(log)
+        await sink.handle(_tool_end_inner_str_no_start("read_file", "raw string output"))
+        await pilot.pause()
+        lines = log.query(ToolCallLine)
+        assert len(lines) == 0, (
+            f"fallback: str output 不应挂 ToolCallLine，实际得到 {len(lines)} 个"
         )

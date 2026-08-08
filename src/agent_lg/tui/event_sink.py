@@ -43,15 +43,22 @@ class TuiEventSink:
         self._container = container
         self._stream: MarkdownStream | None = None
         self._current_md: Markdown | None = None
+        # wrap_tool 双发去重：追踪外层 on_tool_start run_id。
+        # 详见 _track_tool_start 注释。
+        self._tool_start_run_ids: set[str] = set()   # 所有已见 on_tool_start run_id
+        self._outer_tool_run_ids: set[str] = set()   # 外层（非嵌套）on_tool_start run_id
 
     async def handle(self, event: dict) -> None:
         kind = event.get("event")
         if kind == "on_chat_model_start":
+            self._reset_tool_dedup()
             await self._start_stream()
         elif kind == "on_chat_model_stream":
             await self._write_delta(event)
         elif kind == "on_chat_model_end":
             await self._stop_stream()
+        elif kind == "on_tool_start":
+            self._track_tool_start(event)
         elif kind == "on_tool_end":
             await self._mount_tool_line(event)
         elif kind == "on_cancelled":
@@ -71,6 +78,44 @@ class TuiEventSink:
         _stop_stream 本身已幂等（已 None 则 no-op），此方法是其公开入口。
         """
         await self._stop_stream()
+
+    # ------------------------------------------------------------------
+    # wrap_tool 双发去重：on_tool_start 跟踪
+    # ------------------------------------------------------------------
+
+    def _reset_tool_dedup(self) -> None:
+        """新一轮 LLM call 开始时清空去重状态（同一 turn 内多次工具调用需各自独立跟踪）。"""
+        self._tool_start_run_ids = set()
+        self._outer_tool_run_ids = set()
+
+    def _track_tool_start(self, event: dict) -> None:
+        """记录 on_tool_start，区分外层（wrap 层）与内层（原始工具层）run_id。
+
+        wrap_tool._runner 内调 t.ainvoke 产生第 2 个 on_tool_start（内层），
+        其 parent_ids 的最后一项是外层 on_tool_start 的 run_id。
+        利用此关系：
+          - 若当前 on_tool_start 的 parent_ids[-1] 已在 _tool_start_run_ids 中
+            → 说明它嵌套在某个已见的工具 run 下面 → 内层，不记为外层。
+          - 否则 → 外层（无论是 plain tool 还是 InjectedToolCallId 工具），记入
+            _outer_tool_run_ids。
+
+        此规则对以下场景均正确：
+          - read_file / write_file 等普通工具（内层 output=str，外层 output=ToolMessage）
+          - spawn_subagent 等 InjectedToolCallId 工具（内外层 output 均为 ToolMessage）
+          - 同一 turn 内同名工具被调用多次（每次有独立的外层 run_id）
+
+        参见 mydocs/problems/2026-07-09-wrap-tool-double-emit-in-subagent.md。
+        """
+        run_id: str = event.get("run_id", "")
+        parent_ids: list[str] = list(event.get("parent_ids") or [])
+        # 先记录此 run_id 为"已见"
+        self._tool_start_run_ids.add(run_id)
+        # 判断：若直接父节点 (parent_ids[-1]) 是已见的某个工具 run → 内层
+        if parent_ids and parent_ids[-1] in self._tool_start_run_ids:
+            return  # 内层，不加入 outer set
+        self._outer_tool_run_ids.add(run_id)
+
+    # ------------------------------------------------------------------
 
     async def _start_stream(self) -> None:
         # 防御：若上一个流未正常关闭（on_chat_model_end 丢失），先停掉它。
@@ -96,19 +141,37 @@ class TuiEventSink:
         self._current_md = None
 
     async def _mount_tool_line(self, event: dict) -> None:
-        # wrap_tool._runner 调内层 t.ainvoke 时会产生第 2 个 on_tool_end，
-        # 其 output 是原始工具返回的 str，而非 ToolMessage（无 tool_call_id）。
-        # 只处理 output 为 ToolMessage 的外层事件（对应真实逻辑工具调用），
-        # 丢弃内层事件——这是消除双发双显的结构性辨别键。
-        # 参见 mydocs/problems/2026-07-09-wrap-tool-double-emit-in-subagent.md。
-        output = event.get("data", {}).get("output")
-        if not isinstance(output, ToolMessage):
-            return
+        """只对外层 on_tool_end 挂 ToolCallLine（去重 wrap_tool 双发）。
+
+        外层判断：event 的 run_id 在 _outer_tool_run_ids 中（由 _track_tool_start 记录）。
+        没有 on_tool_start 记录（如直接用手写事件 dict 的单测）的兜底：若
+        _outer_tool_run_ids 为空，退回 output 类型判断（output 为 ToolMessage 则渲染）
+        —— 保证向后兼容。
+
+        summary 从 output.content 提取（外层 output 总为 ToolMessage）；若 output
+        非 ToolMessage 则 str(output) 兜底，不崩溃。
+        """
+        run_id: str = event.get("run_id", "")
+        # 主路径：依赖 on_tool_start 追踪
+        if self._outer_tool_run_ids:
+            if run_id not in self._outer_tool_run_ids:
+                return  # 内层事件，丢弃
+        else:
+            # 兜底路径（无 on_tool_start 记录，如纯手写测试事件）：
+            # 用 output 类型判断——output 非 ToolMessage 则是内层 str 事件。
+            output_fallback = event.get("data", {}).get("output")
+            if not isinstance(output_fallback, ToolMessage):
+                return
+
         name = str(event.get("name", "tool"))
+        output = event.get("data", {}).get("output")
         summary = ""
-        raw = output.content
-        if isinstance(raw, str):
-            summary = raw.replace("\n", " ")[:80]
+        if isinstance(output, ToolMessage):
+            raw = output.content
+            if isinstance(raw, str):
+                summary = raw.replace("\n", " ")[:80]
+        elif output is not None:
+            summary = str(output).replace("\n", " ")[:80]
         await self._container.mount(ToolCallLine(name, summary))
         self._container.anchor()
 
