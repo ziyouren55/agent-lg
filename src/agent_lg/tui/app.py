@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import argparse
 import logging
+from pathlib import Path
 from uuid import uuid4
 
 from dotenv import load_dotenv
@@ -18,9 +19,11 @@ from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.widgets import Footer, Input, Static
 from textual.worker import Worker
+from textual_autocomplete import AutoComplete
 
 from agent_lg.errors import AgentError
 from agent_lg.runtime import CancellationToken, run_turn
+from agent_lg.tui.completion import make_tui_candidates
 from agent_lg.tui.event_sink import TuiEventSink
 from agent_lg.tui.runtime import TuiRuntime, build_tui_runtime
 from agent_lg.tui.slash_bridge import _TuiSlashConsole
@@ -105,6 +108,11 @@ class AgentTuiApp(App):
     def compose(self) -> ComposeResult:
         yield VerticalScroll(id="log")
         yield Input(id="prompt", placeholder="输入消息，回车发送")
+        yield AutoComplete(
+            target="#prompt",
+            candidates=make_tui_candidates(Path.cwd()),
+            prevent_default_enter=False,  # Enter 始终提交 Input；Tab 用于选补全项
+        )
         yield Footer()
 
     def on_mount(self) -> None:
