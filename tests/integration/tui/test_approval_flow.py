@@ -1,12 +1,14 @@
-"""审批集成：真 gate + 真 pending + fake LLM + 真 App，验挂起→模态→resolve 整链。
+"""審批集成：真 gate + 真 pending + fake LLM + 真 App，验挂起→模态→resolve 整链。
 
 穿真 gate（不 mock check_permission）——被测契约是
 "gate 挂起 → ApprovalModal → 按键 → resolve → gate 放行/拒绝"整链。
 
-fake LLM 吐一个命中 is_sensitive 的 run_shell 调用：
-  command="rm -rf /tmp/agent-lg-approval-test"
-  → defaults.is_sensitive 命中 "rm -rf" → evaluate 返回 "ask"
+fake LLM 吐一个命中 is_sensitive 的 run_shell 调用（tests 1 & 2）：
+  command="rm -rf <unique> && touch <unique>"
+  → defaults.is_sensitive 命中 "rm -rf" → evaluate 返回 "ask"（safety 路径）
   → gate suspend → permission_asked event → _handle_permission_asked → ApprovalModal
+  → allow：touch 真执行，marker_path 存在（文件系统证据）
+  → deny：touch 不执行，marker_path 不存在（文件系统证据）
 
 装配模式：参照 test_tui_turn.py 的真 build_react_graph + wrap_tool 路径
 （build_tui_runtime 走 build_agent_runtime → assemble_tools → wrap_tools，
@@ -69,13 +71,13 @@ def _settings() -> Settings:
 class _ShellCallLLM(FakeMessagesListChatModel):
     """两阶段 fake LLM：第一次 → run_shell tool_call，第二次 → 最终文本。
 
-    command 含 "rm -rf" → defaults.is_sensitive 命中 → gate ask → 挂起。
-    tool_call_id 含递增序号避免 ToolNode id 碰撞（每次构造 reset）。
+    command 由调用方传入；含 "rm -rf" 时 is_sensitive 命中 → gate ask → 挂起。
+    tool_call_id 每次生成唯一，避免 ToolNode id 碰撞。
     """
 
     _call_idx: int = 0
 
-    def __init__(self, command: str = "rm -rf /tmp/agent-lg-approval-test", **kwargs: Any) -> None:
+    def __init__(self, command: str, **kwargs: Any) -> None:
         super().__init__(responses=[AIMessage(content="placeholder")], **kwargs)
         object.__setattr__(self, "_command", command)
         object.__setattr__(self, "_call_idx", 0)
@@ -125,8 +127,8 @@ def _build_tui_runtime(llm: _ShellCallLLM, tmp_dir: str) -> TuiRuntime:
 
 async def _wait_for_modal(app: AgentTuiApp, pilot, *, timeout: float = 5.0) -> bool:
     """等待 app.screen 变成 ApprovalModal；返回 True 表示出现，False 表示超时。"""
-    deadline = asyncio.get_event_loop().time() + timeout
-    while asyncio.get_event_loop().time() < deadline:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
         await pilot.pause(0.05)
         if isinstance(app.screen, ApprovalModal):
             return True
@@ -135,8 +137,8 @@ async def _wait_for_modal(app: AgentTuiApp, pilot, *, timeout: float = 5.0) -> b
 
 async def _wait_for_turn_done(app: AgentTuiApp, pilot, *, timeout: float = 10.0) -> bool:
     """等待 _run_turn worker 结束（_token 变 None）。"""
-    deadline = asyncio.get_event_loop().time() + timeout
-    while asyncio.get_event_loop().time() < deadline:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
         await pilot.pause(0.05)
         if app._token is None:
             return True
@@ -162,14 +164,19 @@ def _clean_pending():
 
 @pytest.mark.asyncio
 async def test_approve_once_lets_tool_run(monkeypatch) -> None:
-    """interactive=True + run_shell(rm -rf ...) → ApprovalModal 出现 → 按 1 →
-    gate allow → 工具真执行 → turn 正常结束（第二次 LLM 调用产出最终回复）。
+    """interactive=True + run_shell(rm -rf ... && touch ...) → ApprovalModal 出现 →
+    按 1 → gate allow → 工具真执行 → 文件系统 marker 被创建。
+
+    命令设计：`rm -rf <unique> && touch <unique>`
+      - "rm -rf" 触发 is_sensitive → gate ask → 弹模态（safety 路径）。
+      - 若允许执行，touch 在 marker_path 留下可观测的文件。
+      - 若被拒/未执行，marker_path 不存在。
 
     断言：
       - app.screen 在 turn 进行中变成 ApprovalModal（gate 挂起了）。
       - 按 1 后 modal 消失（dismiss → resolve allow）。
-      - turn 结束（_token=None）且没有残留 pending（gate 已 resolve）。
-      - LLM 被调用了两次（tool_call + 最终回复），证明工具真执行后图继续。
+      - turn 结束（_token=None）且没有残留 pending。
+      - marker_path 存在（工具真执行的文件系统证据）。
     """
     monkeypatch.setenv("LLM_API_KEY", "k")
     monkeypatch.setenv("LLM_API_PROVIDER", "openai")
@@ -177,48 +184,56 @@ async def test_approve_once_lets_tool_run(monkeypatch) -> None:
     ruleset = Ruleset()
     set_permission_context(interactive=True, ruleset=ruleset)
 
-    with tempfile.TemporaryDirectory() as tmp:
-        llm = _ShellCallLLM()
-        rt = _build_tui_runtime(llm, tmp)
-        app = AgentTuiApp(rt)
+    marker_path = f"/tmp/agent-lg-approve-test-{uuid4().hex[:12]}"
+    # command 含 "rm -rf" → is_sensitive 命中；touch 创建 marker（若执行）
+    marker_command = f"rm -rf {marker_path} && touch {marker_path}"
 
-        async with app.run_test(size=(120, 40)) as pilot:
-            # 提交一轮（触发 fake LLM → run_shell tool_call → gate ask → 挂起）
-            app.query_one("#prompt").value = "run something dangerous"
-            await pilot.press("enter")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            llm = _ShellCallLLM(command=marker_command)
+            rt = _build_tui_runtime(llm, tmp)
+            app = AgentTuiApp(rt)
 
-            # 等 ApprovalModal 出现
-            appeared = await _wait_for_modal(app, pilot, timeout=5.0)
-            assert appeared, (
-                "ApprovalModal 应在 interactive=True 下因 rm -rf 命中 is_sensitive 而出现，"
-                f"实际 screen: {type(app.screen).__name__}"
-            )
-            assert isinstance(app.screen, ApprovalModal)
+            async with app.run_test(size=(120, 40)) as pilot:
+                # 提交一轮（触发 fake LLM → run_shell tool_call → gate ask → 挂起）
+                app.query_one("#prompt").value = "run something dangerous"
+                await pilot.press("enter")
 
-            # 按 1 → 允许一次
-            await pilot.press("1")
-            await pilot.pause(0.1)
+                # 等 ApprovalModal 出现
+                appeared = await _wait_for_modal(app, pilot, timeout=5.0)
+                assert appeared, (
+                    "ApprovalModal 应在 interactive=True 下因 rm -rf 命中 is_sensitive 而出现，"
+                    f"实际 screen: {type(app.screen).__name__}"
+                )
+                assert isinstance(app.screen, ApprovalModal)
 
-            # modal 应已 dismiss（screen 恢复到主 screen）
-            assert not isinstance(app.screen, ApprovalModal), (
-                "按 1 后 ApprovalModal 应已 dismiss"
-            )
+                # 按 1 → 允许一次
+                await pilot.press("1")
+                await pilot.pause(0.1)
 
-            # 等 turn 结束
-            done = await _wait_for_turn_done(app, pilot, timeout=10.0)
-            assert done, "turn worker 应在 allow 后正常结束"
+                # modal 应已 dismiss（screen 恢复到主 screen）
+                assert not isinstance(app.screen, ApprovalModal), (
+                    "按 1 后 ApprovalModal 应已 dismiss"
+                )
 
-            # gate 已 resolve，无残留 pending
-            assert not get_pending()._pending, (
-                f"turn 结束后不应有残留 pending，仍有: {list(get_pending()._pending)}"
-            )
+                # 等 turn 结束
+                done = await _wait_for_turn_done(app, pilot, timeout=10.0)
+                assert done, "turn worker 应在 allow 后正常结束"
 
-            # LLM 被调用了 2 次：第 1 次发 tool_call，第 2 次发最终回复
-            # （call_idx 在 _generate 里递增，结束时 = 2）
-            call_count = object.__getattribute__(llm, "_call_idx")
-            assert call_count == 2, (
-                f"allow 后工具真执行，LLM 应被调用 2 次，实际: {call_count}"
-            )
+                # gate 已 resolve，无残留 pending
+                assert not get_pending()._pending, (
+                    f"turn 结束后不应有残留 pending，仍有: {list(get_pending()._pending)}"
+                )
+
+                # 文件系统证据：allow → 工具真执行 → touch 创建了 marker_path
+                assert os.path.exists(marker_path), (
+                    f"allow 后工具应真执行，marker_path={marker_path!r} 应被 touch 创建，"
+                    "但文件不存在（工具可能未执行）"
+                )
+    finally:
+        # 清理 marker（无论测试通过/失败）
+        if os.path.exists(marker_path):
+            os.remove(marker_path)
 
 
 # ---------------------------------------------------------------------------
@@ -228,16 +243,20 @@ async def test_approve_once_lets_tool_run(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_deny_blocks_tool(monkeypatch) -> None:
-    """interactive=True + run_shell(rm -rf ...) → ApprovalModal → 按 3 →
-    gate deny → wrap._runner raise ToolError → 工具未执行。
+    """interactive=True + run_shell(rm -rf ... && touch ...) → ApprovalModal →
+    按 3 → gate deny → wrap._runner raise ToolError → 工具未执行。
+
+    命令设计：`rm -rf <unique> && touch <unique>`
+      - "rm -rf" 触发 is_sensitive → gate ask → 弹模态（safety 路径）。
+      - 若拒绝执行，touch 不会运行，marker_path 不存在。
+      - 若（错误地）允许执行，marker_path 会存在，断言失败。
 
     断言：
       - ApprovalModal 出现。
       - 按 3 后 modal 消失（dismiss → resolve deny）。
       - turn 结束后无残留 pending。
-      - LLM 被调用了 2 次：第 1 次发 tool_call，第 2 次 ToolNode 把 ToolError
-        转成 error ToolMessage，LLM 收到后给出最终应答。
-        （deny 路径：LLM→tool_call→deny→ToolError→LLM_final，共 2 次 LLM 调用）
+      - marker_path 不存在（工具未执行的文件系统证据）。
+      - ruleset 没有 allow 规则（deny 不写规则）。
     """
     monkeypatch.setenv("LLM_API_KEY", "k")
     monkeypatch.setenv("LLM_API_PROVIDER", "openai")
@@ -245,48 +264,54 @@ async def test_deny_blocks_tool(monkeypatch) -> None:
     ruleset = Ruleset()
     set_permission_context(interactive=True, ruleset=ruleset)
 
-    with tempfile.TemporaryDirectory() as tmp:
-        llm = _ShellCallLLM()
-        rt = _build_tui_runtime(llm, tmp)
-        app = AgentTuiApp(rt)
+    marker_path = f"/tmp/agent-lg-deny-test-{uuid4().hex[:12]}"
+    marker_command = f"rm -rf {marker_path} && touch {marker_path}"
 
-        async with app.run_test(size=(120, 40)) as pilot:
-            app.query_one("#prompt").value = "run something dangerous"
-            await pilot.press("enter")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            llm = _ShellCallLLM(command=marker_command)
+            rt = _build_tui_runtime(llm, tmp)
+            app = AgentTuiApp(rt)
 
-            appeared = await _wait_for_modal(app, pilot, timeout=5.0)
-            assert appeared, (
-                "ApprovalModal 应出现，"
-                f"实际 screen: {type(app.screen).__name__}"
-            )
+            async with app.run_test(size=(120, 40)) as pilot:
+                app.query_one("#prompt").value = "run something dangerous"
+                await pilot.press("enter")
 
-            # 按 3 → 拒绝
-            await pilot.press("3")
-            await pilot.pause(0.1)
+                appeared = await _wait_for_modal(app, pilot, timeout=5.0)
+                assert appeared, (
+                    "ApprovalModal 应出现，"
+                    f"实际 screen: {type(app.screen).__name__}"
+                )
 
-            assert not isinstance(app.screen, ApprovalModal), (
-                "按 3 后 ApprovalModal 应已 dismiss"
-            )
+                # 按 3 → 拒绝
+                await pilot.press("3")
+                await pilot.pause(0.1)
 
-            done = await _wait_for_turn_done(app, pilot, timeout=10.0)
-            assert done, "turn worker 应在 deny 后正常结束"
+                assert not isinstance(app.screen, ApprovalModal), (
+                    "按 3 后 ApprovalModal 应已 dismiss"
+                )
 
-            assert not get_pending()._pending, (
-                f"turn 结束后不应有残留 pending，仍有: {list(get_pending()._pending)}"
-            )
+                done = await _wait_for_turn_done(app, pilot, timeout=10.0)
+                assert done, "turn worker 应在 deny 后正常结束"
 
-            # deny 路径：gate deny → wrap raise ToolError → ToolNode 转 error message
-            # → LLM 第 2 次（_call_idx=2）给出最终应答
-            call_count = object.__getattribute__(llm, "_call_idx")
-            assert call_count == 2, (
-                f"deny 后 LLM 应被调用 2 次（tool_call + 收到 ToolError 后的最终回复），"
-                f"实际: {call_count}"
-            )
+                assert not get_pending()._pending, (
+                    f"turn 结束后不应有残留 pending，仍有: {list(get_pending()._pending)}"
+                )
 
-            # 工具未执行的语义：ruleset 没有 allow 规则（deny 不写规则）
-            assert not ruleset.by_tool("run_shell", "allow"), (
-                "deny 不应向 ruleset 写 allow 规则"
-            )
+                # 文件系统证据：deny → 工具未执行 → touch 未运行 → marker_path 不存在
+                assert not os.path.exists(marker_path), (
+                    f"deny 后工具不应执行，marker_path={marker_path!r} 不应存在，"
+                    "但文件已存在（工具被错误地执行了）"
+                )
+
+                # deny 不向 ruleset 写 allow 规则
+                assert not ruleset.by_tool("run_shell", "allow"), (
+                    "deny 不应向 ruleset 写 allow 规则"
+                )
+    finally:
+        # 清理 marker（防御性清理，deny 路径下通常不存在）
+        if os.path.exists(marker_path):
+            os.remove(marker_path)
 
 
 # ---------------------------------------------------------------------------
@@ -327,8 +352,6 @@ async def test_session_always_skips_second_modal(monkeypatch) -> None:
         # ── Turn 1：弹模态 → 按 2 ──────────────────────────────────────────
         llm1 = _ShellCallLLM(command=safe_command)
         rt1 = _build_tui_runtime(llm1, tmp)
-        # 两 turn 共享 thread_id 以复用 checkpointer（同会话语义）
-        shared_thread_id = rt1.thread_id
         app1 = AgentTuiApp(rt1)
 
         async with app1.run_test(size=(120, 40)) as pilot1:
@@ -358,11 +381,11 @@ async def test_session_always_skips_second_modal(monkeypatch) -> None:
         )
 
         # ── Turn 2：同会话同工具，session allow 规则存在 → 不弹模态 ──────────
-        # 新 App + 新 LLM（reset _call_idx），但复用同一 ruleset
+        # 新 App + 新 LLM（reset _call_idx）。session-always の语义由共享 Ruleset
+        # 实例承载（ContextVar 里同一对象），与 graph thread_id / checkpointer 无关。
         llm2 = _ShellCallLLM(command=safe_command)
         rt2 = _build_tui_runtime(llm2, tmp)
-        # 复用已有 ruleset（session allow 规则已在里面）
-        # set_permission_context 用同一 ruleset 实例，ContextVar 里的值传递给新 App
+        # 重新 set_permission_context 以确保新 App 的 worker 拿到同一 ruleset 实例
         set_permission_context(interactive=True, ruleset=ruleset)
 
         app2 = AgentTuiApp(rt2)
