@@ -111,3 +111,13 @@ def test_decide_mode_continue_still_repl() -> None:
     parser = build_parser()
     args = parser.parse_args(["-c"])
     assert decide_mode(args) == "repl"
+
+
+def test_decide_mode_tui() -> None:
+    args = build_parser().parse_args(["tui"])
+    assert decide_mode(args) == "tui"
+
+
+def test_decide_mode_repl_still_default() -> None:
+    args = build_parser().parse_args([])
+    assert decide_mode(args) == "repl"

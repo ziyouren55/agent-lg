@@ -121,7 +121,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def decide_mode(
     args: argparse.Namespace,
-) -> Literal["oneshot", "repl", "list_sessions", "web", "rag-web"]:
+) -> Literal["oneshot", "repl", "list_sessions", "web", "rag-web", "tui"]:
     """路由:
     - prompt == "web" → web(起 FastAPI + uvicorn)
     - --sessions → list_sessions(打表 exit,不进 REPL/oneshot)
@@ -135,6 +135,8 @@ def decide_mode(
         return "web"
     if args.prompt == "rag-web":
         return "rag-web"
+    if args.prompt == "tui":
+        return "tui"
     if args.sessions:
         return "list_sessions"
     return "repl" if args.prompt is None else "oneshot"
@@ -192,6 +194,11 @@ def main() -> None:
 
         rag_app = create_rag_app(mount_static=not args.no_static)
         uvicorn.run(rag_app, host=args.host, port=args.port)
+        return
+    if mode == "tui":
+        from agent_lg.tui.app import run_tui
+
+        _run_async(run_tui(args))
         return
     if mode == "list_sessions":
         from agent_lg.cli.resume import list_sessions_command
