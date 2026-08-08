@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-08-09 — agent-lg tui 审批弹窗（Textual ModalScreen + interactive 姿态翻转）
+
+`feat/agent-lg-tui-mvp` 分支：给 tui 补齐权限审批交互，姿态从 `interactive=False`（降级 allow，从不审批）翻转成 `True`（ask 挂起等人）。
+
+**复用前端无关四层零改动**：`permissions/{gate,pending,models,context}.py` 不动——它们已在 repl/web 生产。tui 只加"消费 `permission_asked` 事件 → 弹模态 → resolve gate Future"这一层胶水。
+
+**ApprovalModal**（新 `src/agent_lg/tui/approval_modal.py`）：`ModalScreen[ApprovalReply]` 纯 UI，全屏遮罩 + 居中卡片显示 `tool_name` / `args_summary` / `reason` + 1/2/3 三选（allow-once / allow-session / deny）。按键 `1`/`2`/`3` 或 `escape`（=拒绝当前工具，ModalScreen 的 escape binding 天然优先于 App 级 abort_turn）→ `dismiss(ApprovalReply)`。纯 UI 不 import gate/pending（resolve 由 app 侧回调做，保持可独立单测）。
+
+**`_run_turn` 审批分支**（`tui/app.py`）：`async for` 里识别 `permission_asked` 自定义事件 → `push_screen(ApprovalModal, callback)` **非阻塞**（区别于 repl 的同步阻塞 await——tui 不能阻塞事件循环）→ 模态 dismiss 回调 `get_pending().resolve(request_id, reply)` 回填 Future，graph 继续。四条安全契约：① 字段缺失 → fail-safe deny（不弹窗、不悬挂）；② turn 被 cancel（worker.cancel）→ finally 拆孤儿模态 Screen + per-request discard 未应答 pending；③ resolve 幂等（依赖 pending 的 `future.done()` 守卫）；④ 多工具逐个弹（gate 逐个 park 在 Future，事件天然串行，无需队列）。`_pending_approval_ids` 每轮开头清空。
+
+**测试**：单元（模态按键→reply 映射 + 展示、`_run_turn` 审批分支 fail-safe/cancel）+ 集成（穿真 gate 的挂起→模态→resolve→放行/拒绝/session-always 整链，deny 用文件系统 marker 证明工具未执行）。发现并记录：`is_sensitive` 是 `evaluate` step-1（早于 step-5 session-allow），故 `rm -rf` 命令即使 session-always 也会因 safety 重新挂起——session-always 集成测用 `echo`（走 `_DEFAULT_ASK` 路径）验证。全套 tui integration+unit 63 passed，无回归。
+
+涉及文件：`src/agent_lg/tui/approval_modal.py`（新）、`src/agent_lg/tui/app.py`、`tests/unit/tui/{test_approval_modal,test_approval_wire,test_run_tui_interactive}.py`（新）、`tests/integration/tui/test_approval_flow.py`（新）。
+
 ## 2026-08-08 — tui 能力迁移完成（共享装配 + slash + 补全 + 附件 + 历史 + 状态栏 + resume）
 
 `feat/agent-lg-tui-mvp` 分支后半段（接 tui MVP）将 REPL 全部能力迁移到 Textual tui：
