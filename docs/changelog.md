@@ -1,28 +1,29 @@
 # 变更记录
 
-## 2026-08-07 — CLI 流式渲染 CC 化:活动区/定稿区模型(根治翻倍+重叠)
+## 2026-08-08 — CLI 流式渲染:放弃 rich 流式正文,改 spinner + 落定完整 Markdown
 
-承接下条"追加式打字机"(它修了重叠但留下代码块翻倍遗留)。本次把 `_feed_answer_delta` /
-`_finalize_answer_stream` 从追加式改成 **Claude Code 式"活动区/定稿区"(Static-commit)模型**,
-一举同时满足**不重叠 + 不翻倍 + 留 scrollback + 代码高亮**:
+承接下条"追加式打字机"及其后续尝试。想在 rich `Live` 里复刻 Claude Code 的"超屏流式
+正文渲染",**连撞三次机制墙**后确认这是 rich Live 的能力天花板,最终**放弃流式正文渲染**:
 
-- **流式期(活动区)**:`Live(transient=True, vertical_overflow="crop")` 原地重绘 `Markdown(buf)`
-  → 边流边高亮;`crop` 保证光标数学不越界(**不重叠**,替代出 bug 的 `visible`);超屏只显最后一屏。
-- **落定(定稿 commit)**:`on_chat_model_end` 时 `stop()` 活动区(transient **擦掉**流式那份)+
-  `console.print` **一份**完整 Markdown 定稿进 scrollback → **不翻倍**、退出后 ↑ 翻可见完整定稿。
-  正文优先 end.content,空则回退 `_answer_buf`(M1:流过的正文不因空 end 消失)。
-- 状态 `_answer_open` bool → `_answer_live: Live | None`;三处收尾(finalize/异常/task_write 互斥)
-  统一为 stop 活动区 + 清状态(不 print,半截正文不留 scrollback)。删 `_has_rich_block`/正则,
-  **全部走 Markdown**(纯文本也 Markdown 排版,对齐 CC,无特例分叉)。
+- **三次撞墙**(详见 `mydocs/research/2026-08-08-rich-live-streaming-ceiling-three-walls.md`):
+  ① 活动区 transient Live + 落定完整定稿 → 超屏翻倍(Live.stop 强制 visible 重绘完整帧、
+  CURSOR_UP 越界擦不净残留 + 定稿叠加);② 真·CC 块 commit + 短活动尾部 → 未闭合长代码块
+  闭合前无块边界、活动区尾部涨到超屏 → 仍闪;③ 加强制行 flush → 把未闭合代码块拦腰切碎
+  (前半纯文本后半 Markdown、`__name__` 被当粗体)。根因:rich Live 主屏靠相对光标上移,超屏
+  必越界;无 CC 自研 compositor 的"清屏重画最后一屏"能力;flush 必在代码块中间切断,不 flush
+  就撞超屏墙,不可兼得。
+- **v3 定案**:老 REPL 不再流式渲染正文(留给 `agent-lg tui` Textual 差量引擎)。改为
+  `on_chat_model_start` 起单行 spinner「思考中」(回车即反馈,解 UX 无提示痛点)→
+  `on_chat_model_stream` 首个正文 token 切 spinner「生成中」(不渲染正文)→
+  `on_chat_model_end` 停 spinner、走 `_render_ai` 一次性 print 完整 Markdown 高亮。
+  spinner 单行永不超屏 → 不撞墙。**不重叠 + 不翻倍 + 代码块整块高亮 + 留 scrollback** 全满足,
+  代价是看不到正文逐字流式(rich 主屏本就做不好)。
+- 删整套活动区/flush/块 commit 机制,换 `_thinking_live` spinner + 三事件处理。测试重写为
+  spinner 起/切/停 + 落定 `_render_ai` 完整 Markdown 契约(spy console.print,反向实验验能测出翻倍/拆块)。
 
-测试改**机制层面验证**(不靠 `console.capture()` 数字符串——capture 是字节流水账,transient 擦除不真删字符):
-断言活动区 `transient is True` + spy `console.print` 数定稿 label 次数==1(翻倍会是 2);
-反向实验(transient=False / 手动翻倍)证明能真测出回归。见
-`mydocs/specs/2026-08-07-repl-stream-render-cc-model-design.md`。
-
-调查副产:实测 Textual `inline` 退出会 `CURSOR_UP+清屏` 擦掉整块、**不留 scrollback**,故"Textual inline
-复刻 CC scrollback"不成立;scrollback 留存只能靠主屏 print(本方案即此)。全屏 Textual `agent-lg tui`
-(oc 方向,退出清屏靠 resume)是独立方向,另立项。
+**测试教训**:验终端视觉行为(不重叠/不翻倍)不能靠 `console.capture()` 数字符串(字节流水账、
+transient 擦除不真删字符、Live control 码不走 console.print)——多次"代码全绿但真实终端有 bug"皆此因;
+每次改完必须真实终端手测。见 `mydocs/research/2026-08-08-...` 与记忆 rich-live-dedup-not-testable-via-capture。
 
 涉及文件:src/agent_lg/cli/render.py、tests/unit/cli/test_stream_render.py。
 
