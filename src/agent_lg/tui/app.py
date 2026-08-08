@@ -76,6 +76,9 @@ class AgentTuiApp(App):
         self._last_call_snapshot = None
         self._last_reply_snapshot = None
         self._resume_lock_stack = None
+        # resume banner：run_tui 在 App 构造后设置（若 resume_loaded is not None）。
+        # on_mount 检测到后打印到会话区。
+        self._resume_banner: str | None = None
         # console 在 on_mount 里赋值（需要 DOM 里的 #log widget）。
         # 注意：不要在 __init__ 里 self.console = None — Textual 的 App.__init__
         # 已把 self.console 设成 rich Console；覆写会破坏 Textual 内部渲染。
@@ -133,6 +136,10 @@ class AgentTuiApp(App):
         # rendering code (.legacy_windows/.options/.render etc.) keeps working.
         self._tui_console = _TuiSlashConsole(log, rich_console=self._textual_console)
         self.query_one("#prompt", Input).focus()
+        # resume banner：run_tui 在启动时 resume 时设置，on_mount 后打印到会话区。
+        if self._resume_banner is not None:
+            assert self.console is not None
+            self.console.print(self._resume_banner)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         # 防重入：turn 忙时忽略新提交（slash dispatch 不受此限制，turn 是轻量 async）
@@ -155,6 +162,16 @@ class AgentTuiApp(App):
             # /clear：tui 专属清理（通用 slash._cmd_clear 会访问 renderer_factory）
             if text.split()[0] == "/clear":
                 self._handle_clear()
+                return
+            # /resume：tui 内 session 切换需要 picker UI + renderer_factory，
+            # MVP 不实现；提示用户用 `agent-lg tui -c` 启动时 resume。
+            if text.split()[0] == "/resume":
+                assert self.console is not None
+                self.console.print(
+                    "[yellow]tui 内不支持 /resume；请用 "
+                    "[bold]agent-lg tui -c[/bold] 或 "
+                    "[bold]agent-lg tui --resume[/bold] 在启动时 resume。[/yellow]"
+                )
                 return
             # 其余 slash 命令走 dispatch worker
             self._dispatch_slash(text)
@@ -409,14 +426,93 @@ class AgentTuiApp(App):
 
 
 async def run_tui(args: argparse.Namespace) -> None:
-    """tui 入口协程：装配 runtime + 起 Textual App。"""
+    """tui 入口协程：装配 runtime + 起 Textual App。
+
+    生命周期顺序（镜像 repl.py）：
+      1. MCP manager 构造 + start（build_tui_runtime 前）
+      2. resume flag 解析（resolve_by_* 只做 I/O，不依赖 graph）
+      3. build_tui_runtime（传入已 start 的 mcp_manager）
+      4. apply_to_checkpointer（resume 灌 checkpointer）
+      5. App.run_async（Textual 事件循环）
+      6. finally: mcp_manager.stop
+    """
     load_dotenv()
     from agent_lg.config.settings import get_settings
+    from agent_lg.mcp import McpManager
     from agent_lg.permissions.context import set_permission_context
 
     settings = get_settings()
     # MVP 无审批 UI：非交互权限上下文，避免审批挂起无人应答（spec §7）。
     set_permission_context(interactive=False)
-    runtime = await build_tui_runtime(settings)
-    app = AgentTuiApp(runtime)
-    await app.run_async()
+
+    # ── MCP 生命周期：构造 + start（在 build_tui_runtime 之前）─────────────
+    mcp_manager: McpManager | None = None
+    mcp_disabled = getattr(args, "no_mcp", False) or not settings.mcp_enabled
+    if not mcp_disabled:
+        cli_path = getattr(args, "mcp_config", None)
+        mcp_manager = McpManager(settings=settings, cli_config_path=cli_path)
+        await mcp_manager.start()
+
+    try:
+        # ── resume flag 解析（在 build 前跑，只做 archive I/O）────────────
+        from agent_lg.cli.resume import (
+            apply_to_checkpointer,
+            format_resume_banner,
+            resolve_by_picker,
+            resolve_by_prefix,
+            resolve_latest,
+        )
+        from agent_lg.errors import ResumeError, SessionLockError
+        from agent_lg.tui.runtime import _build_session_store
+        from rich.console import Console as RichConsole
+
+        _want_resume = getattr(args, "resume", None) is not None or getattr(
+            args, "continue_last", False
+        )
+        resume_loaded = None
+        # 用临时 rich console 在 Textual 启动前输出警告（Textual App 还没起）
+        _boot_console = RichConsole()
+        if _want_resume and not settings.archive_enabled:
+            _boot_console.print(
+                "[yellow]archive disabled (AGENT_LG_ARCHIVE_ENABLED=false),"
+                " resume unavailable — starting new session[/yellow]"
+            )
+        elif _want_resume:
+            session_store = _build_session_store(settings)
+            try:
+                if getattr(args, "resume", None) is not None:
+                    if args.resume == "":
+                        resume_loaded = await resolve_by_picker(session_store, _boot_console)
+                    else:
+                        resume_loaded = resolve_by_prefix(session_store, args.resume)
+                elif getattr(args, "continue_last", False):
+                    resume_loaded = resolve_latest(session_store)
+                    if resume_loaded is None:
+                        _boot_console.print("[dim]no previous session, starting new[/dim]")
+            except (ResumeError, SessionLockError, FileNotFoundError) as exc:
+                _boot_console.print(f"[red]resume 失败:[/red] {exc}")
+                import sys
+                sys.exit(1)
+
+        # ── 装配 runtime（传入已 start 的 mcp_manager）──────────────────────
+        runtime = await build_tui_runtime(settings, mcp_manager=mcp_manager)
+
+        # ── resume 灌 checkpointer（runtime.app 已装配）─────────────────────
+        if resume_loaded is not None:
+            resume_config = {"configurable": {"thread_id": resume_loaded.thread_id}}
+            await apply_to_checkpointer(runtime.app, resume_loaded, resume_config)
+            # 让 thread_id 和 runtime 对齐（App 将从 TuiRuntime.thread_id 初始化）
+            import dataclasses
+            runtime = dataclasses.replace(runtime, thread_id=resume_loaded.thread_id)
+
+        app = AgentTuiApp(runtime)
+
+        # ── resume banner：App 起来后在会话区展示 ───────────────────────────
+        # Textual on_mount 里显示 resume banner（via _resume_banner 字段）
+        if resume_loaded is not None:
+            app._resume_banner = format_resume_banner(resume_loaded)
+
+        await app.run_async()
+    finally:
+        if mcp_manager is not None:
+            await mcp_manager.stop()

@@ -45,6 +45,25 @@ async def test_slash_debug_on_intercepted():
 
 
 @pytest.mark.asyncio
+async def test_slash_resume_shows_deferred_notice():
+    """/resume in tui must show a deferred-notice (not crash / not go through generic dispatch)."""
+    rt = await build_tui_runtime(_settings(), llm=FakeListChatModel(responses=["x"]))
+    app = AgentTuiApp(rt)
+    async with app.run_test() as pilot:
+        app.query_one("#prompt").value = "/resume"
+        await pilot.press("enter")
+        await pilot.pause()
+        log = app.query_one("#log", VerticalScroll)
+        texts = " ".join(str(w.render()) for w in log.query(Static))
+        # Should show guidance to use CLI flag, not crash
+        assert "tui" in texts.lower() or "agent-lg" in texts.lower(), (
+            f"expected resume notice in log, got: {texts!r}"
+        )
+        assert "AttributeError" not in texts
+        assert "Error" not in texts or "tui" in texts.lower()
+
+
+@pytest.mark.asyncio
 async def test_slash_clear_empties_log():
     rt = await build_tui_runtime(_settings(), llm=FakeListChatModel(responses=["x"]))
     app = AgentTuiApp(rt)
