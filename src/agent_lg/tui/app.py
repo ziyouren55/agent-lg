@@ -51,6 +51,9 @@ class AgentTuiApp(App):
         self._sink: TuiEventSink | None = None
         self._turn_worker: Worker | None = None
         self._token: CancellationToken | None = None
+        # 本轮已发未应答的审批 request_id（cancel 清理用）。
+        # 正常路径同一时刻只有一个（gate 逐个 park）；用 set 防御边缘并发。
+        self._pending_approval_ids: set[str] = set()
 
         # ── 输入历史 ─────────────────────────────────────────────────────────
         self._history: list[str] = []
@@ -317,6 +320,12 @@ class AgentTuiApp(App):
                 attachments=attachments or None,
                 session_store=self._runtime.session_store,
             ):
+                if (
+                    ev.get("event") == "on_custom_event"
+                    and ev.get("name") == "permission_asked"
+                ):
+                    self._handle_permission_asked(ev)
+                    continue
                 await self._sink.handle(ev)
         except AgentError as exc:
             await self._mount_error(f"错误：{type(exc).__name__}: {exc}")
@@ -342,11 +351,64 @@ class AgentTuiApp(App):
                 await self._refresh_status()
             except BaseException:  # noqa: BLE001 — CancelledError must not escape finally
                 pass
+            # 审批清理：turn 结束/被 cancel 时清未应答 pending + 拆孤儿模态 Screen。
+            # discard 幂等（已 resolve 的无副作用）。gate 的 await fut finally 也会
+            # discard（双保险）；tui 侧独有职责是拆 Screen（gate 不知道 tui 有 Screen）。
+            from agent_lg.permissions.pending import get_pending
+            for _rid in list(self._pending_approval_ids):
+                get_pending().discard(_rid)
+            self._pending_approval_ids.clear()
+            from agent_lg.tui.approval_modal import ApprovalModal
+            if isinstance(self.screen, ApprovalModal):
+                try:
+                    self.pop_screen()
+                except Exception:  # noqa: BLE001 — screen stack 边缘态容忍
+                    pass
 
     async def _mount_error(self, msg: str) -> None:
         log = self.query_one("#log", VerticalScroll)
         await log.mount(Static(f"[red]{msg}[/red]"))
         log.anchor()
+
+    def _on_approval_reply(self, request_id: str, reply: object) -> None:
+        """模态 dismiss 回调：resolve gate 的 Future（幂等由 pending 守卫）。
+
+        reply 是 ApprovalReply（模态 dismiss 传出）。resolve 已有 future.done()
+        守卫，重复/已 cancel 的静默丢弃。resolve 后从跟踪集移除。
+        """
+        from agent_lg.permissions.models import ApprovalReply
+        from agent_lg.permissions.pending import get_pending
+        if isinstance(reply, ApprovalReply):
+            get_pending().resolve(request_id, reply)
+        self._pending_approval_ids.discard(request_id)
+
+    def _handle_permission_asked(self, ev: dict) -> None:
+        """permission_asked 事件 → 弹审批模态；字段缺失则 fail-safe deny。
+
+        push_screen 立即返回不阻塞事件循环（gate 此刻 park 在 Future 上，
+        async for 无新事件流回直到 resolve）。模态 dismiss → _on_approval_reply
+        → resolve Future → graph 继续。
+        """
+        from agent_lg.permissions.models import ApprovalReply, ApprovalRequest
+        from agent_lg.permissions.pending import get_pending
+        from agent_lg.tui.approval_modal import ApprovalModal
+
+        data = ev.get("data") or {}
+        try:
+            req = ApprovalRequest(**data)
+        except Exception:  # noqa: BLE001 — 字段缺失/类型错 → fail-safe deny
+            rid = data.get("request_id")
+            if rid:
+                get_pending().resolve(rid, ApprovalReply(decision="deny"))
+            _logger.warning("permission_asked 字段缺失,fail-safe deny: %s", data)
+            return
+
+        self._pending_approval_ids.add(req.request_id)
+
+        def _cb(reply: object) -> None:
+            self._on_approval_reply(req.request_id, reply)
+
+        self.push_screen(ApprovalModal(req), callback=_cb)
 
     def action_abort_turn(self) -> None:
         """ESC：中止当前 turn（不退出 App）。"""
