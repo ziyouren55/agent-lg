@@ -20,6 +20,9 @@ from textual.containers import VerticalScroll
 from textual.widgets import Footer, Input, Static
 from textual.worker import Worker
 
+from textual_autocomplete import AutoCompleteList
+
+from agent_lg.cli.context_status import ContextStatus
 from agent_lg.errors import AgentError
 from agent_lg.runtime import CancellationToken, run_turn
 from agent_lg.tui.completion import TuiAutoComplete, make_tui_candidates
@@ -37,6 +40,8 @@ class AgentTuiApp(App):
     BINDINGS = [
         Binding("ctrl+c", "quit", "退出", priority=True),
         Binding("escape", "abort_turn", "中止"),
+        Binding("up", "history_prev", "上条历史", show=False),
+        Binding("down", "history_next", "下条历史", show=False),
     ]
 
     def __init__(self, runtime: TuiRuntime, autocomplete_root: Path | None = None) -> None:
@@ -46,6 +51,10 @@ class AgentTuiApp(App):
         self._sink: TuiEventSink | None = None
         self._turn_worker: Worker | None = None
         self._token: CancellationToken | None = None
+
+        # ── 输入历史 ─────────────────────────────────────────────────────────
+        self._history: list[str] = []
+        self._history_idx: int | None = None
 
         # ── SlashContext 字段 ────────────────────────────────────────────────
         self.thread_id: str = runtime.thread_id
@@ -113,6 +122,7 @@ class AgentTuiApp(App):
             candidates=make_tui_candidates(self._autocomplete_root),
             prevent_default_enter=False,  # Enter 始终提交 Input；Tab 用于选补全项
         )
+        yield Static("", id="status")
         yield Footer()
 
     def on_mount(self) -> None:
@@ -130,6 +140,10 @@ class AgentTuiApp(App):
         if not text:
             return
         event.input.value = ""
+
+        # ── 历史记录：所有输入（slash + 普通）都追加，重置 idx ────────────────
+        self._history.append(text)
+        self._history_idx = None
 
         # ── slash 路径 ────────────────────────────────────────────────────────
         if text.startswith("/"):
@@ -304,6 +318,8 @@ class AgentTuiApp(App):
                 except (asyncio.CancelledError, Exception):  # noqa: BLE001
                     pass
             self._token = None
+            # 刷新状态栏（失败容忍，不影响流清理逻辑）
+            await self._refresh_status()
 
     async def _mount_error(self, msg: str) -> None:
         log = self.query_one("#log", VerticalScroll)
@@ -316,6 +332,75 @@ class AgentTuiApp(App):
             self._token.cancel()
         if self._turn_worker is not None and self._turn_worker.is_running:
             self._turn_worker.cancel()
+
+    def _is_autocomplete_open(self) -> bool:
+        """AutoCompleteList overlay 是否正在展开（显示候选）。
+
+        判定机制（已实测验证）：
+          AutoCompleteList 内部用 is_on_screen 表示 overlay 是否可见——
+          dropdown 关闭时 region.size == (0,0)、is_on_screen == False；
+          dropdown 展开时 is_on_screen == True。
+          display/visible 属性始终为 True（DOMNode 继承），不可用作判断。
+        """
+        acl_list = self.query(AutoCompleteList)
+        if not acl_list:
+            return False
+        return acl_list.first().is_on_screen
+
+    def action_history_prev(self) -> None:
+        """Up 键：overlay 关闭时翻向旧历史。"""
+        if self._is_autocomplete_open():
+            # 让 textual-autocomplete 自己的 binding 处理 up（导航候选）
+            return
+        if not self._history:
+            return
+        prompt = self.query_one("#prompt", Input)
+        if self._history_idx is None:
+            self._history_idx = len(self._history) - 1
+        elif self._history_idx > 0:
+            self._history_idx -= 1
+        prompt.value = self._history[self._history_idx]
+        prompt.cursor_position = len(prompt.value)
+
+    def action_history_next(self) -> None:
+        """Down 键：overlay 关闭时翻向新历史；超出末端清空输入框。"""
+        if self._is_autocomplete_open():
+            return
+        if self._history_idx is None:
+            return
+        prompt = self.query_one("#prompt", Input)
+        if self._history_idx < len(self._history) - 1:
+            self._history_idx += 1
+            prompt.value = self._history[self._history_idx]
+            prompt.cursor_position = len(prompt.value)
+        else:
+            # 超出末端 → 空输入，重置 idx
+            self._history_idx = None
+            prompt.value = ""
+
+    async def _refresh_status(self) -> None:
+        """从 graph state 读 last_input_tokens，更新底部状态栏。
+
+        失败兜底：state 没准备好 → 保持旧文本，不抛（UI 刷新失败不崩 App）。
+        """
+        try:
+            state = await self._agent_app.aget_state(self._config)
+            used = state.values.get("last_input_tokens", 0)
+            if not isinstance(used, int) or used < 0:
+                used = 0
+            total = self.settings.effective_context_window()
+            threshold = self.settings.compact_threshold_tokens()
+            cs = ContextStatus(
+                used_tokens=used,
+                total_tokens=total,
+                threshold_tokens=threshold,
+                precision="real" if used > 0 else "chars",
+            )
+            pct = cs.percent
+            status_text = f"{pct:.1f}% ({used:,} / {total:,})"
+            self.query_one("#status", Static).update(status_text)
+        except Exception:  # noqa: BLE001 — UI 刷新失败容忍
+            _logger.debug("_refresh_status 失败（忽略）")
 
 
 async def run_tui(args: argparse.Namespace) -> None:
