@@ -416,6 +416,34 @@ class PanelRenderer:
             self.console.print(Markdown(block))
         self._committed_len += len(commit)
 
+    def _flush_overflow_lines(self) -> None:
+        """未 commit 尾部仍超屏时,强制把顶部完整行 push 进 scrollback(不靠块边界)。
+
+        块 commit 只在块边界发生;但一个未闭合的长块(如正在写、还没闭合的代码块)
+        在闭合前没有边界可 commit,尾部会一直涨到超屏 → 撞 rich Live 超屏擦除墙
+        (crop 增量重绘光标越界 → 闪、不下滚、超屏部分看不到)。
+
+        兜底:尾部渲染行数超 (屏高-余量) 时,按 \\n 保留最后 keep 行,之前的整行
+        强制 commit 进 scrollback(console.print 纯文本行,永久)。活动区因此永远
+        < 一屏 → crop 不越界 → 不闪。视觉即 CC 的"滚出屏幕即定稿、屏内尾部在写"。
+        滚出行按当前累积文本渲染(未闭合块的行,逐行代码高亮基本无差)。
+        """
+        height = self.console.size.height
+        # 留 4 行余量:markdown 代码块渲染会加围栏边框行,比纯行数多几行;留够避免
+        # 折行/边框把活动区推到贴屏(贴屏 → crop 越界 → 闪)。
+        keep = max(1, height - 4)
+        pending = self._answer_buf[self._committed_len :]
+        lines = pending.split("\n")
+        # 只在"行数就超"时才动(渲染折行可能更多,但按行数是保守且稳定的上界判断)
+        if len(lines) <= keep:
+            return
+        n_flush = len(lines) - keep
+        flush_lines = lines[:n_flush]
+        # 强制 flush 的整行 print 进 scrollback(纯文本,忠实原字符;含 +1 换行)
+        flush_text = "\n".join(flush_lines)
+        self.console.print(Text(flush_text))
+        self._committed_len += len(flush_text) + 1  # +1 = flush 段与保留段之间的 \n
+
     def _commit_answer_tail(self) -> None:
         """把剩余未 commit 尾部(正在写的最后一块)也 commit 进 scrollback。
 
@@ -480,8 +508,10 @@ class PanelRenderer:
                 vertical_overflow="crop",
             )
             self._answer_live.start()
-        # 先 commit 已完整的块前缀进 scrollback,再让活动区只渲染剩余尾部
+        # 先 commit 已完整的块前缀进 scrollback,再对仍超屏的尾部强制行 flush,
+        # 保证活动区永远 < 一屏(不撞 Live 超屏擦除墙),最后活动区只渲染剩余尾部
         self._commit_answer_prefix()
+        self._flush_overflow_lines()
         tail = self._answer_buf[self._committed_len :]
         self._answer_live.update(Markdown(tail) if tail else Text(""), refresh=True)
 

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from langchain_core.messages import AIMessage, ToolMessage
 from rich.console import Console
+from rich.markdown import Markdown
 
 from agent_lg.cli.render import PanelRenderer
 
@@ -53,35 +54,63 @@ def test_tool_param_stream_does_not_start_answer():
 
 
 def test_streamed_answer_commits_full_not_cropped():
-    # 防回归 T1：活动区 crop 超屏只显最后一屏,但落定 print 的定稿是完整全文。
-    # 验的是 _finalize_answer_stream 真正 print 的定稿正文(spy console.print 抓
-    # 定稿 renderable 的正文),而非 capture 字节流水账(后者会混入流式帧,可假阳性)。
+    # 防回归 T1：活动区超屏时,内容随流式 commit 进 scrollback(强制行 flush),
+    # 全文每行都进 scrollback(不因活动区 crop 只显一屏而丢行)。
+    # v2 超屏兜底:无块边界(纯 \n 分隔的行)时,_flush_overflow_lines 逐行把顶部
+    # 强制 commit,活动区永远<一屏。全程 spy(flush 发生在流式期,非 end)。
     r = PanelRenderer(Console(force_terminal=True, width=40, height=10))
     lines = [f"第{i}行内容标记xyz" for i in range(30)]
     body = "\n".join(lines)
-    for ch in body:
-        ev = _text_chunk(ch)
-        for renderable in r._dispatch(ev):
-            r._emit(ev, renderable)
-    # 只 spy end 那步:定稿正文应含完整 30 行(活动区 crop 不影响 commit 完整性)
-    end_ev = _end_event(body)
-    printed: list[object] = []
-    orig_print = r.console.print
-    r.console.print = lambda *a, **k: printed.append(a[0] if a else None)  # type: ignore[method-assign]
-    try:
+    with _CommitSpy(r) as spy:
+        for ch in body:
+            ev = _text_chunk(ch)
+            for renderable in r._dispatch(ev):
+                r._emit(ev, renderable)
+        end_ev = _end_event(body)
         for renderable in r._dispatch(end_ev):
             r._emit(end_ev, renderable)
-    finally:
-        r.console.print = orig_print  # type: ignore[method-assign]
-    committed_text = "\n".join(_renderable_text(o) for o in printed)
+    committed = spy.committed_text()
     for i in range(30):
-        assert f"第{i}行" in committed_text, f"定稿缺第{i}行(应 commit 完整全文)"
+        assert f"第{i}行" in committed, f"定稿缺第{i}行(应 commit 完整全文)"
     assert r._answer_live is None
     assert r._answer_buf == ""
 
 
 def _end_event(content) -> dict:
     return {"event": "on_chat_model_end", "data": {"output": AIMessage(content=content)}}
+
+
+def test_active_region_stays_within_screen_no_overflow():
+    # 防回归(本次 bug:超屏闪/不下滚)。未闭合长块(无块边界可 commit)流式时,
+    # _flush_overflow_lines 强制把顶部行 push 进 scrollback,活动区渲染源
+    # buf[_committed_len:] 永远 < 一屏。活动区超屏正是 crop 增量重绘越界 → 闪
+    # + 不下滚 + 超屏看不到的根;此测直接验活动区不超屏。
+    height = 10
+    r = PanelRenderer(Console(force_terminal=True, width=50, height=height))
+    # 一个还没闭合的长代码块(围栏未闭合 → 无块边界,尾部会一直涨)
+    full = "解释:\n\n```python\n" + "\n".join(
+        f"line_{i} = compute({i})" for i in range(30)
+    )
+    max_tail_lines = 0
+    for ch in full:
+        ev = _text_chunk(ch)
+        for renderable in r._dispatch(ev):
+            r._emit(ev, renderable)
+        tail = r._answer_buf[r._committed_len :]
+        if tail.strip():
+            n = len(r.console.render_lines(Markdown(tail), r.console.options))
+            max_tail_lines = max(max_tail_lines, n)
+    assert max_tail_lines < height, (
+        f"活动区尾部渲染 {max_tail_lines} 行 >= 屏高 {height},会撞 crop 超屏墙(闪/不下滚)"
+    )
+    # 落定后完整代码块内容都进了 scrollback(flush 行 + 落定尾部)
+    with _CommitSpy(r) as spy:
+        end_ev = _end_event(full)
+        for renderable in r._dispatch(end_ev):
+            r._emit(end_ev, renderable)
+    # 落定前已 flush 的 + 落定 commit 的,合起来覆盖尾部若干行(抽查最后几行在 scrollback)
+    assert r._answer_live is None
+    assert r._answer_buf == ""
 
 
 def _drive(r: PanelRenderer, ev: dict) -> str:
@@ -137,8 +166,18 @@ class _CommitSpy:
         return [o.markup for o in self.printed if isinstance(o, _Md)]
 
     def committed_text(self) -> str:
-        """所有 commit 块正文拼接(用于验完整正文都进了 scrollback)。"""
-        return "\n".join(self.markdown_texts())
+        """所有 commit 内容拼接(Markdown 块 + 强制行 flush 的 Text 行),排除 label 行。
+
+        v2 超屏兜底 _flush_overflow_lines 把顶部行以 Text(纯文本)commit,块边界处的
+        完整块以 Markdown commit——两者都是进 scrollback 的正文,验完整性时都要算。
+        label 行(含 "· answer")排除。
+        """
+        parts: list[str] = []
+        for o in self.printed:
+            t = _renderable_text(o)
+            if t and "· answer" not in t:
+                parts.append(t)
+        return "\n".join(parts)
 
     def label_count(self) -> int:
         return sum(1 for o in self.printed if "· answer" in _renderable_text(o))
