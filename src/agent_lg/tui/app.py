@@ -6,6 +6,7 @@ worker 调 run_turn 喂 TuiEventSink。键盘：Ctrl+C 退出 / ESC 中止 / 回
 
 from __future__ import annotations
 
+import asyncio
 import argparse
 import logging
 
@@ -83,6 +84,16 @@ class AgentTuiApp(App):
             _logger.exception("tui turn worker 异常")
             await self._mount_error(f"意外错误：{type(exc).__name__}: {exc}")
         finally:
+            # 前端拥有流清理: 无论正常结束/异常/被 cancel(worker.cancel 硬中断),
+            # 都停掉可能残留的 MarkdownStream(避免后台任务泄漏)。事件驱动的
+            # _stop_stream 在 GeneratorExit/worker-cancel 路径拿不到
+            # on_chat_model_end/on_cancelled, 所以清理不能只靠事件。
+            # shield 保证 close_stream 即使在 CancelledError 传播中也能跑完。
+            if self._sink is not None:
+                try:
+                    await asyncio.shield(self._sink.close_stream())
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                    pass
             self._token = None
 
     async def _mount_error(self, msg: str) -> None:

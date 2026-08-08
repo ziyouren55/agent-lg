@@ -60,3 +60,36 @@ async def test_escape_cancels_token(monkeypatch):
         await pilot.press("escape")
         await pilot.pause()
         assert started["token"].cancelled is True
+
+
+@pytest.mark.asyncio
+async def test_escape_mid_stream_stops_stream_no_leak(monkeypatch):
+    """ESC mid-stream 之后，TuiEventSink._stream 必须清零（无泄漏的 MarkdownStream）。
+
+    验证根治 finding #1：worker.cancel 硬中断路径下 finally 清理流。
+    """
+    import asyncio
+
+    async def _mid_stream_run_turn(app, text, **kwargs):
+        yield {"event": "on_chat_model_start", "data": {}}
+        chunk = SimpleNamespace(content=[{"type": "text", "text": "半", "index": 0}])
+        yield {"event": "on_chat_model_stream", "data": {"chunk": chunk}}
+        await asyncio.sleep(5)  # 卡在流中间，直到被 cancel
+
+    monkeypatch.setattr("agent_lg.tui.app.run_turn", _mid_stream_run_turn)
+    tui_app = AgentTuiApp(_fake_runtime())
+    async with tui_app.run_test() as pilot:
+        await pilot.press(*"hi")
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        # 等待 finally 中的 close_stream 完成（最多 ~1s）
+        for _ in range(20):
+            if tui_app._sink is not None and tui_app._sink._stream is None:
+                break
+            await pilot.pause(0.05)
+        assert tui_app._sink is not None
+        assert tui_app._sink._stream is None, (
+            "ESC mid-stream 后仍有残留的 MarkdownStream：后台任务泄漏"
+        )

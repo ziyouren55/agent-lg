@@ -62,7 +62,19 @@ class TuiEventSink:
             await self._mount_notice(f"[red]{content}[/red]")
         # 其他 event 忽略
 
+    async def close_stream(self) -> None:
+        """幂等：停止任何开着的 MarkdownStream 并清理状态。
+
+        前端(AgentTuiApp._run_turn finally)拥有此调用，确保无论正常结束、
+        异常还是 worker.cancel() 硬中断，都不会留下后台任务泄漏。
+        _stop_stream 本身已幂等（已 None 则 no-op），此方法是其公开入口。
+        """
+        await self._stop_stream()
+
     async def _start_stream(self) -> None:
+        # 防御：若上一个流未正常关闭（on_chat_model_end 丢失），先停掉它。
+        if self._stream is not None:
+            await self._stop_stream()
         md = Markdown()
         await self._container.mount(md)
         self._container.anchor()  # 自动贴底
