@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import argparse
 import logging
+from uuid import uuid4
 
 from dotenv import load_dotenv
 from textual import work
@@ -22,13 +23,14 @@ from agent_lg.errors import AgentError
 from agent_lg.runtime import CancellationToken, run_turn
 from agent_lg.tui.event_sink import TuiEventSink
 from agent_lg.tui.runtime import TuiRuntime, build_tui_runtime
+from agent_lg.tui.slash_bridge import _TuiSlashConsole
 from agent_lg.tui.widgets import UserMessage
 
 _logger = logging.getLogger(__name__)
 
 
 class AgentTuiApp(App):
-    """agent-lg tui 全屏应用。"""
+    """agent-lg tui 全屏应用。满足 SlashContext Protocol。"""
 
     BINDINGS = [
         Binding("ctrl+c", "quit", "退出", priority=True),
@@ -42,6 +44,64 @@ class AgentTuiApp(App):
         self._turn_worker: Worker | None = None
         self._token: CancellationToken | None = None
 
+        # ── SlashContext 字段 ────────────────────────────────────────────────
+        self.thread_id: str = runtime.thread_id
+        self.settings = runtime.settings
+        # NOTE: Textual.App already has an `app` property (returns self).
+        # Store the CompiledStateGraph as _agent_app; expose via the `app`
+        # property override below so that SlashContext sees `ctx.app` as the graph.
+        self._agent_app = runtime.app
+        self.recursion_config = runtime.recursion_config
+        self.session_store = runtime.session_store
+        self.llm = runtime.llm
+        self._mcp_manager = runtime.mcp_manager
+        self._skill_registry = runtime.skill_registry
+        self._system_prompt_text: str = runtime.system_prompt_text
+        self._tools_schema_text: str | None = runtime.tools_schema_text
+        # 运行期可变快照字段
+        self._last_input_tokens: int = 0
+        self._last_transcript: list = []
+        self._last_call_snapshot = None
+        self._last_reply_snapshot = None
+        self._resume_lock_stack = None
+        # console 在 on_mount 里赋值（需要 DOM 里的 #log widget）。
+        # 注意：不要在 __init__ 里 self.console = None — Textual 的 App.__init__
+        # 已把 self.console 设成 rich Console；覆写会破坏 Textual 内部渲染。
+        self._tui_console: _TuiSlashConsole | None = None
+
+    # ── console property：桥接 Textual 内部 rich Console 和 SlashContext 要求 ────
+    # Textual.App.__init__ 会 self.console = Console(...)，通过 setter 截获存为
+    # _textual_console，不碰 Textual 内部渲染。on_mount 后 _tui_console 就绪，
+    # getter 返回 _tui_console（SlashContext），渲染期间 Textual 也通过同一
+    # 入口 ← _tui_console 代理到 _textual_console（见 slash_bridge.py 的
+    # __getattr__），保证 .legacy_windows/.options/.render 等正常工作。
+
+    @property  # type: ignore[override]
+    def console(self):  # type: ignore[override]
+        tc = self.__dict__.get("_tui_console")
+        if tc is not None:
+            return tc
+        return self.__dict__.get("_textual_console")
+
+    @console.setter
+    def console(self, value) -> None:  # type: ignore[override]
+        # Called by Textual App.__init__ with the rich Console.
+        # Store separately so on_mount can later wire the tui proxy.
+        self.__dict__["_textual_console"] = value
+
+    # ── 属性映射 ──────────────────────────────────────────────────────────────
+    # NOTE: Textual.App defines `app` as a property (returns active app from
+    # context var). We do NOT override it — that would break Textual internals.
+    # SlashContext requires `ctx.app` to be the CompiledStateGraph; the only
+    # handler that accesses `repl.app` directly is _cmd_resume (Task 9, not yet
+    # routed). All current routable handlers use repl._run_compact_now() or
+    # other fields. Internal graph access uses self._agent_app directly.
+
+    @property
+    def _config(self) -> dict:
+        """LangGraph thread config（_run_compact_now 需要）。"""
+        return {"configurable": {"thread_id": self.thread_id}}
+
     def compose(self) -> ComposeResult:
         yield VerticalScroll(id="log")
         yield Input(id="prompt", placeholder="输入消息，回车发送")
@@ -50,21 +110,151 @@ class AgentTuiApp(App):
     def on_mount(self) -> None:
         log = self.query_one("#log", VerticalScroll)
         self._sink = TuiEventSink(log)
+        # Wire the slash console.  After this, self.console (via property) returns
+        # _tui_console, which proxies unknown attrs to _textual_console so Textual's
+        # rendering code (.legacy_windows/.options/.render etc.) keeps working.
+        self._tui_console = _TuiSlashConsole(log, rich_console=self._textual_console)
         self.query_one("#prompt", Input).focus()
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        # 防重入：turn 忙时忽略新提交。
-        if self._turn_worker is not None and self._turn_worker.is_running:
-            return
+        # 防重入：turn 忙时忽略新提交（slash dispatch 不受此限制，turn 是轻量 async）
         text = event.value.strip()
         if not text:
             return
         event.input.value = ""
+
+        # ── slash 路径 ────────────────────────────────────────────────────────
+        if text.startswith("/"):
+            # /debug：tui 无 renderer，拦截自理
+            if text == "/debug":
+                assert self.console is not None
+                self.console.print("[yellow]tui 暂不支持 /debug 面板(后续)[/yellow]")
+                return
+            # /clear：tui 专属清理（通用 slash._cmd_clear 会访问 renderer_factory）
+            if text.split()[0] == "/clear":
+                self._handle_clear()
+                return
+            # 其余 slash 命令走 dispatch worker
+            self._dispatch_slash(text)
+            return
+
+        # ── 普通 turn 路径 ────────────────────────────────────────────────────
+        if self._turn_worker is not None and self._turn_worker.is_running:
+            return
         log = self.query_one("#log", VerticalScroll)
         log.mount(UserMessage(text))
         log.anchor()
-        # @work 方法调用时同步返回 Worker，直接接住供 action_abort_turn 取消。
         self._turn_worker = self._run_turn(text)
+
+    # ── /clear 拦截 ───────────────────────────────────────────────────────────
+
+    def _handle_clear(self) -> None:
+        log = self.query_one("#log", VerticalScroll)
+        log.remove_children()
+        self.thread_id = uuid4().hex
+        assert self.console is not None
+        self.console.print("[dim]（已清空对话）[/dim]")
+
+    # ── slash dispatch worker ─────────────────────────────────────────────────
+
+    @work(exclusive=False, exit_on_error=False)
+    async def _dispatch_slash(self, text: str) -> None:
+        """在 Textual worker 里 await slash.dispatch(text, self)。"""
+        from agent_lg.cli.slash import dispatch
+
+        assert self.console is not None
+        try:
+            should_exit = await dispatch(text, self)  # type: ignore[arg-type]
+        except Exception as exc:  # noqa: BLE001
+            _logger.exception("slash dispatch 异常")
+            self.console.print(f"[red]slash 错误：{type(exc).__name__}: {exc}[/red]")
+            return
+        if should_exit:
+            self.exit()
+
+    # ── SlashContext.run_turn_text (/skill 桥) ─────────────────────────────────
+
+    async def run_turn_text(self, text: str) -> None:
+        """/skill 桥：把 text 作为一轮用户输入起 turn worker。
+
+        dispatch 在 worker 里跑，不能再 await @work 方法（会死锁），
+        所以直接 call_from_thread 确保 Textual 在 UI 线程里起 worker。
+        实际上 dispatch 已经在 Textual worker（asyncio event loop）里运行，
+        直接调用 _run_turn 即可——它是 @work 装饰的 async 方法，同步返回 Worker。
+        """
+        log = self.query_one("#log", VerticalScroll)
+        log.mount(UserMessage(text))
+        log.anchor()
+        self._turn_worker = self._run_turn(text)
+
+    # ── SlashContext._run_compact_now ─────────────────────────────────────────
+
+    async def _run_compact_now(self) -> None:
+        """手动触发上下文压缩（镜像 repl.py:_run_compact_now）。"""
+        from agent_lg.compaction import compact_transcript
+        from agent_lg.llm.client import DefaultLLMClient
+        from agent_lg.llm.factory import resolve_client_protocol
+
+        assert self.console is not None
+
+        if self.llm is None:
+            self.console.print("[red]压缩失败：llm 未初始化[/red]")
+            return
+        if self.settings is None:
+            self.console.print("[red]压缩失败：settings 未初始化[/red]")
+            return
+
+        state = await self._agent_app.aget_state(self._config)
+        transcript = state.values.get("transcript", [])
+        if not transcript:
+            self.console.print("[dim]transcript 为空，跳过压缩[/dim]")
+            return
+
+        self.console.print("[dim]正在压缩上下文…[/dim]")
+        client = DefaultLLMClient(self.llm, provider=resolve_client_protocol(self.settings))
+        try:
+            new_parts, stats = await compact_transcript(
+                transcript=transcript,
+                client=client,
+                tail_budget_tokens=self.settings.effective_tail_budget(),
+                compact_threshold_tokens=self.settings.compact_threshold_tokens(),
+                failure_streak_max=self.settings.compact_failure_streak_max,
+                prior_streak=0,
+                tail_candidate_turns=self.settings.tail_candidate_turns,
+                summary_max_chars=self.settings.compact_summary_max_chars,
+                tool_output_max_chars_for_llm=self.settings.tool_output_max_chars_for_llm,
+                protected_tools_for_llm=frozenset(self.settings.protected_tools_for_llm),
+                calibration=self.settings.token_estimate_calibration,
+                trigger="manual",
+            )
+        except Exception as e:  # noqa: BLE001
+            _logger.exception("compact_transcript 失败 (manual /compact, tui)")
+            self.console.print(f"[red]压缩失败：{e}[/red]")
+            return
+
+        await self._agent_app.aupdate_state(
+            self._config,
+            {
+                "transcript": new_parts,
+                "compact_events": [stats.model_dump()],
+                "compact_failure_streak": stats.streak_after,
+            },
+        )
+
+        if stats.breaker_tripped:
+            self.console.print(
+                f"[red]Compact 已熔断 (连续失败 {stats.streak_after} 次)[/red]"
+            )
+        elif stats.noop and stats.noop_reason == "head_empty":
+            self.console.print("[yellow]待压缩内容不足 (head_empty)，已跳过[/yellow]")
+        elif stats.noop and stats.noop_reason == "tail_too_large":
+            self.console.print("[yellow]末步超 budget (tail_too_large)，已跳过[/yellow]")
+        else:
+            self.console.print(
+                f"[green]压缩完成：{stats.tokens_before:,} → {stats.tokens_after:,} tokens[/green]"
+            )
+
+    # ── Turn worker ───────────────────────────────────────────────────────────
 
     @work(exclusive=True, exit_on_error=False)
     async def _run_turn(self, text: str) -> None:
@@ -72,9 +262,9 @@ class AgentTuiApp(App):
         self._token = CancellationToken()
         try:
             async for ev in run_turn(
-                self._runtime.app,
+                self._agent_app,
                 text,
-                thread_id=self._runtime.thread_id,
+                thread_id=self.thread_id,
                 token=self._token,
             ):
                 await self._sink.handle(ev)
