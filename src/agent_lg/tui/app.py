@@ -204,6 +204,14 @@ class AgentTuiApp(App):
                 and reg is not None
                 and reg.has_user_invocable(first)
             ):
+                # 忙/resume 中：拒绝，防止覆盖 _turn_worker 或写错 checkpoint slot。
+                # 镜像普通 turn 路径的两个守卫（lines ~218-224）。
+                if self._turn_worker is not None and self._turn_worker.is_running:
+                    return
+                if self._resuming:
+                    assert self.console is not None
+                    self.console.print("[dim]（resume 进行中，请稍候）[/dim]")
+                    return
                 from agent_lg.cli.slash_skill import build_skill_injection
                 rest = text[1 + len(first):].strip()
                 injected = build_skill_injection(reg.get(first), rest or None)

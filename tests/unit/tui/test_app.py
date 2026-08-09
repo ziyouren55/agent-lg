@@ -426,6 +426,42 @@ async def test_resuming_flag_blocks_turn_submission(monkeypatch):
         assert run_turn_called, "turn should fire after _resuming is cleared"
 
 
+@pytest.mark.asyncio
+async def test_slash_skillname_blocked_while_resuming(monkeypatch):
+    """/<skillname> 在 _resuming=True 期间不应起 turn（防 thread_id 切换前写错 slot）。
+
+    被测契约 = skill 分派分支的 _resuming guard（on_input_submitted 里）。
+    只 fake 上游 run_turn（图运行器）；guard 逻辑本身真跑。
+    """
+    run_turn_called: list = []
+
+    async def _fake_run_turn(agent_app, text, **kwargs):
+        run_turn_called.append(text)
+        yield {"event": "on_chat_model_start", "data": {}}
+        yield {"event": "on_chat_model_end", "data": {"output": None}}
+
+    monkeypatch.setattr("agent_lg.tui.app.run_turn", _fake_run_turn)
+
+    app = AgentTuiApp(_runtime_with_skill())
+    async with app.run_test() as pilot:
+        # 模拟 apply_and_swap 正在运行
+        app._resuming = True
+        await pilot.press(*"/mytool foo")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert run_turn_called == [], (
+            f"skill turn should be blocked while _resuming=True; got: {run_turn_called}"
+        )
+        # 恢复后 skill 可以正常触发
+        app._resuming = False
+        await pilot.press(*"/mytool bar")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert any("SKILL BODY bar" in t for t in run_turn_called), (
+            f"skill turn should fire after _resuming is cleared; got: {run_turn_called}"
+        )
+
+
 # ── /debug 分派测试 ──────────────────────────────────────────────────────────
 
 
