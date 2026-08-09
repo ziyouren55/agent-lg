@@ -54,8 +54,8 @@ async def test_slash_debug_on_intercepted():
 
 
 @pytest.mark.asyncio
-async def test_slash_resume_shows_deferred_notice():
-    """/resume in tui must show a deferred-notice (not crash / not go through generic dispatch)."""
+async def test_slash_resume_archive_disabled_shows_notice():
+    """/resume in tui with archive disabled must show an archive notice (not crash)."""
     rt = await build_tui_runtime(_settings(), llm=FakeListChatModel(responses=["x"]))
     app = AgentTuiApp(rt)
     async with app.run_test() as pilot:
@@ -64,12 +64,12 @@ async def test_slash_resume_shows_deferred_notice():
         await pilot.pause()
         log = app.query_one("#log", VerticalScroll)
         texts = " ".join(str(w.render()) for w in log.query(Static))
-        # Should show guidance to use CLI flag, not crash
-        assert "tui" in texts.lower() or "agent-lg" in texts.lower(), (
-            f"expected resume notice in log, got: {texts!r}"
+        # archive disabled → shows "archive 未开" notice; must not crash or show errors
+        assert "archive" in texts.lower(), (
+            f"expected archive notice in log, got: {texts!r}"
         )
         assert "AttributeError" not in texts
-        assert "Error" not in texts or "tui" in texts.lower()
+        assert "Error" not in texts
 
 
 @pytest.mark.asyncio

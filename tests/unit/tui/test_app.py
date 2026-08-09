@@ -174,6 +174,182 @@ async def test_slash_skillname_triggers_skill(monkeypatch):
         )
 
 
+# ── /resume 分派测试 ──────────────────────────────────────────────────────────
+
+
+def _fake_settings_archive() -> Settings:
+    return Settings(
+        _env_file=None,
+        llm_api_key="k",
+        llm_model_id="fake",
+        llm_api_provider="openai",
+        mcp_enabled=False,
+        archive_enabled=True,
+    )
+
+
+def _fake_runtime_with_store(store) -> TuiRuntime:
+    """archive-enabled TuiRuntime，注入任意 session_store。"""
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    settings = _fake_settings_archive()
+    rt = TuiRuntime(
+        app=SimpleNamespace(),
+        thread_id="current-tid",
+        settings=settings,
+        blob_store=FileBlobStore(Path("/tmp/agent-lg-test")),
+        llm=FakeListChatModel(responses=["hi"]),
+        session_store=store,
+        recursion_config=RuntimeRecursionConfig.from_settings(settings),
+        system_prompt_text="(test)",
+        tools_schema_text=None,
+    )
+    return rt
+
+
+@pytest.mark.asyncio
+async def test_resume_archive_disabled_shows_notice(monkeypatch):
+    """/resume 在 archive 未开（NullSessionStore）时显示 notice，不弹 modal。"""
+    from agent_lg.tui.resume_modal import ResumeModal
+
+    app = AgentTuiApp(_fake_runtime())  # uses NullSessionStore + archive_enabled=False
+    async with app.run_test() as pilot:
+        await pilot.press(*"/resume")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert not isinstance(app.screen, ResumeModal), (
+            "archive disabled: ResumeModal should NOT be pushed"
+        )
+
+
+@pytest.mark.asyncio
+async def test_resume_with_entries_pushes_modal(monkeypatch):
+    """/resume 有可用会话时弹 ResumeModal（分派通路，不绕过 /resume dispatch）。"""
+    import datetime
+    from contextlib import ExitStack
+    from unittest.mock import MagicMock
+
+    from agent_lg.archive.index import SessionIndexEntry
+    from agent_lg.archive.loader import LoadedSession
+    from agent_lg.tui.resume_modal import ResumeModal
+
+    now = datetime.datetime(2026, 8, 9, tzinfo=datetime.timezone.utc)
+    entry = SessionIndexEntry(
+        thread_id="other123" + "0" * 24,  # 32 chars
+        created_at=now, updated_at=now,
+        title="t", part_count=2, last_part_id="p",
+    )
+    target_tid = entry.thread_id
+
+    class _FakeStore:
+        def list_sessions(self):
+            return [entry]
+        def load_for_resume(self, tid):
+            raise AssertionError("load_for_resume should not be called in dispatch test")
+
+    rt = _fake_runtime_with_store(_FakeStore())
+
+    # Monkeypatch load_for_resume at module level so _on_resume_pick can find it;
+    # we only test that the modal is pushed (not the apply path) in this test.
+    # load_for_resume is lazy-imported inside _on_resume_pick, patch the source module.
+    fake_loaded = LoadedSession(
+        thread_id=target_tid,
+        parts=[],
+        index_entry=entry,
+        lock_stack=MagicMock(spec=ExitStack),
+    )
+    monkeypatch.setattr("agent_lg.archive.loader.load_for_resume",
+                        lambda _dir, _tid: fake_loaded)
+    monkeypatch.setattr("agent_lg.tui.app.apply_to_checkpointer",
+                        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("apply not expected")),
+                        raising=False)
+
+    app = AgentTuiApp(rt)
+    async with app.run_test() as pilot:
+        await pilot.press(*"/resume")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, ResumeModal), (
+            f"expected ResumeModal to be pushed; got {type(app.screen)}"
+        )
+
+
+@pytest.mark.asyncio
+async def test_resume_apply_and_swap(monkeypatch):
+    """/resume 选中会话后 apply_to_checkpointer 被调用，thread_id 更新。"""
+    import asyncio
+    import datetime
+    from contextlib import ExitStack
+    from unittest.mock import MagicMock
+
+    from agent_lg.archive.index import SessionIndexEntry
+    from agent_lg.archive.loader import LoadedSession
+    from agent_lg.tui.resume_modal import ResumeModal
+
+    now = datetime.datetime(2026, 8, 9, tzinfo=datetime.timezone.utc)
+    target_tid = "other123" + "0" * 24  # 32 chars
+    entry = SessionIndexEntry(
+        thread_id=target_tid,
+        created_at=now, updated_at=now,
+        title="t", part_count=2, last_part_id="p",
+    )
+
+    class _FakeStore:
+        def list_sessions(self):
+            return [entry]
+
+    rt = _fake_runtime_with_store(_FakeStore())
+
+    # Build a fake LoadedSession with a real-ish lock_stack mock
+    fake_lock = MagicMock(spec=ExitStack)
+    fake_loaded = LoadedSession(
+        thread_id=target_tid,
+        parts=[],
+        index_entry=entry,
+        lock_stack=fake_lock,
+    )
+
+    # Patch load_for_resume (lazy-imported inside _on_resume_pick)
+    monkeypatch.setattr("agent_lg.archive.loader.load_for_resume",
+                        lambda _dir, _tid: fake_loaded)
+
+    apply_calls: list = []
+
+    async def _fake_apply(agent_app, loaded, config):
+        apply_calls.append(loaded.thread_id)
+
+    # apply_to_checkpointer is lazy-imported inside _on_resume_pick as
+    # "from agent_lg.cli.resume import apply_to_checkpointer"
+    # Patch at the source module so the local import picks it up.
+    monkeypatch.setattr("agent_lg.cli.resume.apply_to_checkpointer", _fake_apply)
+
+    app = AgentTuiApp(rt)
+    async with app.run_test() as pilot:
+        # Type /resume and submit
+        await pilot.press(*"/resume")
+        await pilot.press("enter")
+        await pilot.pause()
+        # Modal should be visible
+        assert isinstance(app.screen, ResumeModal), (
+            f"expected ResumeModal; got {type(app.screen)}"
+        )
+        # Press enter to select first (and only) entry
+        await pilot.press("enter")
+        await pilot.pause()
+        # Give the run_worker coroutine time to complete
+        for _ in range(20):
+            if apply_calls:
+                break
+            await pilot.pause(0.05)
+
+        assert apply_calls == [target_tid], (
+            f"apply_to_checkpointer not called with expected tid; got {apply_calls}"
+        )
+        assert app.thread_id == target_tid, (
+            f"app.thread_id not updated; got {app.thread_id!r}"
+        )
+
+
 @pytest.mark.asyncio
 async def test_builtin_command_not_treated_as_skill(monkeypatch):
     """/help は内置命令、即使有同名 skill 也不走 skill 注入（不起 turn）。"""

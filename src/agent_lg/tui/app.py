@@ -171,15 +171,9 @@ class AgentTuiApp(App):
             if text.split()[0] == "/clear":
                 self._handle_clear()
                 return
-            # /resume：tui 内 session 切换需要 picker UI + renderer_factory，
-            # MVP 不实现；提示用户用 `agent-lg tui -c` 启动时 resume。
+            # /resume：弹 ResumeModal 选会话 → 热切 checkpointer + thread_id。
             if text.split()[0] == "/resume":
-                assert self.console is not None
-                self.console.print(
-                    "[yellow]tui 内不支持 /resume；请用 "
-                    "[bold]agent-lg tui -c[/bold] 或 "
-                    "[bold]agent-lg tui --resume[/bold] 在启动时 resume。[/yellow]"
-                )
+                self._handle_resume()
                 return
             # skill 直触发：/<skillname> [args] 等价 /skill <name> args。
             # 内置命令优先（first in command_names() 时不当 skill）。
@@ -218,6 +212,70 @@ class AgentTuiApp(App):
         self.thread_id = uuid4().hex
         assert self.console is not None
         self.console.print("[dim]（已清空对话）[/dim]")
+
+    # ── /resume 处理 ──────────────────────────────────────────────────────────
+
+    def _handle_resume(self) -> None:
+        """/resume：archive 未开显 notice；否则弹 ResumeModal 选会话。"""
+        from agent_lg.archive.store import NullSessionStore
+        from agent_lg.tui.resume_modal import ResumeModal
+
+        store = self.session_store
+        if isinstance(store, NullSessionStore) or not self.settings.archive_enabled:
+            assert self.console is not None
+            self.console.print("[yellow]archive 未开，/resume 不可用[/yellow]")
+            return
+        entries = [e for e in store.list_sessions() if e.thread_id != self.thread_id]
+        entries.sort(key=lambda e: e.updated_at, reverse=True)
+        self.push_screen(ResumeModal(entries), callback=self._on_resume_pick)
+
+    def _on_resume_pick(self, thread_id: str | None) -> None:
+        """ResumeModal 回调：选中 thread_id → 热切（复用 repl _cmd_resume 异常安全序列）。
+
+        _on_resume_pick 是同步回调（push_screen callback），但 apply_to_checkpointer
+        是 async——用 self.run_worker(coro) 在 Textual 事件循环里跑。
+        """
+        if thread_id is None:
+            return
+        from agent_lg.archive.loader import load_for_resume
+        from agent_lg.archive.paths import resolve_archive_dir
+        from agent_lg.cli.resume import apply_to_checkpointer, format_resume_banner
+
+        assert self.console is not None
+        try:
+            loaded = load_for_resume(resolve_archive_dir(self.settings), thread_id)
+        except Exception as exc:  # noqa: BLE001
+            self.console.print(f"[red]resume 失败:[/red] {exc}")
+            return
+
+        loaded_config = {"configurable": {"thread_id": loaded.thread_id}}
+
+        # apply 是 async；在同步回调里用 run_worker 在 Textual 事件循环内跑。
+        # Textual 8.2.8 run_worker 接受 coroutine（awaitable）。
+        async def _apply_and_swap() -> None:
+            try:
+                await apply_to_checkpointer(self._agent_app, loaded, loaded_config)
+            except Exception as exc:  # noqa: BLE001
+                # apply 失败：释放新锁，repl 状态不变（逐字对齐 repl _cmd_resume Step 2）
+                try:
+                    loaded.lock_stack.close()
+                except Exception:
+                    _logger.warning("release new resume lock failed on apply error", exc_info=True)
+                self.console.print(f"[red]resume 失败:[/red] {exc}")
+                return
+            # 全部成功 → 锁切换 + 状态更新（逐字对齐 repl _cmd_resume Step 3）
+            old = self._resume_lock_stack
+            self._resume_lock_stack = loaded.lock_stack
+            self.thread_id = loaded.thread_id
+            self.console.print(format_resume_banner(loaded))
+            # 释放旧锁放最后（确保新状态已稳定）
+            if old is not None:
+                try:
+                    old.close()
+                except Exception:
+                    _logger.warning("release old resume lock failed", exc_info=True)
+
+        self.run_worker(_apply_and_swap(), exclusive=False)
 
     # ── slash dispatch worker ─────────────────────────────────────────────────
 
