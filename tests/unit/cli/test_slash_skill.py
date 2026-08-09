@@ -12,7 +12,6 @@ from rich.console import Console
 from agent_lg.skills.registry import SkillRegistry
 from agent_lg.skills.spec import SkillSpec
 
-pytestmark = pytest.mark.asyncio
 
 
 def _reg(*specs: SkillSpec) -> SkillRegistry:
@@ -44,6 +43,7 @@ def _fake_repl(registry: SkillRegistry) -> SimpleNamespace:
     return ns
 
 
+@pytest.mark.asyncio
 async def test_skill_list_no_args() -> None:
     """无参数时列出所有 user_invocable skill。"""
     from agent_lg.cli.slash_skill import _cmd_skill
@@ -54,6 +54,7 @@ async def test_skill_list_no_args() -> None:
     assert "foo" in out and "bar" in out
 
 
+@pytest.mark.asyncio
 async def test_skill_unknown_name() -> None:
     """未知 skill name 应提示错误。"""
     from agent_lg.cli.slash_skill import _cmd_skill
@@ -65,6 +66,7 @@ async def test_skill_unknown_name() -> None:
     assert "nope" in out or "unknown" in out.lower() or "未" in out
 
 
+@pytest.mark.asyncio
 async def test_skill_user_only_ok_via_slash() -> None:
     """user_invocable=True 的 user-only skill（disable_model_invocation）可经 /skill 触发。
 
@@ -82,6 +84,7 @@ async def test_skill_user_only_ok_via_slash() -> None:
     assert "# deploy" in called_text
 
 
+@pytest.mark.asyncio
 async def test_skill_hidden_rejected() -> None:
     """user_invocable=False → /skill 拒绝，不触发 _run_turn。"""
     from agent_lg.cli.slash_skill import _cmd_skill
@@ -95,6 +98,7 @@ async def test_skill_hidden_rejected() -> None:
     repl._run_turn.assert_not_awaited()
 
 
+@pytest.mark.asyncio
 async def test_skill_no_registry() -> None:
     """registry 为 None 时打提示，不崩溃。"""
     from agent_lg.cli.slash_skill import _cmd_skill
@@ -111,6 +115,7 @@ async def test_skill_no_registry() -> None:
     assert len(out) > 0
 
 
+@pytest.mark.asyncio
 async def test_skill_empty_registry() -> None:
     """registry 空时打提示，不崩溃。"""
     from agent_lg.cli.slash_skill import _cmd_skill
@@ -121,6 +126,7 @@ async def test_skill_empty_registry() -> None:
     assert len(out) > 0
 
 
+@pytest.mark.asyncio
 async def test_skill_trigger_calls_run_turn_with_body() -> None:
     """触发已知 skill 时，_run_turn 被调用且传入含 body 的文本。"""
     from agent_lg.cli.slash_skill import _cmd_skill
@@ -134,6 +140,7 @@ async def test_skill_trigger_calls_run_turn_with_body() -> None:
     assert "do it" in called_text
 
 
+@pytest.mark.asyncio
 async def test_skill_trigger_with_args_substitution() -> None:
     """带参触发时 $ARGUMENTS 应被替换。"""
     from agent_lg.cli.slash_skill import _cmd_skill
@@ -153,6 +160,7 @@ async def test_skill_trigger_with_args_substitution() -> None:
     assert "$ARGUMENTS" not in called_text
 
 
+@pytest.mark.asyncio
 async def test_skill_list_excludes_non_user_invocable() -> None:
     """列表时 user_invocable=False 的 skill 不应出现。"""
     from agent_lg.cli.slash_skill import _cmd_skill

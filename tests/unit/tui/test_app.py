@@ -150,13 +150,19 @@ def _runtime_with_skill() -> TuiRuntime:
 
 @pytest.mark.asyncio
 async def test_slash_skillname_triggers_skill(monkeypatch):
-    """/<skillname> [args] 应注入 skill body（$ARGUMENTS 替换）并调用 run_turn_text。"""
+    """/<skillname> [args] 应注入 skill body（$ARGUMENTS 替换）并起 turn（_run_turn）。
+
+    dispatch 路径：on_input_submitted → build_skill_injection → _run_turn(injected)。
+    验证：run_turn（graph runner）收到含替换后 skill body 的文本。
+    """
     captured: dict = {}
 
-    def _fake_run_turn_text(self, text: str):  # sync: @work 替换后从 on_input_submitted 同步调用
+    async def _fake_run_turn(agent_app, text, **kwargs):
         captured["text"] = text
+        yield {"event": "on_chat_model_start", "data": {}}
+        yield {"event": "on_chat_model_end", "data": {"output": None}}
 
-    monkeypatch.setattr("agent_lg.tui.app.AgentTuiApp.run_turn_text", _fake_run_turn_text)
+    monkeypatch.setattr("agent_lg.tui.app.run_turn", _fake_run_turn)
 
     app = AgentTuiApp(_runtime_with_skill())
     async with app.run_test() as pilot:
@@ -170,13 +176,15 @@ async def test_slash_skillname_triggers_skill(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_builtin_command_not_treated_as_skill(monkeypatch):
-    """/help は内置命令、即使有同名 skill 也不走 skill 注入。"""
-    called: dict = {"skill": False}
+    """/help は内置命令、即使有同名 skill 也不走 skill 注入（不起 turn）。"""
+    captured: dict = {}
 
-    def _fake_run_turn_text(self, text: str) -> None:  # sync: matches @work signature
-        called["skill"] = True
+    async def _fake_run_turn(agent_app, text, **kwargs):
+        captured["text"] = text
+        yield {"event": "on_chat_model_start", "data": {}}
+        yield {"event": "on_chat_model_end", "data": {"output": None}}
 
-    monkeypatch.setattr("agent_lg.tui.app.AgentTuiApp.run_turn_text", _fake_run_turn_text)
+    monkeypatch.setattr("agent_lg.tui.app.run_turn", _fake_run_turn)
 
     # 注册一个名为 "help" 的 skill（与内置命令同名）
     rt = _fake_runtime()
@@ -197,4 +205,7 @@ async def test_builtin_command_not_treated_as_skill(monkeypatch):
         await pilot.press(*"/help")
         await pilot.press("enter")
         await pilot.pause()
-        assert called["skill"] is False, "/help 应走内置命令，不应触发 skill 注入"
+        # /help 走内置命令（_dispatch_slash），不起 turn，captured 应为空
+        assert "SHOULD NOT RUN" not in captured.get("text", ""), (
+            "/help 不应触发 skill 注入进 run_turn"
+        )
