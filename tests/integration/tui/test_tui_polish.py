@@ -11,8 +11,6 @@
 
 from __future__ import annotations
 
-import datetime
-import json
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -23,14 +21,12 @@ from langchain_core.messages import AIMessage
 from textual.containers import VerticalScroll
 from textual.widgets import Markdown, Static
 
-from agent_lg.archive.index import IndexStore, SessionIndexEntry
-from agent_lg.archive.paths import session_file
 from agent_lg.archive.store import JsonlSessionStore
 from agent_lg.config.settings import Settings
 from agent_lg.skills.registry import SkillRegistry
 from agent_lg.skills.spec import SkillSpec
 from agent_lg.tui.app import AgentTuiApp
-from agent_lg.tui.runtime import TuiRuntime, build_tui_runtime
+from agent_lg.tui.runtime import build_tui_runtime
 from tests.unit.graphs._fakes import FakeChatModelWithTools
 
 
@@ -49,11 +45,6 @@ def _settings(*, archive_enabled: bool = False, archive_dir: str = "") -> Settin
         archive_enabled=archive_enabled,
         archive_dir=archive_dir,
     )
-
-
-def _wait_turn_done(app: AgentTuiApp):
-    """最多等 ~3s 让 turn worker 跑完（_token 归 None）。"""
-    return 60  # 供 for-loop 使用，见各测试
 
 
 # ---------------------------------------------------------------------------
@@ -260,34 +251,42 @@ async def test_debug_thinking_mounts_separate_widget() -> None:
 
 
 def _seed_archive(archive_dir: Path, thread_id: str, title: str) -> None:
-    """在 archive_dir 写入一条 sessions.json entry + 空 .jsonl，供 /resume 列出。"""
-    # 建 threads/ 目录 + 空 .jsonl
-    tf = session_file(archive_dir, thread_id)
-    tf.parent.mkdir(parents=True, exist_ok=True)
-    tf.touch(exist_ok=True)
+    """在 archive_dir 写入一条真实会话：sessions.json entry + 非空 .jsonl（含真实 Part）。
 
-    # 写 index entry
-    now = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
-    entry = SessionIndexEntry(
-        thread_id=thread_id,
-        title=title,
-        created_at=now,
-        updated_at=now,
-        part_count=0,
-        last_part_id="",
-    )
-    index = IndexStore(archive_dir)
-    index.upsert(entry)
+    写入真实 UserText + AssistantText + TurnEnd，使 load_for_resume 返回非空 parts
+    并让 apply_to_checkpointer 可靠地完成（transcript reducer 需要至少有内容可 seed）。
+    空 .jsonl 会导致 apply 对空 list 调用 aupdate_state，虽然技术上不报错，但不能
+    可靠地证明 apply 链路正常；非空 parts 则让 apply 真实地把 transcript 写入 checkpointer。
+    """
+    from agent_lg.transcript.parts import AssistantText, TurnEnd, UserText
+    from agent_lg.archive.writer import ArchiveWriter
+
+    parts = [
+        UserText(content="hello from old session"),
+        AssistantText(content="hi there, this is the old reply"),
+        TurnEnd(reason="normal"),
+    ]
+
+    writer = ArchiveWriter(thread_id=thread_id, archive_dir=archive_dir)
+    writer.ensure_session(initial_user_input=title)
+    writer.append_new(parts)
 
 
 @pytest.mark.asyncio
 async def test_resume_modal_appears_and_thread_id_swaps() -> None:
-    """/resume → 真 archive store → ResumeModal 弹出 + 选中 → thread_id 切换。
+    """/resume → 真 archive store（非空 session）→ ResumeModal → 选中 → thread_id 切换。
 
-    使用真 JsonlSessionStore（含另一会话的 archive dir）。
+    穿真链路：
+    - 真 JsonlSessionStore + 非空 .jsonl（UserText + AssistantText + TurnEnd）
+    - 真 load_for_resume（读 JSONL + sanitize + 获锁）
+    - 真 apply_to_checkpointer（aupdate_state 把 transcript 灌入 checkpointer）
+    - 真 _on_resume_pick → run_worker(_apply_and_swap) → thread_id 切换
+
     断言路径：
-    - ResumeModal 出现（push_screen 发生）
-    - 选中 OptionList 条目后 dismiss → app.thread_id 切换到新 thread_id
+    1. ResumeModal 出现（push_screen 发生）
+    2. OptionList 含 other_tid 条目
+    3. 选中后 _apply_and_swap worker 完成（_resuming 归 False）
+    4. app.thread_id == other_tid（无条件 — apply 失败则 thread_id 不变，测试正确地失败）
     """
     from agent_lg.tui.resume_modal import ResumeModal
     from textual.widgets import OptionList
@@ -298,7 +297,7 @@ async def test_resume_modal_appears_and_thread_id_swaps() -> None:
         archive_dir = Path(tmpdir) / "archive"
         archive_dir.mkdir()
 
-        # seed 一条"其他会话"
+        # seed 一条真实"其他会话"（非空 transcript）
         other_tid = uuid4().hex
         _seed_archive(archive_dir, other_tid, "Old session")
 
@@ -306,12 +305,12 @@ async def test_resume_modal_appears_and_thread_id_swaps() -> None:
         settings = _settings(archive_enabled=True, archive_dir=str(archive_dir))
         rt = await build_tui_runtime(settings, llm=fake)
 
-        # 真 session_store（JsonlSessionStore 指向 archive_dir）
+        # 注入真 session_store（JsonlSessionStore 指向 archive_dir）
         import dataclasses
         rt = dataclasses.replace(rt, session_store=JsonlSessionStore(archive_dir))
 
         app = AgentTuiApp(rt)
-        original_tid = app.thread_id  # App 初始化后赋值
+        original_tid = app.thread_id
 
         async with app.run_test() as pilot:
             # 1. 提交 /resume
@@ -341,31 +340,26 @@ async def test_resume_modal_appears_and_thread_id_swaps() -> None:
             await pilot.press("enter")
             await pilot.pause()
 
-            # 等 ResumeModal dismiss + _on_resume_pick worker 完成（thread_id 切换）
-            for _ in range(60):
-                if not isinstance(app.screen, ResumeModal) and app.thread_id != original_tid:
+            # 等 _apply_and_swap worker 完成：_resuming 归 False 是 apply 真正跑完的信号
+            # (_resuming 在 finally 里无条件清零，成功或失败均清；thread_id 只在成功后更新)
+            for _ in range(80):
+                if not app._resuming:
                     break
                 await pilot.pause(0.05)
 
-            # 断言：ResumeModal 已 dismiss
+            # 断言 1：ResumeModal 已 dismiss
             assert not isinstance(app.screen, ResumeModal), (
                 "ResumeModal 应已 dismiss（选中后）"
             )
 
-            # 断言：thread_id 已切换（_on_resume_pick 中 apply_and_swap 完成）
-            # 注意：apply_to_checkpointer 需要有真实 transcript 才能完全成功；
-            # 但 thread_id 切换在 apply 成功后才发生。
-            # 因为 archive 里写的是空 .jsonl（无 transcript），apply 可能抛异常，
-            # 此时 thread_id 保持原值 + console 打印错误。
-            # 我们用更宽松断言：ResumeModal 出现且含正确 entry ← 已在上面断言；
-            # 若 apply 成功（空 transcript 可接受），再断言 thread_id 切换。
-            if app.thread_id != original_tid:
-                assert app.thread_id == other_tid, (
-                    f"thread_id 切换到了错误值：{app.thread_id!r}（期望 {other_tid!r}）"
-                )
-            else:
-                # apply_to_checkpointer 对空 transcript 可能失败（依赖实现）；
-                # 核心断言是 ResumeModal 出现 + 含正确 entry（已验证）。
-                # 打印提示让失败时可诊断。
-                # 这是有意的降级断言：宁可弱断言也不 mock apply 路径。
-                pass  # thread_id 未切换可能是 apply 在空 transcript 上失败，已记录原因
+            # 断言 2：thread_id 已无条件切换到 other_tid
+            # 非空 transcript 保证 apply_to_checkpointer 真实成功；
+            # 若 apply 抛异常（真回归），_apply_and_swap 打印错误且 thread_id 保持原值，
+            # 此断言会正确地失败（不再有 else: pass 逃生路径）。
+            assert app.thread_id == other_tid, (
+                f"thread_id 未切换到 other_tid：\n"
+                f"  original={original_tid!r}\n"
+                f"  current={app.thread_id!r}\n"
+                f"  expected={other_tid!r}\n"
+                f"（apply_to_checkpointer 可能失败，检查 console 输出 'resume 失败'）"
+            )
