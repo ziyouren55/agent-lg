@@ -82,6 +82,9 @@ class AgentTuiApp(App):
         self._last_call_snapshot = None
         self._last_reply_snapshot = None
         self._resume_lock_stack = None
+        # _resuming：apply_and_swap 运行期间置 True，防止新 turn 在 thread_id 切换前
+        # 读到旧值写入错误 checkpoint slot（run_worker 并发执行 vs 同步 repl await 的差异）。
+        self._resuming: bool = False
         # resume banner：run_tui 在 App 构造后设置（若 resume_loaded is not None）。
         # on_mount 检测到后打印到会话区。
         self._resume_banner: str | None = None
@@ -199,6 +202,11 @@ class AgentTuiApp(App):
         # ── 普通 turn 路径 ────────────────────────────────────────────────────
         if self._turn_worker is not None and self._turn_worker.is_running:
             return
+        # resume 进行中：apply_and_swap 尚未提交新 thread_id，拒绝新 turn 防止写错 slot。
+        if self._resuming:
+            assert self.console is not None
+            self.console.print("[dim]（resume 进行中，请稍候）[/dim]")
+            return
         log = self.query_one("#log", VerticalScroll)
         log.mount(UserMessage(text))
         log.anchor()
@@ -252,29 +260,43 @@ class AgentTuiApp(App):
 
         # apply 是 async；在同步回调里用 run_worker 在 Textual 事件循环内跑。
         # Textual 8.2.8 run_worker 接受 coroutine（awaitable）。
+        # _resuming 置 True 后在 finally 里无条件清零——防止 turn 在 thread_id
+        # 切换完成前读旧值写入错误 checkpoint slot。
         async def _apply_and_swap() -> None:
             try:
-                await apply_to_checkpointer(self._agent_app, loaded, loaded_config)
-            except Exception as exc:  # noqa: BLE001
-                # apply 失败：释放新锁，repl 状态不变（逐字对齐 repl _cmd_resume Step 2）
                 try:
-                    loaded.lock_stack.close()
-                except Exception:
-                    _logger.warning("release new resume lock failed on apply error", exc_info=True)
-                self.console.print(f"[red]resume 失败:[/red] {exc}")
-                return
-            # 全部成功 → 锁切换 + 状态更新（逐字对齐 repl _cmd_resume Step 3）
-            old = self._resume_lock_stack
-            self._resume_lock_stack = loaded.lock_stack
-            self.thread_id = loaded.thread_id
-            self.console.print(format_resume_banner(loaded))
-            # 释放旧锁放最后（确保新状态已稳定）
-            if old is not None:
+                    await apply_to_checkpointer(self._agent_app, loaded, loaded_config)
+                except Exception as exc:  # noqa: BLE001
+                    # apply 失败：释放新锁，repl 状态不变（逐字对齐 repl _cmd_resume Step 2）
+                    try:
+                        loaded.lock_stack.close()
+                    except Exception:
+                        _logger.warning("release new resume lock failed on apply error", exc_info=True)
+                    self.console.print(f"[red]resume 失败:[/red] {exc}")
+                    return
+                # 全部成功 → 锁切换 + 状态更新（逐字对齐 repl _cmd_resume Step 3）
+                old = self._resume_lock_stack
+                self._resume_lock_stack = loaded.lock_stack
+                self.thread_id = loaded.thread_id
+                # banner：单独 try/except，避免格式化异常让 flag 泄漏或状态无提示
                 try:
-                    old.close()
-                except Exception:
-                    _logger.warning("release old resume lock failed", exc_info=True)
+                    self.console.print(format_resume_banner(loaded))
+                except Exception as exc:  # noqa: BLE001
+                    _logger.warning("format_resume_banner 失败（已完成切换）", exc_info=True)
+                    self.console.print(
+                        f"[green]已切换到 {loaded.thread_id[:8]}[/green]"
+                        f" [dim](banner 格式化失败: {exc})[/dim]"
+                    )
+                # 释放旧锁放最后（确保新状态已稳定）
+                if old is not None:
+                    try:
+                        old.close()
+                    except Exception:
+                        _logger.warning("release old resume lock failed", exc_info=True)
+            finally:
+                self._resuming = False
 
+        self._resuming = True
         self.run_worker(_apply_and_swap(), exclusive=False)
 
     # ── slash dispatch worker ─────────────────────────────────────────────────

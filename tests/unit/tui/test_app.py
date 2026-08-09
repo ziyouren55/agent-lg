@@ -385,3 +385,42 @@ async def test_builtin_command_not_treated_as_skill(monkeypatch):
         assert "SHOULD NOT RUN" not in captured.get("text", ""), (
             "/help 不应触发 skill 注入进 run_turn"
         )
+
+
+# ── _resuming 竞态保护测试 ────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_resuming_flag_blocks_turn_submission(monkeypatch):
+    """_resuming=True 时提交普通输入不应起 turn worker（防 thread_id 切换前写错 slot）。
+
+    直接在 app 上设 _resuming=True（模拟 apply_and_swap 还没提交），
+    然后提交正常输入，验证 run_turn 没有被调用。
+    被测契约 = on_input_submitted 的 _resuming guard，不绕过 dispatch 路径。
+    """
+    run_turn_called: list = []
+
+    async def _fake_run_turn(agent_app, text, **kwargs):
+        run_turn_called.append(text)
+        yield {"event": "on_chat_model_start", "data": {}}
+        yield {"event": "on_chat_model_end", "data": {"output": None}}
+
+    monkeypatch.setattr("agent_lg.tui.app.run_turn", _fake_run_turn)
+
+    app = AgentTuiApp(_fake_runtime())
+    async with app.run_test() as pilot:
+        # 模拟 apply_and_swap 正在运行：_resuming = True
+        app._resuming = True
+        await pilot.press(*"hello world")
+        await pilot.press("enter")
+        await pilot.pause()
+        # run_turn 不应被调用
+        assert run_turn_called == [], (
+            f"turn should be blocked while _resuming=True; got calls: {run_turn_called}"
+        )
+        # 恢复后可以正常发消息
+        app._resuming = False
+        await pilot.press(*"hello again")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert run_turn_called, "turn should fire after _resuming is cleared"
