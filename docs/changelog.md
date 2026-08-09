@@ -1,5 +1,17 @@
 # 变更记录
 
+## 2026-08-09 — agent-lg tui 三项完善（skill 当 slash 命令 + in-session /resume + /debug 内联 thinking）
+
+`feat/agent-lg-tui-mvp` 分支：补齐迁移轮留的三个洞，全在 `tui/` 层加，复用既有前端无关逻辑（skill registry / archive resume / event_sink），核心层零改动。
+
+**skill 当 slash 命令**：`/` 补全候选除内置 slash 命令外，追加已加载的 user-invocable skill（`DropdownItem(main="/{name}", prefix=description)`，内置命令同名优先不重复）；`/<skillname> [args]` 直接触发该 skill（等价 `/skill <name> args`），内置命令永远优先。抽共享 `build_skill_injection(spec, skill_args)` 纯函数（repl `_cmd_skill` 与 tui 分派共用）+ `SkillRegistry.has_user_invocable(name)`。
+
+**in-session `/resume`**：新 `tui/resume_modal.py::ResumeModal(ModalScreen[str|None])`（Textual `OptionList` picker，thread_id 藏 `Option.id`，显 short_id/title/msgs/相对时间，ESC 取消）；`/resume` 弹 picker（`session_store.list_sessions()` 数据源，排除当前会话、按 updated_at 降序），选中 → 复用 repl `_cmd_resume` 的异常安全序列热切（`apply_to_checkpointer` 成功才切锁/thread_id/banner，失败 close 新锁不改状态，旧锁最后 close）。`_resuming` 标志防 swap 未提交时新 turn 读旧 thread_id 写错 checkpoint slot（tui `run_worker` 并发 vs repl 同步 await 的差异）。
+
+**`/debug` 内联展开 thinking**：`TuiEventSink` 加 `_debug`/`set_debug`；debug 开时 `_write_delta` 把 thinking 块（`{"type":"thinking"}`）按 delta 缓冲进 `_thinking_buf`（不入答案流），`on_chat_model_end` 时 `_flush_thinking` 把整轮 thinking 拼接成单个 Markdown blockquote、作为独立 `Markdown` widget 挂载（避免流式碎片 delta 逐个包 `> ` 成单字引用阶梯）；工具行 debug 时显完整 args（非截断）。`/debug on/off/toggle` 对齐 repl `_cmd_debug`。`_extract_text_delta` 加 `include_thinking` kwarg（保留签名，默认 False 向后兼容——thinking 缓冲改由 `_write_delta` 负责）。
+
+涉及文件：`src/agent_lg/tui/resume_modal.py`（新）、`src/agent_lg/tui/{completion,app,event_sink}.py`、`src/agent_lg/cli/slash_skill.py`、`src/agent_lg/skills/registry.py`、`tests/unit/{tui,skills,cli}/*`、`tests/integration/tui/test_tui_polish.py`（新）。
+
 ## 2026-08-09 — agent-lg tui 审批弹窗（Textual ModalScreen + interactive 姿态翻转）
 
 `feat/agent-lg-tui-mvp` 分支：给 tui 补齐权限审批交互，姿态从 `interactive=False`（降级 allow，从不审批）翻转成 `True`（ask 挂起等人）。
