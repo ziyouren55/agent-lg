@@ -17,9 +17,9 @@ def _extract_text_delta(content: object, *, include_thinking: bool = False) -> s
     """归一 chunk content（str | list[block dict]）→ 正文文本。
 
     默认只抽 type=='text' 的块；thinking / tool_use / input_json_delta 等非展示块跳过。
-    include_thinking=True 时额外收 type=='thinking' 块（debug 模式用），
-    以 Markdown 块引用前缀（`> `）区分正文——MarkdownStream 渲染为 blockquote，
-    不会像 rich markup `[dim]...[/dim]` 那样字面显示。
+    include_thinking 参数保留（向后兼容 kwarg 签名），但 thinking 不再内联到返回值——
+    streaming 路径下 thinking 以碎片 delta 到达，内联会产生一行一词的 blockquote 楼梯；
+    正确做法是由调用方（_write_delta）单独缓冲，turn 结束后一次性作为独立 widget flush。
     逻辑等价 cli/render.py::_extract_text，复制到 tui 避免跨壳层 import（见 spec §2.4）。
     """
     if isinstance(content, str):
@@ -31,15 +31,8 @@ def _extract_text_delta(content: object, *, include_thinking: bool = False) -> s
         if not isinstance(block, dict):
             parts.append(str(block))
             continue
-        t = block.get("type")
-        if t == "text":
+        if block.get("type") == "text":
             parts.append(block.get("text", ""))
-        elif include_thinking and t == "thinking":
-            think = block.get("thinking", "")
-            if think:
-                # Markdown blockquote: each line prefixed with "> "
-                quoted = "\n".join(f"> {line}" for line in think.splitlines()) + "\n"
-                parts.append(quoted)
     return "".join(parts)
 
 
@@ -58,6 +51,9 @@ class TuiEventSink:
         self._tool_start_run_ids: set[str] = set()   # 所有已见 on_tool_start run_id
         self._outer_tool_run_ids: set[str] = set()   # 外层（非嵌套）on_tool_start run_id
         self._debug: bool = False
+        # debug 模式 thinking 缓冲：按 delta 累积原始 thinking 文本，
+        # on_chat_model_end 时一次性作为独立 Markdown widget flush（避免流式碎片 blockquote）。
+        self._thinking_buf: list[str] = []
 
     def set_debug(self, on: bool) -> None:
         """切换 debug：开时 thinking 块内联 + 工具行显完整 args。"""
@@ -66,21 +62,25 @@ class TuiEventSink:
     async def handle(self, event: dict) -> None:
         kind = event.get("event")
         if kind == "on_chat_model_start":
+            self._thinking_buf.clear()
             self._reset_tool_dedup()
             await self._start_stream()
         elif kind == "on_chat_model_stream":
             await self._write_delta(event)
         elif kind == "on_chat_model_end":
             await self._stop_stream()
+            await self._flush_thinking()
         elif kind == "on_tool_start":
             self._track_tool_start(event)
         elif kind == "on_tool_end":
             await self._mount_tool_line(event)
         elif kind == "on_cancelled":
             await self._stop_stream()
+            self._thinking_buf.clear()
             await self._mount_notice("[yellow]⋯ 已取消[/yellow]")
         elif kind == "on_recursion_limit":
             await self._stop_stream()
+            self._thinking_buf.clear()
             content = str(event.get("data", {}).get("content", "已达最大推理步数，本轮中止。"))
             await self._mount_notice(f"[red]{content}[/red]")
         # 其他 event 忽略
@@ -145,15 +145,43 @@ class TuiEventSink:
     async def _write_delta(self, event: dict) -> None:
         chunk = event.get("data", {}).get("chunk")
         content = getattr(chunk, "content", "") if chunk is not None else ""
-        delta = _extract_text_delta(content, include_thinking=self._debug)
+        delta = _extract_text_delta(content)
         if delta and self._stream is not None:
             await self._stream.write(delta)
+        # debug 模式：额外缓冲 thinking 文本（原始，不加前缀）；
+        # 流式 thinking 以碎片 delta 到达，不可内联——turn 结束统一 flush。
+        if self._debug and isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "thinking":
+                    think = block.get("thinking", "")
+                    if think:
+                        self._thinking_buf.append(think)
 
     async def _stop_stream(self) -> None:
         if self._stream is not None:
             await self._stream.stop()
         self._stream = None
         self._current_md = None
+
+    async def _flush_thinking(self) -> None:
+        """debug モード：turn 終了時に thinking バッファを独立した Markdown widget として mount。
+
+        streaming 路径下 thinking 以碎片 delta 到达；逐 delta 加 blockquote 前缀会产生
+        一行一词的 blockquote 楼梯。此方法在 on_chat_model_end 时将整个 turn 累积的
+        thinking 文本拼接为完整段落，再统一格式化为 Markdown blockquote，作为独立 widget
+        挂载——答案 MarkdownStream 保持纯文本，thinking 是分离的有标签块。
+        """
+        if not self._debug or not self._thinking_buf:
+            self._thinking_buf.clear()
+            return
+        full = "".join(self._thinking_buf)
+        self._thinking_buf.clear()
+        # Format as Markdown blockquote (one cohesive block, not per-delta fragments)
+        quoted = "\n".join(f"> {line}" for line in full.splitlines())
+        thinking_md = f"*— thinking —*\n\n{quoted}\n"
+        thinking_widget = Markdown(thinking_md)
+        await self._container.mount(thinking_widget)
+        self._container.anchor()
 
     async def _mount_tool_line(self, event: dict) -> None:
         """只对外层 on_tool_end 挂 ToolCallLine（去重 wrap_tool 双发）。

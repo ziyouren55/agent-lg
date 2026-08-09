@@ -37,9 +37,13 @@ def test_include_thinking_collects_thinking_blocks():
     ]
     # 默认不含 thinking（现有行为，向后兼容）
     assert _extract_text_delta(content) == "答"
-    # include_thinking=True → thinking 也收（带某种可区分标记）
+    # include_thinking kwarg 保留向后兼容签名，但 _extract_text_delta 本身不内联 thinking——
+    # streaming 路径下 thinking 碎片化到达，须由 TuiEventSink._thinking_buf 缓冲后统一 flush。
+    # 函数始终只返回 type=='text' 内容，kwarg 不改变返回值。
     out = _extract_text_delta(content, include_thinking=True)
-    assert "答" in out and "内心" in out
+    assert "答" in out
+    # thinking text NOT in the return value — buffered by sink instead
+    assert "内心" not in out
 
 
 def test_include_thinking_empty_thinking_skipped():

@@ -399,9 +399,18 @@ def _thinking_chunk(text_part: str, thinking_part: str) -> dict:
     return {"event": "on_chat_model_stream", "data": {"chunk": chunk}}
 
 
+def _thinking_only_chunk(thinking_part: str) -> dict:
+    """on_chat_model_stream with only a thinking block (no text)."""
+    from types import SimpleNamespace
+    chunk = SimpleNamespace(content=[
+        {"type": "thinking", "thinking": thinking_part, "index": 0},
+    ])
+    return {"event": "on_chat_model_stream", "data": {"chunk": chunk}}
+
+
 @pytest.mark.asyncio
 async def test_debug_off_skips_thinking():
-    """debug 默认 off：含 thinking 块的 stream → MarkdownStream 收不到 thinking 文本。"""
+    """debug 默认 off：含 thinking 块的 stream → 不挂 thinking widget，无 thinking 文本。"""
     app = _Harness()
     async with app.run_test() as pilot:
         log = app.query_one("#log", VerticalScroll)
@@ -413,19 +422,22 @@ async def test_debug_off_skips_thinking():
         await sink.handle(_end())
         await pilot.pause()
 
-        # The Markdown widget should have rendered without thinking text
+        # Only the answer Markdown widget; no thinking widget
         md_widgets = log.query(Markdown)
         assert len(md_widgets) == 1
-        # Check the markdown source doesn't contain thinking text
-        # MarkdownStream accumulates into the Markdown widget's _markdown attribute
         md = md_widgets.first()
         rendered_src = getattr(md, "_markdown", "") or ""
         assert "这是内心独白" not in rendered_src
+        assert sink._thinking_buf == []
 
 
 @pytest.mark.asyncio
-async def test_debug_on_includes_thinking():
-    """debug on 时：含 thinking 块的 stream → MarkdownStream 包含 thinking 文本。"""
+async def test_debug_on_includes_thinking_as_separate_widget():
+    """debug on 时：thinking 以独立 Markdown widget 挂载（不进答案流）。
+
+    回归测试：模拟真实 streaming 路径——thinking 以多个小碎片 delta 到达，
+    turn 结束后 flush 应重组为一个完整 blockquote 块，不是每 delta 一行的楼梯。
+    """
     app = _Harness()
     async with app.run_test() as pilot:
         log = app.query_one("#log", VerticalScroll)
@@ -434,15 +446,32 @@ async def test_debug_on_includes_thinking():
         assert sink._debug is True
 
         await sink.handle(_start())
-        await sink.handle(_thinking_chunk("答案", "这是内心独白"))
+        await sink.handle(_text_chunk("答案"))
+        # Feed multiple small thinking fragments (simulating real streaming fragmentation)
+        await sink.handle(_thinking_only_chunk("这是"))
+        await sink.handle(_thinking_only_chunk("内心"))
+        await sink.handle(_thinking_only_chunk("独白"))
+        await sink.handle(_thinking_only_chunk("，分段到达"))
         await sink.handle(_end())
         await pilot.pause()
 
         md_widgets = log.query(Markdown)
-        assert len(md_widgets) == 1
-        md = md_widgets.first()
-        rendered_src = getattr(md, "_markdown", "") or ""
-        assert "这是内心独白" in rendered_src
+        # Expect 2 Markdown widgets: answer + thinking
+        assert len(md_widgets) == 2, (
+            f"debug on: expected 2 Markdown widgets (answer + thinking), got {len(md_widgets)}"
+        )
+        # All thinking fragments must appear in the mounted thinking widget
+        all_sources = [getattr(w, "_markdown", "") or "" for w in md_widgets]
+        thinking_src = "\n".join(all_sources)
+        for fragment in ("这是", "内心", "独白", "分段到达"):
+            assert fragment in thinking_src, (
+                f"thinking fragment {fragment!r} missing from widget sources: {all_sources}"
+            )
+        # Thinking must NOT be in the answer stream (first widget)
+        answer_src = getattr(md_widgets.first(), "_markdown", "") or ""
+        assert "这是" not in answer_src, "thinking must not bleed into the answer stream"
+        # Buffer must be cleared after flush
+        assert sink._thinking_buf == []
 
 
 @pytest.mark.asyncio
