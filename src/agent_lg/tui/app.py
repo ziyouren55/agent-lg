@@ -128,7 +128,9 @@ class AgentTuiApp(App):
         yield Input(id="prompt", placeholder="输入消息，回车发送")
         yield TuiAutoComplete(
             target="#prompt",
-            candidates=make_tui_candidates(self._autocomplete_root),
+            candidates=make_tui_candidates(
+                self._autocomplete_root, skill_registry=self._skill_registry
+            ),
             prevent_default_enter=False,  # Enter 始终提交 Input；Tab 用于选补全项
         )
         yield Static("", id="status")

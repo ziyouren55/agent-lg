@@ -43,3 +43,17 @@ def test_list_specs_snapshot() -> None:
     reg.register(_spec("b"))
     names = {s.name for s in reg.list_specs()}
     assert names == {"a", "b"}
+
+
+def _spec_ui(name: str, *, user_invocable: bool = True) -> SkillSpec:
+    return SkillSpec(name=name, description=f"{name} desc", body="B",
+                     base_dir=Path("/tmp"), user_invocable=user_invocable)
+
+
+def test_has_user_invocable() -> None:
+    reg = SkillRegistry()
+    reg.register(_spec_ui("alpha"))
+    reg.register(_spec_ui("beta", user_invocable=False))
+    assert reg.has_user_invocable("alpha") is True
+    assert reg.has_user_invocable("beta") is False       # 存在但不可手动触发
+    assert reg.has_user_invocable("nope") is False        # 不存在

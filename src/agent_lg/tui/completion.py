@@ -10,7 +10,7 @@ iter_attachment_files 是纯函数,直接复用。
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from textual.widgets import Input
 from textual_autocomplete import AutoComplete, DropdownItem, TargetState
@@ -18,13 +18,16 @@ from textual_autocomplete import AutoComplete, DropdownItem, TargetState
 from agent_lg.cli import slash
 from agent_lg.cli.completion import iter_attachment_files
 
+if TYPE_CHECKING:
+    from agent_lg.skills.registry import SkillRegistry
+
 
 # ---------------------------------------------------------------------------
 # 候选源工厂
 # ---------------------------------------------------------------------------
 
 def make_tui_candidates(
-    root: Path, file_limit: int = 500
+    root: Path, file_limit: int = 500, skill_registry: "SkillRegistry | None" = None
 ) -> Callable[[TargetState], list[DropdownItem]]:
     """返回 textual-autocomplete 候选源 callable。
 
@@ -42,9 +45,16 @@ def make_tui_candidates(
         if stripped.startswith("/") and " " not in stripped:
             prefix = stripped[1:]
             out: list[DropdownItem] = []
+            builtin = set(slash.command_names())
             for name in slash.command_names():
                 if name.startswith(prefix):
                     out.append(DropdownItem(main=f"/{name}", prefix=slash.help_for(name)))
+            if skill_registry is not None:
+                for spec in skill_registry.list_specs():
+                    if not spec.user_invocable or spec.name in builtin:
+                        continue
+                    if spec.name.startswith(prefix):
+                        out.append(DropdownItem(main=f"/{spec.name}", prefix=spec.description))
             return out
         at = text.rfind("@")
         if at != -1:

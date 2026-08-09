@@ -38,6 +38,14 @@ class SkillRegistry:
                 f"unknown skill: {name!r}. available: {sorted(self._specs)}"
             ) from None
 
+    def has_user_invocable(self, name: str) -> bool:
+        """name 是否为已注册且可手动触发（user_invocable）的 skill。
+
+        用于 /<skillname> 直触发分派与补全——避免异常控制流（不用 get() try/except）。
+        """
+        spec = self._specs.get(name)
+        return spec is not None and spec.user_invocable
+
     def list_specs(self) -> list[SkillSpec]:
         """返回快照。"""
         return list(self._specs.values())

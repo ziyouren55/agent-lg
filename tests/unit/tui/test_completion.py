@@ -119,3 +119,56 @@ async def test_dropdown_at_file_shows_candidate(tmp_path):
         assert any("pic.png" in p for p in prompts), (
             f"@pic dropdown 没有 pic.png，实际: {prompts}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Skill 补全测试（Task 1 新增）
+# ---------------------------------------------------------------------------
+
+from agent_lg.skills.registry import SkillRegistry
+from agent_lg.skills.spec import SkillSpec
+
+
+def _reg() -> SkillRegistry:
+    reg = SkillRegistry()
+    reg.register(SkillSpec(name="mytool", description="my tool desc", body="B",
+                           base_dir=Path("/tmp"), user_invocable=True))
+    reg.register(SkillSpec(name="hidden", description="hidden", body="B",
+                           base_dir=Path("/tmp"), user_invocable=False))
+    return reg
+
+
+def _ts(text: str) -> TargetState:
+    return TargetState(text=text, cursor_position=len(text))
+
+
+def test_slash_completion_includes_user_invocable_skills():
+    cand = make_tui_candidates(Path("/tmp"), skill_registry=_reg())
+    items = cand(_ts("/my"))
+    mains = [i.main for i in items]
+    assert "/mytool" in mains                    # user-invocable skill 出现
+    # description 作为 prefix 提示
+    my = next(i for i in items if i.main == "/mytool")
+    assert "my tool desc" in str(my.prefix)
+
+
+def test_slash_completion_excludes_hidden_skill():
+    cand = make_tui_candidates(Path("/tmp"), skill_registry=_reg())
+    mains = [i.main for i in cand(_ts("/hid"))]
+    assert "/hidden" not in mains                 # user_invocable=False 不出现
+
+
+def test_builtin_command_not_shadowed_by_skill():
+    # 构造一个与内置命令同名的 skill（如 "help"），补全里内置优先、不重复
+    reg = SkillRegistry()
+    reg.register(SkillSpec(name="help", description="skill help", body="B",
+                           base_dir=Path("/tmp"), user_invocable=True))
+    cand = make_tui_candidates(Path("/tmp"), skill_registry=reg)
+    mains = [i.main for i in cand(_ts("/help"))]
+    assert mains.count("/help") == 1              # 只出现一次（内置），不因 skill 重复
+
+
+def test_no_registry_still_lists_builtin():
+    cand = make_tui_candidates(Path("/tmp"), skill_registry=None)
+    mains = [i.main for i in cand(_ts("/he"))]
+    assert "/help" in mains                        # registry=None 不崩，内置照常
