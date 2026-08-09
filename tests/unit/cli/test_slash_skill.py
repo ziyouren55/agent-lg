@@ -162,3 +162,31 @@ async def test_skill_list_excludes_non_user_invocable() -> None:
     out = repl._skill_buf.getvalue()
     assert "visible" in out
     assert "hidden" not in out
+
+
+# ── build_skill_injection 纯函数测试 ────────────────────────────────────────
+
+
+def _injection_spec() -> SkillSpec:
+    return SkillSpec(
+        name="s",
+        description="d",
+        body="do $ARGUMENTS now",
+        base_dir=Path("/tmp/skills/s"),
+        user_invocable=True,
+    )
+
+
+def test_injection_substitutes_arguments() -> None:
+    from agent_lg.cli.slash_skill import build_skill_injection
+
+    out = build_skill_injection(_injection_spec(), "foo bar")
+    assert "do foo bar now" in out
+    assert "Base directory for this skill: /tmp/skills/s" in out
+
+
+def test_injection_no_args_leaves_placeholder_untouched() -> None:
+    from agent_lg.cli.slash_skill import build_skill_injection
+
+    out = build_skill_injection(_injection_spec(), None)
+    assert "do $ARGUMENTS now" in out  # 无 args 不替换

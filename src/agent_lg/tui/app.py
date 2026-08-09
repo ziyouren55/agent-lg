@@ -181,6 +181,22 @@ class AgentTuiApp(App):
                     "[bold]agent-lg tui --resume[/bold] 在启动时 resume。[/yellow]"
                 )
                 return
+            # skill 直触发：/<skillname> [args] 等价 /skill <name> args。
+            # 内置命令优先（first in command_names() 时不当 skill）。
+            from agent_lg.cli.slash import command_names
+            first = text[1:].split()[0] if text[1:].split() else ""
+            reg = self._skill_registry
+            if (
+                first
+                and first not in command_names()
+                and reg is not None
+                and reg.has_user_invocable(first)
+            ):
+                from agent_lg.cli.slash_skill import build_skill_injection
+                rest = text[1 + len(first):].strip()
+                injected = build_skill_injection(reg.get(first), rest or None)
+                self._turn_worker = self.run_turn_text(injected)
+                return
             # 其余 slash 命令走 dispatch worker
             self._dispatch_slash(text)
             return
@@ -221,13 +237,13 @@ class AgentTuiApp(App):
 
     # ── SlashContext.run_turn_text (/skill 桥) ─────────────────────────────────
 
+    @work(exclusive=False, exit_on_error=False)
     async def run_turn_text(self, text: str) -> None:
         """/skill 桥：把 text 作为一轮用户输入起 turn worker。
 
-        dispatch 在 worker 里跑，不能再 await @work 方法（会死锁），
-        所以直接 call_from_thread 确保 Textual 在 UI 线程里起 worker。
-        实际上 dispatch 已经在 Textual worker（asyncio event loop）里运行，
-        直接调用 _run_turn 即可——它是 @work 装饰的 async 方法，同步返回 Worker。
+        @work 装饰：同步调用返回 Worker（供 on_input_submitted 的 /<skillname> 分支
+        赋给 _turn_worker，对齐 _run_turn 的调用方式）。
+        dispatch 里经 _inject_and_run 调用时也直接 call（不 await）。
         """
         log = self.query_one("#log", VerticalScroll)
         log.mount(UserMessage(text))

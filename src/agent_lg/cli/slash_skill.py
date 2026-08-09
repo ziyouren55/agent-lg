@@ -13,11 +13,23 @@ from typing import TYPE_CHECKING
 from rich.table import Table
 
 from agent_lg.cli.slash import _register
+from agent_lg.skills.spec import SkillSpec
 
 if TYPE_CHECKING:
     from agent_lg.cli.repl import Repl
 
 _logger = logging.getLogger(__name__)
+
+
+def build_skill_injection(spec: SkillSpec, skill_args: str | None) -> str:
+    """SkillSpec + args → 注入文本（$ARGUMENTS 替换 + base_dir 前缀）。
+
+    供 /skill <name> 与 tui /<skillname> 共用。抽自 _cmd_skill 原有逻辑，行为等价。
+    """
+    body = spec.body
+    if skill_args:
+        body = body.replace("$ARGUMENTS", skill_args)
+    return f"Base directory for this skill: {spec.base_dir}\n\n{body}"
 
 
 @_register("skill", "skill 管理；/skill 列表，/skill <name> [args] 手动触发")
@@ -56,10 +68,7 @@ async def _cmd_skill(repl: "Repl", args: list[str]) -> bool:
         )
         return False
 
-    body = spec.body
-    if skill_args:
-        body = body.replace("$ARGUMENTS", skill_args)
-    injected = f"Base directory for this skill: {spec.base_dir}\n\n{body}"
+    injected = build_skill_injection(spec, skill_args)
 
     # 触发：把 injected 作为一轮用户输入喂 repl._run_turn（controller 已确认接口）。
     await _inject_and_run(repl, injected)
@@ -70,17 +79,22 @@ async def _inject_and_run(repl: "Repl", text: str) -> None:
     """把 text 作为一轮用户输入触发 run_turn。
 
     两种前端桥：
-    - tui（AgentTuiApp）：暴露 run_turn_text(text)，它启动一个 @work worker。
-      @work 方法在 Textual worker 里只能同步触发（返回 Worker），不能再 await，
-      所以用该桥而非直接调 _run_turn。
+    - tui（AgentTuiApp）：run_turn_text 是 @work 装饰方法，同步调用返回 Worker。
+      从 Textual worker（_dispatch_slash）里调时不能再 await @work（会死锁），
+      直接同步 call 即可。
     - repl（Repl）：_run_turn(prompt, token) 是 2-arg 协程，直接 await。
+    - 测试 fake：run_turn_text 可能是普通 async def（而非 @work 包装），
+      此时需要 await；用 inspect.iscoroutinefunction 区分。
 
     判断依据：hasattr(ctx, "run_turn_text")——tui 专属桥方法；
     repl 没有该方法，走 _run_turn(text, token) 旧路径。
     """
     if hasattr(repl, "run_turn_text"):
-        # tui 路径：run_turn_text 起 @work worker，内部调 _run_turn(text)
-        await repl.run_turn_text(text)  # type: ignore[union-attr]
+        import inspect
+        result = repl.run_turn_text(text)  # type: ignore[union-attr]
+        # @work 方法返回 Worker（不可 await）；plain async def 返回 coroutine（需 await）。
+        if inspect.iscoroutine(result):
+            await result
         return
 
     # repl 路径：_run_turn(prompt, token) 是 2-arg 协程

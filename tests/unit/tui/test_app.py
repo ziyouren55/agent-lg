@@ -4,6 +4,7 @@ turn worker 里的 run_turn 用假 async gen 注入（假的是上游 agent 产�
 不是 sink 渲染契约本身 → 不违反红线1；渲染契约在 test_event_sink 测）。
 """
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +13,8 @@ from agent_lg.archive.store import NullSessionStore
 from agent_lg.config.settings import Settings
 from agent_lg.media.blob import FileBlobStore
 from agent_lg.runtime.recursion import RuntimeRecursionConfig
+from agent_lg.skills.registry import SkillRegistry
+from agent_lg.skills.spec import SkillSpec
 from agent_lg.tui.app import AgentTuiApp
 from agent_lg.tui.runtime import TuiRuntime
 from agent_lg.tui.widgets import UserMessage
@@ -122,3 +125,76 @@ async def test_escape_mid_stream_stops_stream_no_leak(monkeypatch):
         assert tui_app._sink._stream is None, (
             "ESC mid-stream 后仍有残留的 MarkdownStream：后台任务泄漏"
         )
+
+
+# ── /<skillname> 直触发测试 ───────────────────────────────────────────────────
+
+
+def _runtime_with_skill() -> TuiRuntime:
+    """_fake_runtime() + 含 user-invocable skill 的 SkillRegistry。"""
+    rt = _fake_runtime()
+    reg = SkillRegistry()
+    reg.register(
+        SkillSpec(
+            name="mytool",
+            description="d",
+            body="SKILL BODY $ARGUMENTS",
+            base_dir=Path("/tmp/s"),
+            user_invocable=True,
+        )
+    )
+    # TuiRuntime 是 dataclass，skill_registry 字段默认 None——直接 setattr 覆盖
+    object.__setattr__(rt, "skill_registry", reg)
+    return rt
+
+
+@pytest.mark.asyncio
+async def test_slash_skillname_triggers_skill(monkeypatch):
+    """/<skillname> [args] 应注入 skill body（$ARGUMENTS 替换）并调用 run_turn_text。"""
+    captured: dict = {}
+
+    def _fake_run_turn_text(self, text: str):  # sync: @work 替换后从 on_input_submitted 同步调用
+        captured["text"] = text
+
+    monkeypatch.setattr("agent_lg.tui.app.AgentTuiApp.run_turn_text", _fake_run_turn_text)
+
+    app = AgentTuiApp(_runtime_with_skill())
+    async with app.run_test() as pilot:
+        await pilot.press(*"/mytool foo")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "SKILL BODY foo" in captured.get("text", ""), (
+            f"expected skill body with substituted args; got: {captured.get('text')!r}"
+        )
+
+
+@pytest.mark.asyncio
+async def test_builtin_command_not_treated_as_skill(monkeypatch):
+    """/help は内置命令、即使有同名 skill 也不走 skill 注入。"""
+    called: dict = {"skill": False}
+
+    def _fake_run_turn_text(self, text: str) -> None:  # sync: matches @work signature
+        called["skill"] = True
+
+    monkeypatch.setattr("agent_lg.tui.app.AgentTuiApp.run_turn_text", _fake_run_turn_text)
+
+    # 注册一个名为 "help" 的 skill（与内置命令同名）
+    rt = _fake_runtime()
+    reg = SkillRegistry()
+    reg.register(
+        SkillSpec(
+            name="help",
+            description="shadow",
+            body="SHOULD NOT RUN",
+            base_dir=Path("/tmp/help"),
+            user_invocable=True,
+        )
+    )
+    object.__setattr__(rt, "skill_registry", reg)
+
+    app = AgentTuiApp(rt)
+    async with app.run_test() as pilot:
+        await pilot.press(*"/help")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert called["skill"] is False, "/help 应走内置命令，不应触发 skill 注入"
