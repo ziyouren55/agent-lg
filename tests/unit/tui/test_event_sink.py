@@ -382,3 +382,121 @@ async def test_fallback_no_start_str_output_no_line():
         assert len(lines) == 0, (
             f"fallback: str output 不应挂 ToolCallLine，实际得到 {len(lines)} 个"
         )
+
+
+# ===========================================================================
+# Debug mode tests (Task 4)
+# ===========================================================================
+
+
+def _thinking_chunk(text_part: str, thinking_part: str) -> dict:
+    """on_chat_model_stream with both text and thinking blocks."""
+    from types import SimpleNamespace
+    chunk = SimpleNamespace(content=[
+        {"type": "text", "text": text_part, "index": 0},
+        {"type": "thinking", "thinking": thinking_part, "index": 1},
+    ])
+    return {"event": "on_chat_model_stream", "data": {"chunk": chunk}}
+
+
+@pytest.mark.asyncio
+async def test_debug_off_skips_thinking():
+    """debug 默认 off：含 thinking 块的 stream → MarkdownStream 收不到 thinking 文本。"""
+    app = _Harness()
+    async with app.run_test() as pilot:
+        log = app.query_one("#log", VerticalScroll)
+        sink = TuiEventSink(log)
+        assert sink._debug is False
+
+        await sink.handle(_start())
+        await sink.handle(_thinking_chunk("答案", "这是内心独白"))
+        await sink.handle(_end())
+        await pilot.pause()
+
+        # The Markdown widget should have rendered without thinking text
+        md_widgets = log.query(Markdown)
+        assert len(md_widgets) == 1
+        # Check the markdown source doesn't contain thinking text
+        # MarkdownStream accumulates into the Markdown widget's _markdown attribute
+        md = md_widgets.first()
+        rendered_src = getattr(md, "_markdown", "") or ""
+        assert "这是内心独白" not in rendered_src
+
+
+@pytest.mark.asyncio
+async def test_debug_on_includes_thinking():
+    """debug on 时：含 thinking 块的 stream → MarkdownStream 包含 thinking 文本。"""
+    app = _Harness()
+    async with app.run_test() as pilot:
+        log = app.query_one("#log", VerticalScroll)
+        sink = TuiEventSink(log)
+        sink.set_debug(True)
+        assert sink._debug is True
+
+        await sink.handle(_start())
+        await sink.handle(_thinking_chunk("答案", "这是内心独白"))
+        await sink.handle(_end())
+        await pilot.pause()
+
+        md_widgets = log.query(Markdown)
+        assert len(md_widgets) == 1
+        md = md_widgets.first()
+        rendered_src = getattr(md, "_markdown", "") or ""
+        assert "这是内心独白" in rendered_src
+
+
+@pytest.mark.asyncio
+async def test_set_debug_toggle():
+    """set_debug 正确切换 _debug 状态。"""
+    app = _Harness()
+    async with app.run_test() as pilot:
+        log = app.query_one("#log", VerticalScroll)
+        sink = TuiEventSink(log)
+        assert sink._debug is False
+        sink.set_debug(True)
+        assert sink._debug is True
+        sink.set_debug(False)
+        assert sink._debug is False
+
+
+@pytest.mark.asyncio
+async def test_debug_on_tool_line_not_truncated():
+    """debug on 时，tool output 超过 80 字符不截断。"""
+    long_content = "x" * 200
+    app = _Harness()
+    async with app.run_test() as pilot:
+        log = app.query_one("#log", VerticalScroll)
+        sink = TuiEventSink(log)
+        sink.set_debug(True)
+
+        await sink.handle(_tool_end_no_start("read_file", long_content))
+        await pilot.pause()
+
+        lines = log.query(ToolCallLine)
+        assert len(lines) == 1
+        # ToolCallLine stores summary; access via render or internal attr
+        line = lines.first()
+        rendered = str(line.render())
+        # The summary should contain more than 80 chars of 'x'
+        assert "x" * 81 in rendered
+
+
+@pytest.mark.asyncio
+async def test_debug_off_tool_line_truncated():
+    """debug off（默认）时，tool output 超过 80 字符被截断。"""
+    long_content = "x" * 200
+    app = _Harness()
+    async with app.run_test() as pilot:
+        log = app.query_one("#log", VerticalScroll)
+        sink = TuiEventSink(log)
+        # debug is off by default
+
+        await sink.handle(_tool_end_no_start("read_file", long_content))
+        await pilot.pause()
+
+        lines = log.query(ToolCallLine)
+        assert len(lines) == 1
+        line = lines.first()
+        rendered = str(line.render())
+        # With truncation at 80, we should NOT have 81 consecutive x's
+        assert "x" * 81 not in rendered

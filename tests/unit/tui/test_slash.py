@@ -40,16 +40,20 @@ async def test_slash_help_outputs_to_log():
 
 @pytest.mark.asyncio
 async def test_slash_debug_on_intercepted():
-    """/debug on (and /debug off) must show "不支持" notice, NOT an AttributeError."""
+    """/debug on sets debug mode and prints confirmation; must NOT crash with AttributeError."""
     rt = await build_tui_runtime(_settings(), llm=FakeListChatModel(responses=["x"]))
     app = AgentTuiApp(rt)
     async with app.run_test() as pilot:
         app.query_one("#prompt").value = "/debug on"
         await pilot.press("enter")
         await pilot.pause()
+        # _sink._debug must be True after /debug on
+        assert app._sink is not None
+        assert app._sink._debug is True
         log = app.query_one("#log", VerticalScroll)
         texts = " ".join(str(w.render()) for w in log.query(Static))
-        assert "不支持" in texts, f"expected '不支持' in log, got: {texts!r}"
+        # Confirmation line must appear; must not crash
+        assert "debug" in texts.lower(), f"expected debug confirmation in log, got: {texts!r}"
         assert "AttributeError" not in texts, f"unexpected AttributeError in log: {texts!r}"
 
 

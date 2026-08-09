@@ -168,7 +168,22 @@ class AgentTuiApp(App):
             # /debug：tui 无 renderer，拦截自理（含 /debug on / /debug off）
             if text.split()[0] == "/debug":
                 assert self.console is not None
-                self.console.print("[yellow]tui 暂不支持 /debug 面板(后续)[/yellow]")
+                parts = text.split()
+                arg = parts[1] if len(parts) > 1 else None
+                if arg == "on":
+                    new = True
+                elif arg == "off":
+                    new = False
+                elif arg is None:
+                    new = not (self._sink._debug if self._sink else False)
+                else:
+                    self.console.print(
+                        f"[red]/debug 参数无效：{arg}[/red]（用法：/debug [on|off]）"
+                    )
+                    return
+                if self._sink is not None:
+                    self._sink.set_debug(new)
+                self.console.print(f"[dim]（debug = {'on' if new else 'off'}）[/dim]")
                 return
             # /clear：tui 专属清理（通用 slash._cmd_clear 会访问 renderer_factory）
             if text.split()[0] == "/clear":

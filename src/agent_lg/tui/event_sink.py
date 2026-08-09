@@ -13,10 +13,13 @@ from textual.widgets.markdown import MarkdownStream
 from agent_lg.tui.widgets import ToolCallLine
 
 
-def _extract_text_delta(content: object) -> str:
+def _extract_text_delta(content: object, *, include_thinking: bool = False) -> str:
     """归一 chunk content（str | list[block dict]）→ 正文文本。
 
-    只抽 type=='text' 的块；thinking / tool_use / input_json_delta 等非展示块跳过。
+    默认只抽 type=='text' 的块；thinking / tool_use / input_json_delta 等非展示块跳过。
+    include_thinking=True 时额外收 type=='thinking' 块（debug 模式用），
+    以 Markdown 块引用前缀（`> `）区分正文——MarkdownStream 渲染为 blockquote，
+    不会像 rich markup `[dim]...[/dim]` 那样字面显示。
     逻辑等价 cli/render.py::_extract_text，复制到 tui 避免跨壳层 import（见 spec §2.4）。
     """
     if isinstance(content, str):
@@ -28,8 +31,15 @@ def _extract_text_delta(content: object) -> str:
         if not isinstance(block, dict):
             parts.append(str(block))
             continue
-        if block.get("type") == "text":
+        t = block.get("type")
+        if t == "text":
             parts.append(block.get("text", ""))
+        elif include_thinking and t == "thinking":
+            think = block.get("thinking", "")
+            if think:
+                # Markdown blockquote: each line prefixed with "> "
+                quoted = "\n".join(f"> {line}" for line in think.splitlines()) + "\n"
+                parts.append(quoted)
     return "".join(parts)
 
 
@@ -47,6 +57,11 @@ class TuiEventSink:
         # 详见 _track_tool_start 注释。
         self._tool_start_run_ids: set[str] = set()   # 所有已见 on_tool_start run_id
         self._outer_tool_run_ids: set[str] = set()   # 外层（非嵌套）on_tool_start run_id
+        self._debug: bool = False
+
+    def set_debug(self, on: bool) -> None:
+        """切换 debug：开时 thinking 块内联 + 工具行显完整 args。"""
+        self._debug = on
 
     async def handle(self, event: dict) -> None:
         kind = event.get("event")
@@ -130,7 +145,7 @@ class TuiEventSink:
     async def _write_delta(self, event: dict) -> None:
         chunk = event.get("data", {}).get("chunk")
         content = getattr(chunk, "content", "") if chunk is not None else ""
-        delta = _extract_text_delta(content)
+        delta = _extract_text_delta(content, include_thinking=self._debug)
         if delta and self._stream is not None:
             await self._stream.write(delta)
 
@@ -169,9 +184,9 @@ class TuiEventSink:
         if isinstance(output, ToolMessage):
             raw = output.content
             if isinstance(raw, str):
-                summary = raw.replace("\n", " ")[:80]
+                summary = raw.replace("\n", " ") if self._debug else raw.replace("\n", " ")[:80]
         elif output is not None:
-            summary = str(output).replace("\n", " ")[:80]
+            summary = str(output).replace("\n", " ") if self._debug else str(output).replace("\n", " ")[:80]
         await self._container.mount(ToolCallLine(name, summary))
         self._container.anchor()
 

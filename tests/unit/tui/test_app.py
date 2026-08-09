@@ -424,3 +424,61 @@ async def test_resuming_flag_blocks_turn_submission(monkeypatch):
         await pilot.press("enter")
         await pilot.pause()
         assert run_turn_called, "turn should fire after _resuming is cleared"
+
+
+# ── /debug 分派测试 ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_debug_toggle(monkeypatch):
+    """/debug on/off/toggle 正确驱动 _sink._debug。"""
+    async def _fake_run_turn(agent_app, text, **kwargs):
+        yield {"event": "on_chat_model_start", "data": {}}
+        yield {"event": "on_chat_model_end", "data": {"output": None}}
+
+    monkeypatch.setattr("agent_lg.tui.app.run_turn", _fake_run_turn)
+
+    app = AgentTuiApp(_fake_runtime())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app._sink is not None
+        assert app._sink._debug is False
+
+        # /debug on → True
+        await pilot.press(*"/debug on")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app._sink._debug is True
+
+        # /debug off → False
+        await pilot.press(*"/debug off")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app._sink._debug is False
+
+        # /debug (no arg) → toggle: False→True
+        await pilot.press(*"/debug")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app._sink._debug is True
+
+
+@pytest.mark.asyncio
+async def test_debug_invalid_arg_prints_error(monkeypatch):
+    """/debug <invalid> 打印错误行，不改变 _debug 状态。"""
+    async def _fake_run_turn(agent_app, text, **kwargs):
+        yield {"event": "on_chat_model_start", "data": {}}
+        yield {"event": "on_chat_model_end", "data": {"output": None}}
+
+    monkeypatch.setattr("agent_lg.tui.app.run_turn", _fake_run_turn)
+
+    app = AgentTuiApp(_fake_runtime())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app._sink._debug is False
+
+        await pilot.press(*"/debug maybe")
+        await pilot.press("enter")
+        await pilot.pause()
+        # State must be unchanged
+        assert app._sink._debug is False
