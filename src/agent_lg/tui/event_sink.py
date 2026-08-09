@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from langchain_core.messages import ToolMessage
+from rich.markup import escape as _esc
 from textual.containers import VerticalScroll
 from textual.widgets import Markdown, Static
 from textual.widgets.markdown import MarkdownStream
@@ -82,7 +83,9 @@ class TuiEventSink:
             await self._stop_stream()
             self._thinking_buf.clear()
             content = str(event.get("data", {}).get("content", "已达最大推理步数，本轮中止。"))
-            await self._mount_notice(f"[red]{content}[/red]")
+            # content 是动态 graph 消息，可能含 [ ] 等 rich markup 元字符 → escape
+            # （装饰 [red] 保留，插入内容 escape，对齐 ToolCallLine 模式）。
+            await self._mount_notice(f"[red]{_esc(content)}[/red]")
         # 其他 event 忽略
 
     async def close_stream(self) -> None:

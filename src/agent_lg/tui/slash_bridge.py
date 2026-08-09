@@ -12,6 +12,8 @@ import traceback
 from typing import Any
 
 from rich.markup import escape as _esc
+from rich.markup import render as _rich_render_markup
+from rich.errors import MarkupError
 from textual.containers import VerticalScroll
 from textual.widgets import Static
 
@@ -36,8 +38,17 @@ class _TuiSlashConsole:
 
     def print(self, *args: Any, **kwargs: Any) -> None:
         # slash handler 传 rich renderable 或 markup 字符串。挂 Static。
+        # 字符串按 rich markup 处理，但调用方常把动态文本（异常消息、含 [ ] 的
+        # 文件内容/正则）插进 markup（如 f"[red]{exc}[/red]"）——非法 markup 会让
+        # Textual Static 在渲染期抛 MarkupError 崩掉整个会话区。这里 eagerly 校验：
+        # markup 合法则原样挂（保留装饰），非法则整串 escape 后挂（纯文本兜底）。
         obj = args[0] if args else ""
-        self._container.mount(Static(obj if not isinstance(obj, str) else obj))
+        if isinstance(obj, str):
+            try:
+                _rich_render_markup(obj)  # 校验：非法 markup 在此抛 MarkupError
+            except MarkupError:
+                obj = _esc(obj)
+        self._container.mount(Static(obj))
         self._container.anchor()
 
     def print_exception(self, *args: Any, **kwargs: Any) -> None:

@@ -518,3 +518,37 @@ async def test_debug_invalid_arg_prints_error(monkeypatch):
         await pilot.pause()
         # State must be unchanged
         assert app._sink._debug is False
+
+
+@pytest.mark.asyncio
+async def test_mount_error_with_bracketed_text_does_not_crash(monkeypatch):
+    """回归：工具（grep/read）报错，异常文本含 [ ]（文件内容/正则/代码片段）时，
+    _mount_error 的 f"[red]{msg}[/red]" 不能因非法 markup 让 Static 渲染期崩。
+
+    根因：msg 里的方括号（如 'results[str]' / '[/dim]'）嵌进 [red] 装饰 → 非法
+    markup。修复：_mount_error escape msg 后再嵌 [red]。
+    """
+    from agent_lg.errors import AgentError
+    from textual.containers import VerticalScroll
+    from textual.widgets import Static
+
+    async def _raising_run_turn(app, text, **kwargs):
+        yield {"event": "on_chat_model_start", "data": {}}
+        # 模拟 grep/read 工具错误：消息含未配对方括号 + markup 元字符
+        raise AgentError("grep 失败: pattern results[str] = [] 于 [/dim] 行")
+
+    monkeypatch.setattr("agent_lg.tui.app.run_turn", _raising_run_turn)
+    app = AgentTuiApp(_fake_runtime())
+    async with app.run_test() as pilot:
+        await pilot.press(*"grep something")
+        await pilot.press("enter")
+        await pilot.pause()
+        for _ in range(40):
+            if app._token is None:
+                break
+            await pilot.pause(0.05)
+        log = app.query_one("#log", VerticalScroll)
+        # 关键：强制渲染所有 Static（markup 渲染期解析）——不抛 MarkupError
+        rendered = " ".join(str(w.render()) for w in log.query(Static))
+        # 错误内容仍可见（escape 兜底，方括号字面呈现）
+        assert "grep 失败" in rendered and "results" in rendered

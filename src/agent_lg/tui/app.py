@@ -496,7 +496,10 @@ class AgentTuiApp(App):
 
     async def _mount_error(self, msg: str) -> None:
         log = self.query_one("#log", VerticalScroll)
-        await log.mount(Static(f"[red]{msg}[/red]"))
+        # msg 含动态异常文本（工具报错含文件内容/正则/代码 → 可能有 [ ] 等 rich
+        # markup 元字符），escape 后再嵌进 [red] 装饰，避免 MarkupError 崩渲染。
+        from rich.markup import escape as _esc
+        await log.mount(Static(f"[red]{_esc(msg)}[/red]"))
         log.anchor()
 
     def _on_approval_reply(self, request_id: str, reply: object) -> None:
